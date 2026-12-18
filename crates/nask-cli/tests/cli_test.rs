@@ -11285,6 +11285,103 @@ fn vault_doctor_layout_fixable_agrees_across_every_mode() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// A docs placement refusal is unfixable in both planning modes and leaves
+/// `doctor fix --only layout` unhealthy (exit 1): a misplaced register-type
+/// document is reported and refused, never moved.
+#[test]
+fn vault_doctor_layout_refusal_for_a_misplaced_register_document_exits_1() {
+    let dir = temp_dir("vault-doctor-layout-register-refusal");
+    init_ok(&dir);
+    let misplaced = dir.join("docs/notes/CONTRIBUTING.md");
+    fs::create_dir_all(misplaced.parent().unwrap()).unwrap();
+    fs::write(
+        &misplaced,
+        "---\nid: NASK-reg101\ntype: contributing-guide\ntitle: Contributing\n\
+         created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+         # Contributing\n",
+    )
+    .unwrap();
+    let before = tree_snapshot(&dir);
+
+    let layout_check = |parsed: &serde_json::Value| -> serde_json::Value {
+        parsed["checks"]
+            .as_array()
+            .expect("checks")
+            .iter()
+            .find(|check| check["id"] == "layout")
+            .unwrap_or_else(|| panic!("the layout check is reported: {parsed}"))
+            .clone()
+    };
+
+    let dry = nask()
+        .current_dir(&dir)
+        .args([
+            "vault",
+            "doctor",
+            "fix",
+            "--only",
+            "layout",
+            "--dry-run",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        dry.status.code(),
+        Some(1),
+        "a docs placement refusal keeps the dry run unhealthy: {}{}",
+        String::from_utf8_lossy(&dry.stdout),
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    assert_eq!(tree_snapshot(&dir), before, "a dry run writes nothing");
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&dry.stdout).expect("doctor fix --dry-run --json emits JSON");
+    let layout = layout_check(&parsed);
+    assert_eq!(layout["status"], "finding", "{parsed}");
+    assert_eq!(layout["fixable"], false, "{parsed}");
+    let detail = layout["detail"].as_str().expect("detail");
+    assert!(
+        detail.contains("[LAYOUT] docs/notes/CONTRIBUTING.md:")
+            && detail
+                .contains("`.github/CONTRIBUTING.md`, `CONTRIBUTING.md` or `docs/CONTRIBUTING.md`")
+            && detail.contains("no repair"),
+        "the refusal row names the document and the legal set: {detail}"
+    );
+
+    let fixed = nask()
+        .current_dir(&dir)
+        .args(["vault", "doctor", "fix", "--only", "layout", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        fixed.status.code(),
+        Some(1),
+        "the refused docs placement keeps the fix run at exit 1: {}{}",
+        String::from_utf8_lossy(&fixed.stdout),
+        String::from_utf8_lossy(&fixed.stderr)
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&fixed.stdout).expect("doctor fix --json emits JSON");
+    let layout = layout_check(&parsed);
+    assert_eq!(layout["status"], "finding", "{parsed}");
+    assert_eq!(layout["fixable"], false, "{parsed}");
+    assert!(
+        misplaced.is_file(),
+        "the refusal never moves the register-type document"
+    );
+    let docs_snapshot = |tree: Vec<(String, Option<Vec<u8>>)>| -> Vec<(String, Option<Vec<u8>>)> {
+        tree.into_iter()
+            .filter(|(path, _)| path.starts_with("docs/"))
+            .collect()
+    };
+    assert_eq!(
+        docs_snapshot(tree_snapshot(&dir)),
+        docs_snapshot(before),
+        "the fix writes no document for a refused register type"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
 /// Paths select the document scope; combining them with a vault-level
 /// `--only` area is a loud error.
 #[test]

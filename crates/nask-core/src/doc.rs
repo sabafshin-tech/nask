@@ -6817,8 +6817,7 @@ pub fn doc_rename_checked_with_destination_annotated(
     doc_rename_checked_inner_full(
         vault,
         id_or_path,
-        new_stem,
-        path,
+        rename_target(new_stem, path)?,
         expected_version,
         RenameHooks::default(),
         annotations,
@@ -6934,11 +6933,36 @@ pub fn doc_rename_checked_reporting_with_destination_annotated(
     doc_rename_checked_inner_full(
         vault,
         id_or_path,
-        new_stem,
-        path,
+        rename_target(new_stem, path)?,
         expected_version,
         RenameHooks::default(),
         annotations,
+    )
+}
+
+/// [`doc_rename_checked`] to a docs-route destination the placement
+/// resolver already guarded and resolved: the same rename transaction —
+/// version check, directory lock, identity check, inbound-link plan, move
+/// and confirmation read — without the explicit `--path` route's vault-root
+/// symlink refusal, because the walked docs root may itself be a symlink
+/// inside the vault.
+///
+/// # Errors
+///
+/// The errors of [`doc_rename_checked_with_destination`].
+pub(crate) fn doc_rename_checked_to_resolved_docs_destination(
+    vault: &Vault,
+    id_or_path: &str,
+    destination: &Path,
+    expected_version: &str,
+) -> Result<DocRenameOutcome, DocError> {
+    doc_rename_checked_inner_full(
+        vault,
+        id_or_path,
+        RenameTarget::ResolvedDocs(destination),
+        expected_version,
+        RenameHooks::default(),
+        &[],
     )
 }
 
@@ -7028,8 +7052,7 @@ pub fn doc_rename_checked_with_hooks_for_test(
     doc_rename_checked_inner_full(
         vault,
         id_or_path,
-        new_stem,
-        path,
+        rename_target(new_stem, path)?,
         expected_version,
         hooks,
         &[],
@@ -7490,8 +7513,7 @@ fn doc_rename_checked_inner(
     doc_rename_checked_inner_full(
         vault,
         id_or_path,
-        Some(new_stem),
-        None,
+        RenameTarget::Stem(new_stem),
         expected_version,
         RenameHooks {
             after_scan: Some(after_scan),
@@ -7506,6 +7528,41 @@ fn doc_rename_checked_inner(
     )
 }
 
+/// The destination a rename transaction resolves the document's new path
+/// from.
+#[derive(Clone, Copy)]
+enum RenameTarget<'a> {
+    /// A caller-supplied stem: the placement rules derive directory and
+    /// file name.
+    Stem(&'a str),
+    /// A caller-supplied vault-relative path through the explicit route.
+    Path(&'a str),
+    /// A docs-route destination the placement resolver already guarded and
+    /// resolved: the transaction locks, plans, moves and confirms it
+    /// without re-walking the walked docs-root alias through the
+    /// vault-root guard.
+    ResolvedDocs(&'a Path),
+}
+
+/// One destination argument pair from the rename surfaces: exactly one of
+/// stem or path is set.
+fn rename_target<'a>(
+    new_stem: Option<&'a str>,
+    path: Option<&'a str>,
+) -> Result<RenameTarget<'a>, DocError> {
+    match (new_stem, path) {
+        (Some(stem), None) => Ok(RenameTarget::Stem(stem)),
+        (None, Some(input)) => Ok(RenameTarget::Path(input)),
+        (Some(_), Some(_)) => Err(DocError::RenameDestination(
+            "a rename takes exactly one destination: pass --new-stem or --path, not both"
+                .to_string(),
+        )),
+        (None, None) => Err(DocError::RenameDestination(
+            "a rename needs a destination: pass --new-stem or --path".to_string(),
+        )),
+    }
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one linear transaction: validate, plan, lock, batch, move, confirm"
@@ -7513,8 +7570,7 @@ fn doc_rename_checked_inner(
 fn doc_rename_checked_inner_full(
     vault: &Vault,
     id_or_path: &str,
-    new_stem: Option<&str>,
-    path: Option<&str>,
+    target: RenameTarget<'_>,
     expected_version: &str,
     hooks: RenameHooks<'_>,
     annotations: &[crate::tool_filter::ToolAnnotation],
@@ -7559,11 +7615,11 @@ fn doc_rename_checked_inner_full(
     let mut warnings: Vec<crate::warning::Warning> = Vec::new();
     let mut adr: Option<AdrImportIdentity> = None;
     let mut category_missing = false;
-    let explicit_path = path.is_some();
+    let stem_target = matches!(target, RenameTarget::Stem(_));
     let mut stem_clean: Option<String> = None;
 
-    let (mut new_path, directory) = match (new_stem, path) {
-        (Some(stem), None) => {
+    let (mut new_path, directory) = match target {
+        RenameTarget::Stem(stem) => {
             let clean = validate_rename_stem(stem)?;
             stem_clean = Some(clean.clone());
             if is_registered {
@@ -7593,7 +7649,7 @@ fn doc_rename_checked_inner_full(
                 (directory.join(format!("{clean}.md")), directory)
             }
         }
-        (None, Some(input)) => {
+        RenameTarget::Path(input) => {
             let parsed = parse_rename_path(input)?;
             let destination = CreateDestination::File(parsed);
             let resolved = resolve_create_destination(vault, &destination)?;
@@ -7608,16 +7664,34 @@ fn doc_rename_checked_inner_full(
             }
             (resolved.absolute, resolved.directory)
         }
-        (Some(_), Some(_)) => {
-            return Err(DocError::RenameDestination(
-                "a rename takes exactly one destination: pass --new-stem or --path, not both"
-                    .to_string(),
-            ));
-        }
-        (None, None) => {
-            return Err(DocError::RenameDestination(
-                "a rename needs a destination: pass --new-stem or --path".to_string(),
-            ));
+        RenameTarget::ResolvedDocs(destination) => {
+            // The placement resolver has already walked the destination
+            // below the resolved docs root; this assertion is the
+            // transaction's own backstop that the resolved path lies under
+            // the docs route's containment root and stays on the docs side
+            // of the register boundary.
+            let docs_root = docs_route_root(vault)?;
+            if !destination.starts_with(&docs_root) {
+                let display = vault_relative_display(vault, destination);
+                return Err(DocError::EntryPath {
+                    path: display.clone(),
+                    reason: format!("`{display}` does not resolve under the docs root"),
+                });
+            }
+            if source_route != ImportRoute::Frontmatter {
+                let new_rel = graph_address(vault, destination);
+                return Err(rename_boundary_refusal(
+                    &old_rel,
+                    &new_rel,
+                    source_route,
+                    ImportRoute::Frontmatter,
+                ));
+            }
+            let directory = destination
+                .parent()
+                .map(Path::to_path_buf)
+                .ok_or_else(|| DocError::NotFound(destination.display().to_string()))?;
+            (destination.to_path_buf(), directory)
         }
     };
     // The destination directory's flock comes first: it is the name
@@ -7626,7 +7700,7 @@ fn doc_rename_checked_inner_full(
     // concurrent writer in another directory can allocate the same number.
     // No source-directory and no docs-root key is taken.
     let _dir_lock = crate::edit_batch::lock_target_path(vault, &directory)?;
-    if !is_registered && !explicit_path {
+    if !is_registered && stem_target {
         // The identity is resolved under that lock and before the plan: an
         // allocated ADR name is an input to the destination address.
         adr = adr_rename_identity(vault, &current.path, &doc_type)?;
@@ -7634,7 +7708,7 @@ fn doc_rename_checked_inner_full(
             let clean = stem_clean.as_deref().unwrap_or_default();
             new_path = directory.join(format!("{}-{clean}.md", identity.number));
         }
-    } else if !is_registered && explicit_path && doc_type == "adr" {
+    } else if !is_registered && !stem_target && doc_type == "adr" {
         adr = adr_explicit_path_identity(vault, &current.path, &new_path, &doc_type)?;
     }
     if category_missing {

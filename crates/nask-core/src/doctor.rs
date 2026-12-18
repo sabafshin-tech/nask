@@ -638,6 +638,7 @@ fn doctor_run_with_hooks(
             schema.as_ref(),
             &all_docs,
             &foreign_doc_paths,
+            &projected,
         )?;
     }
 
@@ -648,7 +649,7 @@ fn doctor_run_with_hooks(
 
     // ── Supersedes + dependency cycles (cross-cutting) ──────────────────
     if full {
-        link_checks(vault, &mut b, &all_docs)?;
+        link_checks(vault, &mut b, &all_docs, &projected)?;
     }
 
     // ── Archive ─────────────────────────────────────────────────────────
@@ -660,7 +661,7 @@ fn doctor_run_with_hooks(
     if full {
         subtask_check(&mut b, &parsed_issues);
         type_hierarchy_check(vault, &mut b, &parsed_issues);
-        updated_history_check(vault, &mut b, &all_docs)?;
+        updated_history_check(vault, &mut b, &all_docs, &projected)?;
         hygiene_check(vault, &mut b)?;
     }
 
@@ -1447,7 +1448,7 @@ impl DocPlacementScan {
                     if overlay.occupies(&movement.destination) {
                         rows.push(doc_placement_occupied_row(
                             &movement.row,
-                            &lint::display_path(vault, &movement.destination),
+                            &walked_doc_display(vault, &movement.destination),
                         ));
                     } else {
                         rows.push(movement.row.clone());
@@ -1500,6 +1501,37 @@ const fn doc_move_aborts(error: &doc::DocError) -> bool {
     )
 }
 
+/// The vault-relative display of a docs destination: the walked graph
+/// address (`docs/...`), never the resolved prefix a symlinked docs root
+/// expands to.
+fn walked_doc_display(vault: &Vault, destination: &Path) -> String {
+    lint::display_path(vault, &doc::walked_spelling(vault, destination))
+}
+
+/// A document error restated for a layout row: the row already names the
+/// source document, so the embedded clause drops the error's own
+/// destination self-label and rename-verb phrasing and reads as a statement
+/// about `subject`.
+fn doc_refusal_detail(error: &doc::DocError, subject: &str) -> String {
+    let raw = error.to_string();
+    let detail = match error {
+        doc::DocError::EntryPath { reason, .. } => reason
+            .strip_prefix("destination `")
+            .and_then(|rest| rest.split_once("` "))
+            .map_or(reason.as_str(), |(_, clause)| clause),
+        _ => raw.as_str(),
+    };
+    let detail = detail.replace(", then rename it again", "").replace(
+        "so the explicit destination carries a number",
+        "so the file name carries a number",
+    );
+    if detail.starts_with(|character: char| character.is_ascii_lowercase()) {
+        format!("{subject} {detail}")
+    } else {
+        detail
+    }
+}
+
 /// The candidate row of one misplaced document: the document, its current
 /// path, the base its type belongs under and the computed destination.
 fn doc_placement_row(
@@ -1513,7 +1545,7 @@ fn doc_placement_row(
         "[LAYOUT] {}: a document of type `{doc_type}` belongs under `{}/` — destination {}",
         lint::display_path(vault, source),
         lint::display_path(vault, base),
-        lint::display_path(vault, destination),
+        walked_doc_display(vault, destination),
     )
 }
 
@@ -1580,8 +1612,9 @@ fn scan_doc_placements(vault: &Vault) -> Result<DocPlacementScan, DoctorError> {
             Err(error) => {
                 items.push(DocPlacementItem::Refusal(format!(
                     "[LAYOUT] {display}: a document of type `{doc_type}` belongs under `{}/` \
-                     — no move: {error}",
+                     — no move: {}",
                     lint::display_path(vault, &base),
+                    doc_refusal_detail(&error, "the destination directory"),
                 )));
                 continue;
             }
@@ -1597,7 +1630,8 @@ fn scan_doc_placements(vault: &Vault) -> Result<DocPlacementScan, DoctorError> {
                 Err(error) if doc_move_aborts(&error) => return Err(DoctorError::Doc(error)),
                 Err(error) => {
                     items.push(DocPlacementItem::Refusal(format!(
-                        "{row}; refused: {error}"
+                        "{row}; refused: {}",
+                        doc_refusal_detail(&error, "the document"),
                     )));
                     continue;
                 }
@@ -1628,25 +1662,21 @@ struct DocPlacementFixOutcome {
     rows: Vec<String>,
 }
 
-/// Apply one misplaced document's move through the rename transaction with
-/// the computed destination as an explicit path.
+/// Apply one misplaced document's move through the rename transaction: the
+/// placement resolver already guarded and resolved the docs-route
+/// destination, so the transaction receives that resolved path directly
+/// instead of re-reading the walked docs root through the explicit-path
+/// guard.
 fn apply_doc_placement_move(
     vault: &Vault,
     source: &Path,
     destination: &Path,
 ) -> Result<(), doc::DocError> {
     let old_rel = doc::graph_address(vault, source);
-    let new_rel = doc::graph_address(vault, destination);
     let current = doc::read_doc(vault, &old_rel)?;
     let version = current.version();
-    doc::doc_rename_checked_reporting_with_destination(
-        vault,
-        &old_rel,
-        None,
-        Some(new_rel.as_str()),
-        &version,
-    )
-    .map(|_| ())
+    doc::doc_rename_checked_to_resolved_docs_destination(vault, &old_rel, destination, &version)
+        .map(|_| ())
 }
 
 /// Repair docs placement to its fixpoint: project the candidates over
@@ -1693,7 +1723,7 @@ fn fix_doc_placements(vault: &Vault) -> Result<DocPlacementFixOutcome, DoctorErr
             };
             match apply_doc_placement_move(vault, source, destination) {
                 Ok(()) => {
-                    moved.push((source.clone(), destination.clone()));
+                    moved.push((source.clone(), doc::walked_spelling(vault, destination)));
                     landed_any = true;
                     break;
                 }
@@ -1704,9 +1734,13 @@ fn fix_doc_placements(vault: &Vault) -> Result<DocPlacementFixOutcome, DoctorErr
                     let row = match &error {
                         doc::DocError::Exists(_) => doc_placement_occupied_row(
                             &movement.row,
-                            &lint::display_path(vault, destination),
+                            &walked_doc_display(vault, destination),
                         ),
-                        _ => format!("{}; not moved: {error}", movement.row),
+                        _ => format!(
+                            "{}; not moved: {}",
+                            movement.row,
+                            doc_refusal_detail(&error, "the document"),
+                        ),
                     };
                     refused.insert(source.clone(), row);
                 }
@@ -1728,7 +1762,7 @@ fn fix_doc_placements(vault: &Vault) -> Result<DocPlacementFixOutcome, DoctorErr
                 } else if issue::is_occupied(&movement.destination) {
                     rows.push(doc_placement_occupied_row(
                         &movement.row,
-                        &lint::display_path(vault, &movement.destination),
+                        &walked_doc_display(vault, &movement.destination),
                     ));
                 } else {
                     rows.push(movement.row.clone());
@@ -1800,10 +1834,22 @@ fn layout_check(
         let doc_pairs = doc_scan.move_pairs();
         let doc_projection = issue::project_repair_plan(&doc_pairs, projected);
         for (from, to) in &doc_projection.movable {
+            let walked_to = doc::walked_spelling(vault, to);
             b.push_repair(
                 Some(DoctorArea::Layout),
-                format!("layout: would move {} to {}", from.display(), to.display()),
+                format!(
+                    "layout: would move {} to {}",
+                    from.display(),
+                    walked_to.display()
+                ),
             );
+            // Later areas read the tree this projection ends on: a moved
+            // document is listed at its walked post-move address, and the
+            // overlay resolves that address to the bytes still on disk at
+            // the source, so a dry run reports the same paths a fix leaves.
+            if let Some(slot) = all_docs.iter_mut().find(|path| *path == from) {
+                *slot = walked_to;
+            }
         }
         rows.extend(doc_scan.residual_rows(vault, &doc_projection, projected));
         let healthy = rows.is_empty();
@@ -2026,6 +2072,7 @@ fn sections_check(
     schema: Option<&DocSchema>,
     all_docs: &[PathBuf],
     foreign_doc_paths: &HashSet<PathBuf>,
+    overlay: &issue::TreeOverlay,
 ) -> Result<(), DoctorError> {
     let conformance = vault.conformance_config();
     // (path, rule, message) — structured so the dry-run projection can
@@ -2053,13 +2100,13 @@ fn sections_check(
             if !path.starts_with(vault.docs_dir()) || foreign_doc_paths.contains(path) {
                 continue;
             }
-            let Ok(original) = fs::read_to_string(path) else {
+            let Ok(original) = fs::read_to_string(overlay.origin(path)) else {
                 continue;
             };
             let mut text = original;
             if b.fix() && b.skeleton_only() {
                 if b.dry_run() {
-                    if let Some(report) = skeleton_preview(vault, path)? {
+                    if let Some(report) = skeleton_preview(vault, overlay.origin(path))? {
                         b.push_repair(
                             Some(DoctorArea::Sections),
                             format!(
@@ -2151,7 +2198,7 @@ fn sections_check(
     } else {
         backfill_candidates
             .iter()
-            .filter(|path| !backfill_would_write(vault, path))
+            .filter(|path| !backfill_would_write(vault, overlay.origin(path)))
             .cloned()
             .collect()
     };
@@ -2228,7 +2275,7 @@ fn sections_check(
                 if backfill_failures.contains(path) {
                     continue;
                 }
-                let Ok(text) = fs::read_to_string(path) else {
+                let Ok(text) = fs::read_to_string(overlay.origin(path)) else {
                     continue;
                 };
                 let Ok(parsed) = Document::parse(&text) else {
@@ -2656,13 +2703,29 @@ fn link_checks(
     vault: &Vault,
     b: &mut ReportBuilder<'_>,
     all_docs: &[PathBuf],
+    overlay: &issue::TreeOverlay,
 ) -> Result<(), DoctorError> {
     let (_, _, _, _, trashed, links) = lint::lint_context(vault)?;
     let conformance = vault.conformance_config();
     let mut findings: Vec<String> = Vec::new();
     for path in all_docs {
         let display = lint::display_path(vault, path);
-        let Some(entity) = links.entities.iter().find(|entity| entity.path == display) else {
+        let entity = links
+            .entities
+            .iter()
+            .find(|entity| entity.path == display)
+            .or_else(|| {
+                let origin = overlay.origin(path);
+                if origin == path {
+                    return None;
+                }
+                let origin_display = lint::display_path(vault, origin);
+                links
+                    .entities
+                    .iter()
+                    .find(|entity| entity.path == origin_display)
+            });
+        let Some(entity) = entity else {
             continue;
         };
         for finding in lint::link_findings(&links, &conformance, entity, &trashed) {
@@ -3367,11 +3430,12 @@ fn updated_history_check(
     vault: &Vault,
     b: &mut ReportBuilder<'_>,
     all_docs: &[PathBuf],
+    overlay: &issue::TreeOverlay,
 ) -> Result<(), DoctorError> {
     let doc_sections = vault.doc_sections_config()?;
     let mut rows: Vec<String> = Vec::new();
     for path in all_docs {
-        let Ok(text) = fs::read_to_string(path) else {
+        let Ok(text) = fs::read_to_string(overlay.origin(path)) else {
             continue;
         };
         let Ok(document) = Document::parse(&text) else {
