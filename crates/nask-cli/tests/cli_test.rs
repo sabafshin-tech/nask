@@ -11285,6 +11285,103 @@ fn vault_doctor_layout_fixable_agrees_across_every_mode() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// A docs placement refusal is unfixable in both planning modes and leaves
+/// `doctor fix --only layout` unhealthy (exit 1): a misplaced register-type
+/// document is reported and refused, never moved.
+#[test]
+fn vault_doctor_layout_refusal_for_a_misplaced_register_document_exits_1() {
+    let dir = temp_dir("vault-doctor-layout-register-refusal");
+    init_ok(&dir);
+    let misplaced = dir.join("docs/notes/CONTRIBUTING.md");
+    fs::create_dir_all(misplaced.parent().unwrap()).unwrap();
+    fs::write(
+        &misplaced,
+        "---\nid: NASK-reg101\ntype: contributing-guide\ntitle: Contributing\n\
+         created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+         # Contributing\n",
+    )
+    .unwrap();
+    let before = tree_snapshot(&dir);
+
+    let layout_check = |parsed: &serde_json::Value| -> serde_json::Value {
+        parsed["checks"]
+            .as_array()
+            .expect("checks")
+            .iter()
+            .find(|check| check["id"] == "layout")
+            .unwrap_or_else(|| panic!("the layout check is reported: {parsed}"))
+            .clone()
+    };
+
+    let dry = nask()
+        .current_dir(&dir)
+        .args([
+            "vault",
+            "doctor",
+            "fix",
+            "--only",
+            "layout",
+            "--dry-run",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        dry.status.code(),
+        Some(1),
+        "a docs placement refusal keeps the dry run unhealthy: {}{}",
+        String::from_utf8_lossy(&dry.stdout),
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    assert_eq!(tree_snapshot(&dir), before, "a dry run writes nothing");
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&dry.stdout).expect("doctor fix --dry-run --json emits JSON");
+    let layout = layout_check(&parsed);
+    assert_eq!(layout["status"], "finding", "{parsed}");
+    assert_eq!(layout["fixable"], false, "{parsed}");
+    let detail = layout["detail"].as_str().expect("detail");
+    assert!(
+        detail.contains("[LAYOUT] docs/notes/CONTRIBUTING.md:")
+            && detail
+                .contains("`.github/CONTRIBUTING.md`, `CONTRIBUTING.md` or `docs/CONTRIBUTING.md`")
+            && detail.contains("no repair"),
+        "the refusal row names the document and the legal set: {detail}"
+    );
+
+    let fixed = nask()
+        .current_dir(&dir)
+        .args(["vault", "doctor", "fix", "--only", "layout", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        fixed.status.code(),
+        Some(1),
+        "the refused docs placement keeps the fix run at exit 1: {}{}",
+        String::from_utf8_lossy(&fixed.stdout),
+        String::from_utf8_lossy(&fixed.stderr)
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&fixed.stdout).expect("doctor fix --json emits JSON");
+    let layout = layout_check(&parsed);
+    assert_eq!(layout["status"], "finding", "{parsed}");
+    assert_eq!(layout["fixable"], false, "{parsed}");
+    assert!(
+        misplaced.is_file(),
+        "the refusal never moves the register-type document"
+    );
+    let docs_snapshot = |tree: Vec<(String, Option<Vec<u8>>)>| -> Vec<(String, Option<Vec<u8>>)> {
+        tree.into_iter()
+            .filter(|(path, _)| path.starts_with("docs/"))
+            .collect()
+    };
+    assert_eq!(
+        docs_snapshot(tree_snapshot(&dir)),
+        docs_snapshot(before),
+        "the fix writes no document for a refused register type"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
 /// Paths select the document scope; combining them with a vault-level
 /// `--only` area is a loud error.
 #[test]
@@ -14697,23 +14794,30 @@ fn init_prefix_is_used_for_doc_and_issue_ids() {
 
 #[test]
 fn custom_type_with_mandatory_fields_creates_via_template() {
-    let dir = temp_dir("changelog-e2e");
+    let dir = temp_dir("custom-type-e2e");
     init_ok(&dir);
     fs::write(
         dir.join(".nask/schema.yaml"),
-        "doc_types:\n  changelog:\n    fields:\n      title:\n        kind: mandatory\n      version:\n        kind: mandatory\n",
+        "doc_types:\n  release-note:\n    fields:\n      title:\n        kind: mandatory\n      version:\n        kind: mandatory\n",
     )
     .unwrap();
-    fs::create_dir_all(dir.join(".nask/templates/docs/changelog")).unwrap();
+    fs::create_dir_all(dir.join(".nask/templates/docs/release-note")).unwrap();
     fs::write(
-        dir.join(".nask/templates/docs/changelog/changelog.md"),
-        "---\nversion: \"0.0.0\"\n---\n# {{ title }}\n\n## Changelog\n",
+        dir.join(".nask/templates/docs/release-note/release-note.md"),
+        "---\nversion: \"0.0.0\"\n---\n# {{ title }}\n\n## Release notes\n",
     )
     .unwrap();
 
     let create = nask()
         .current_dir(&dir)
-        .args(["doc", "create", "--type", "changelog", "--title", "v1.0.0"])
+        .args([
+            "doc",
+            "create",
+            "--type",
+            "release-note",
+            "--title",
+            "v1.0.0",
+        ])
         .output()
         .unwrap();
     assert!(
@@ -14728,7 +14832,7 @@ fn custom_type_with_mandatory_fields_creates_via_template() {
         "template frontmatter must land in doc frontmatter: {doc}"
     );
     assert!(
-        !doc.contains("## Changelog\n\n---"),
+        !doc.contains("## Release notes\n\n---"),
         "no stray frontmatter in the body: {doc}"
     );
 
@@ -21833,7 +21937,7 @@ fn doc_rename_rewrites_the_moved_documents_own_link() {
     init_ok(&dir);
     // The template's conformant sections keep the lint claim about the LINK
     // alone: append the self-reference to the document's Related list.
-    let selfy = cli_create_doc(&dir, "changelog", "Selfy Doc");
+    let selfy = cli_create_doc(&dir, "doc", "Selfy Doc");
     let path = docs_file(&dir, &selfy);
     let text = fs::read_to_string(&path).unwrap();
     fs::write(&path, format!("{text}- [[{selfy}]]\n")).unwrap();
@@ -21883,9 +21987,14 @@ fn doc_rename_rewrites_the_moved_documents_own_link() {
 
     let links = nask()
         .current_dir(&dir)
-        .args(["doc", "links", "docs/selfy-doc2.md"])
+        .args(["doc", "links", "docs/knowledge/selfy-doc2.md"])
         .output()
         .unwrap();
+    assert!(
+        links.status.success(),
+        "the moved document's links resolve: {}",
+        String::from_utf8_lossy(&links.stderr)
+    );
     let link_text = String::from_utf8_lossy(&links.stdout);
     assert!(
         !link_text.contains("dangling: [[selfy-doc]]"),
@@ -31779,14 +31888,23 @@ fn x1_a_rename_after_a_layout_repair_names_the_post_repair_path() {
         "the repair lands the issue at its canonical path"
     );
     assert!(!loose.is_file(), "the repair vacates the loose path");
+    // The misplaced `doc` was re-homed under its type's base by the same
+    // layout repair, with its forward destination re-anchored from the new
+    // directory.
+    let repaired = dir.join("docs/knowledge/note.md");
+    assert!(
+        repaired.is_file(),
+        "the repair lands the misplaced doc under docs/knowledge/"
+    );
+    assert!(!note.is_file(), "the misplaced doc source is vacated");
 
-    let version = cli_doc_version(&dir, "docs/research/cat-src/note.md");
+    let version = cli_doc_version(&dir, "docs/knowledge/note.md");
     let rename = nask()
         .current_dir(&dir)
         .args([
             "doc",
             "rename",
-            "docs/research/cat-src/note.md",
+            "docs/knowledge/note.md",
             "--new-stem",
             "note-two",
             "--expect-version",
@@ -31801,9 +31919,14 @@ fn x1_a_rename_after_a_layout_repair_names_the_post_repair_path() {
         String::from_utf8_lossy(&rename.stderr)
     );
     let landed = docs_file(&dir, "note-two");
+    assert_eq!(
+        landed,
+        dir.join("docs/knowledge/note-two.md"),
+        "the rename stays in the repaired directory"
+    );
     let text = fs::read_to_string(&landed).unwrap();
     let target = format!("issues/open/{file_name}");
-    let expected = nask_core::link_form::emit("docs/note-two.md", &target);
+    let expected = nask_core::link_form::emit("docs/knowledge/note-two.md", &target);
     assert!(
         text.contains(&expected),
         "the written destination is the emitted form ({expected}): {text}"
@@ -31812,15 +31935,17 @@ fn x1_a_rename_after_a_layout_repair_names_the_post_repair_path() {
     let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
     assert_eq!(
         graph
-            .resolve_md_uri("docs/note-two.md", &expected)
+            .resolve_md_uri("docs/knowledge/note-two.md", &expected)
             .map(str::to_string),
         Some(target),
         "the destination resolves to the post-repair path"
     );
     assert!(
-        graph.dangling_links("docs/note-two.md").is_empty(),
+        graph
+            .dangling_links("docs/knowledge/note-two.md")
+            .is_empty(),
         "no destination dangles from the landed document: {:?}",
-        graph.dangling_links("docs/note-two.md")
+        graph.dangling_links("docs/knowledge/note-two.md")
     );
     fs::remove_dir_all(&dir).ok();
 }

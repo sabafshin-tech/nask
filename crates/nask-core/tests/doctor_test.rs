@@ -2507,8 +2507,9 @@ fn doctor_flags_two_documents_sharing_one_id_report_only() {
     let first = doc::create_doc(&vault, "doc", "First Claimant", None).unwrap();
     let id = first.field_str("id").unwrap();
     let first_text = fs::read_to_string(&first.path).unwrap();
-    let second_path = vault.docs_dir().join("second-claimant.md");
+    let second_path = vault.docs_dir().join("knowledge/second-claimant.md");
     let second_text = first_text.replace("First Claimant", "Second Claimant");
+    fs::create_dir_all(second_path.parent().unwrap()).unwrap();
     fs::write(&second_path, &second_text).unwrap();
 
     assert!(
@@ -6222,4 +6223,1148 @@ fn doctor_pairs_readme_template_and_reports_strict_clean() {
         "a strict readme doc created from the template is conformant: {sections:?}"
     );
     fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Placement repair: misplaced typed documents move through the rename
+// transaction; register types report and refuse.
+// ---------------------------------------------------------------------------
+
+fn write_text_file(path: &std::path::Path, text: &str) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, text).unwrap();
+}
+
+/// A doc fixture with every required `doc` section, so the layout-only
+/// fixtures stay independent of the section checks.
+fn plain_doc_text(id: &str, doc_type: &str, title: &str, details: &str) -> String {
+    format!(
+        "---\nid: {id}\ntype: {doc_type}\ntitle: {title}\ncreated: 2026-01-01T00:00:00Z\n\
+         updated: 2026-01-01T00:00:00Z\n---\n\n# {title}\n\n## Summary\n\ns\n\n\
+         ## Context\n\nc\n\n## Details\n\n{details}\n\n## Related\n\n"
+    )
+}
+
+fn adr_text(id: &str, number: &str, title: &str) -> String {
+    format!(
+        "---\nid: {id}\ntype: adr\ntitle: {title}\nstatus: accepted\nadr: \"{number}\"\n\
+         created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+         # {number}: {title}\n\n## Context\n\nc\n"
+    )
+}
+
+fn placement_findings_at_path(
+    vault: &Vault,
+    path: &std::path::Path,
+) -> Vec<nask_core::lint::Finding> {
+    use nask_core::lint::{
+        BlockParserMode, LintInput, lint_context, lint_file, vault_markdown_rules,
+    };
+    let schema = doc::load_schema(vault).expect("schema");
+    let rules = vault_markdown_rules(vault);
+    let (graph, machine, layout, issues, trashed, links) = lint_context(vault).expect("context");
+    let input = LintInput {
+        vault,
+        placement: nask_core::config::PlacementTable::load(vault),
+        register: nask_core::target::RegisterSnapshot::load(vault),
+        schema: &schema,
+        conformance: &vault.conformance_config(),
+        doc_sections: &vault.doc_sections_config().expect("sections config"),
+        rules: &rules,
+        graph: &graph,
+        machine: machine.as_ref(),
+        layout: &layout,
+        issues: &issues,
+        trashed: &trashed,
+        links: &links,
+        blocks_mode: BlockParserMode::Heuristic,
+    };
+    lint_file(&input, path)
+        .expect("lint file")
+        .findings
+        .into_iter()
+        .filter(|finding| finding.rule == "PLACEMENT")
+        .collect()
+}
+
+fn append_managed(vault: &Vault, block: &str) {
+    let nask_yaml = vault.root.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&nask_yaml).unwrap();
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config.push_str(block);
+    fs::write(&nask_yaml, config).unwrap();
+}
+
+#[test]
+fn doctor_layout_moves_a_misplaced_doc_with_inbound_links_and_is_idempotent() {
+    let vault = init_vault("layout-doc-move");
+    let misplaced = vault.docs_dir().join("misplaced.md");
+    write_text_file(
+        &misplaced,
+        &plain_doc_text("NASK-mis001", "doc", "Misplaced", "details"),
+    );
+    let linker = vault.docs_dir().join("knowledge/linker.md");
+    write_text_file(
+        &linker,
+        &plain_doc_text(
+            "NASK-lnk001",
+            "doc",
+            "Linker",
+            "See [Misplaced](../misplaced.md).",
+        ),
+    );
+
+    // Diagnose: the candidate row names the document, its old path and the
+    // destination; nothing moves.
+    let diagnose = doctor_run(&vault, &area_options(&[DoctorArea::Layout], false, false)).unwrap();
+    let check = check_event(&diagnose, "layout");
+    assert_eq!(
+        check.kind,
+        DoctorEventKind::Check {
+            healthy: false,
+            fixable: true
+        },
+        "{check:?}"
+    );
+    assert!(
+        check.lines.iter().any(|row| row
+            == "[LAYOUT] docs/misplaced.md: a document of type `doc` belongs under \
+                `docs/knowledge/` — destination docs/knowledge/misplaced.md"),
+        "the candidate row names both paths: {:?}",
+        check.lines
+    );
+    assert!(misplaced.is_file(), "diagnose moves nothing");
+
+    // Dry run: would move, writes nothing.
+    let expected_destination = vault.docs_dir().join("knowledge/misplaced.md");
+    let dry = doctor_run(&vault, &area_options(&[DoctorArea::Layout], true, true)).unwrap();
+    assert_eq!(
+        layout_move_rows(&dry),
+        vec![format!(
+            "layout: would move {} to {}",
+            misplaced.display(),
+            expected_destination.display()
+        )]
+    );
+    assert!(
+        misplaced.is_file() && !expected_destination.exists(),
+        "dry run writes nothing"
+    );
+    assert_eq!(
+        check_event(&dry, "layout").lines,
+        vec!["layout: ok".to_string()],
+        "the projection lands the move"
+    );
+
+    // Fix: the move lands, the inbound link is rewritten to its new relative
+    // destination and no link dangles.
+    let fixed = doctor_run(&vault, &area_options(&[DoctorArea::Layout], true, false)).unwrap();
+    assert!(fixed.healthy, "{:?}", fixed.events);
+    assert_eq!(
+        layout_move_rows(&fixed),
+        vec![format!(
+            "layout: moved {} to {}",
+            misplaced.display(),
+            expected_destination.display()
+        )]
+    );
+    assert!(!misplaced.exists(), "the source is vacated");
+    assert!(
+        expected_destination.is_file(),
+        "the document lands under its base"
+    );
+    let linker_text = fs::read_to_string(&linker).unwrap();
+    assert!(
+        linker_text.contains("[Misplaced](./misplaced.md)")
+            && !linker_text.contains("../misplaced.md"),
+        "the inbound link is rewritten to the new relative destination: {linker_text}"
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph.dangling().is_empty(),
+        "zero dangling inbound links: {:?}",
+        graph.dangling()
+    );
+    assert!(
+        placement_findings_at_path(&vault, &expected_destination).is_empty(),
+        "the moved document is placement-clean"
+    );
+
+    // Idempotence: a second run reports zero repairs and layout: ok.
+    let again = doctor_run(&vault, &area_options(&[DoctorArea::Layout], true, false)).unwrap();
+    assert!(again.healthy);
+    assert_eq!(layout_move_rows(&again), Vec::<String>::new());
+    assert_eq!(
+        check_event(&again, "layout").lines,
+        vec!["layout: ok".to_string()]
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_layout_moves_a_misplaced_adr_preserving_its_number() {
+    let vault = init_vault("layout-adr-move");
+    let misplaced = vault.docs_dir().join("engineering/ADR-0007-probe.md");
+    write_text_file(&misplaced, &adr_text("NASK-adr007", "ADR-0007", "Probe"));
+    let linker = vault.docs_dir().join("knowledge/linker.md");
+    write_text_file(
+        &linker,
+        &plain_doc_text(
+            "NASK-lnk002",
+            "doc",
+            "Linker",
+            "See [ADR](../engineering/ADR-0007-probe.md).",
+        ),
+    );
+
+    let fixed = doctor_run(&vault, &area_options(&[DoctorArea::Layout], true, false)).unwrap();
+    assert!(fixed.healthy, "{:?}", fixed.events);
+    let landed = vault.docs_dir().join("adr/ADR-0007-probe.md");
+    assert_eq!(
+        layout_move_rows(&fixed),
+        vec![format!(
+            "layout: moved {} to {}",
+            misplaced.display(),
+            landed.display()
+        )]
+    );
+    assert!(landed.is_file());
+    assert!(!misplaced.exists(), "the misplaced source is gone");
+    let landed_text = fs::read_to_string(&landed).unwrap();
+    assert!(
+        landed_text.contains("adr: \"ADR-0007\"") || landed_text.contains("adr: ADR-0007"),
+        "the adr field is unchanged: {landed_text}"
+    );
+    assert_eq!(
+        landed.file_name().unwrap().to_str().unwrap(),
+        "ADR-0007-probe.md",
+        "numbering is preserved"
+    );
+    let linker_text = fs::read_to_string(&linker).unwrap();
+    assert!(
+        linker_text.contains("](../adr/ADR-0007-probe.md)"),
+        "the inbound link is rewritten: {linker_text}"
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert_eq!(
+        graph.dangling(),
+        Vec::new(),
+        "no link dangles after the move"
+    );
+    assert!(
+        placement_findings_at_path(&vault, &landed).is_empty(),
+        "the moved ADR is placement-clean"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_layout_reports_misplaced_register_types_and_never_moves_them() {
+    let vault = init_vault("layout-register-refusal");
+    let illegal_doc = vault.docs_dir().join("notes/CONTRIBUTING.md");
+    write_text_file(
+        &illegal_doc,
+        "---\nid: NASK-reg001\ntype: contributing-guide\ntitle: Contributing\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n# Contributing\n",
+    );
+    let illegal_registered = vault.root.join("GUIDE.md");
+    write_text_file(&illegal_registered, "# Guide\n");
+    append_managed(&vault, "managed_paths:\n  GUIDE.md: contributing-guide\n");
+    let nask_yaml = vault.root.join(".nask/nask.yaml");
+    let config_before = fs::read(&nask_yaml).unwrap();
+
+    for (label, fix, dry_run) in [
+        ("diagnose", false, false),
+        ("dry", true, true),
+        ("fix", true, false),
+    ] {
+        let run = doctor_run(&vault, &area_options(&[DoctorArea::Layout], fix, dry_run)).unwrap();
+        let check = check_event(&run, "layout");
+        assert_eq!(
+            check.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: false
+            },
+            "{label}: {check:?}"
+        );
+        assert!(
+            layout_move_rows(&run).is_empty(),
+            "{label}: a register type is never a move candidate: {:?}",
+            layout_move_rows(&run)
+        );
+        let legal_phrase = "`.github/CONTRIBUTING.md`, `CONTRIBUTING.md` or `docs/CONTRIBUTING.md`";
+        assert!(
+            check
+                .lines
+                .iter()
+                .any(|row| row.contains("[LAYOUT] docs/notes/CONTRIBUTING.md:")
+                    && row.contains("`contributing-guide`")
+                    && row.contains(legal_phrase)
+                    && row.contains("no repair")),
+            "{label}: the docs-tree refusal row names the legal set: {:?}",
+            check.lines
+        );
+        assert!(
+            check
+                .lines
+                .iter()
+                .any(|row| row.contains("[LAYOUT] GUIDE.md:")
+                    && row.contains("`contributing-guide`")
+                    && row.contains(legal_phrase)
+                    && row.contains("no repair")),
+            "{label}: the registered refusal row names the legal set: {:?}",
+            check.lines
+        );
+        assert!(
+            illegal_doc.is_file() && illegal_registered.is_file(),
+            "{label}: neither file moved"
+        );
+    }
+    assert_eq!(
+        fs::read(&nask_yaml).unwrap(),
+        config_before,
+        "the repair writes no register entry"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_layout_accepts_every_legal_register_location() {
+    let vault = init_vault("layout-register-legal");
+    write_text_file(
+        &vault.docs_dir().join("CONTRIBUTING.md"),
+        "---\nid: NASK-reg002\ntype: contributing-guide\ntitle: Contributing\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n# Contributing\n",
+    );
+    // A type with no consumer-imposed location is never a row at any path.
+    write_text_file(
+        &vault.docs_dir().join("notes/report.md"),
+        "---\nid: NASK-reg003\ntype: bug-report\ntitle: Report\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n# Report\n",
+    );
+    write_text_file(
+        &vault.docs_dir().join("notes/advisory.md"),
+        "---\nid: NASK-reg004\ntype: vulnerability-advisory\ntitle: Advisory\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n# Advisory\n",
+    );
+    write_text_file(&vault.root.join("AGENTS.md"), "# Agents\n");
+    write_text_file(&vault.root.join(".github/SECURITY.md"), "# Security\n");
+    write_text_file(&vault.root.join("CHANGELOG.md"), "# Changelog\n");
+    append_managed(
+        &vault,
+        "managed_paths:\n  AGENTS.md: agents\n  .github/SECURITY.md: security-policy\n  \
+         CHANGELOG.md: changelog\n",
+    );
+    let nask_yaml = vault.root.join(".nask/nask.yaml");
+    let config_before = fs::read(&nask_yaml).unwrap();
+
+    let run = doctor_run(&vault, &area_options(&[DoctorArea::Layout], true, false)).unwrap();
+    assert!(run.healthy, "{:?}", run.events);
+    assert_eq!(
+        check_event(&run, "layout").lines,
+        vec!["layout: ok".to_string()]
+    );
+    assert_eq!(layout_move_rows(&run), Vec::<String>::new());
+    assert_eq!(
+        fs::read(&nask_yaml).unwrap(),
+        config_before,
+        "a legal register file is never touched"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_layout_refuses_adr_identity_problems_and_continues_with_other_candidates() {
+    let vault = init_vault("layout-adr-refusals");
+    let valid = vault.docs_dir().join("engineering/ADR-0007-probe.md");
+    write_text_file(&valid, &adr_text("NASK-adr007", "ADR-0007", "Probe"));
+    let unmarked = vault.docs_dir().join("engineering/plain-adr.md");
+    write_text_file(
+        &unmarked,
+        "---\nid: NASK-adr010\ntype: adr\ntitle: Plain\nstatus: accepted\n\
+         created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+         # Plain\n\n## Context\n\nc\n",
+    );
+    let disagreement = vault.docs_dir().join("engineering/ADR-0008-conflict.md");
+    write_text_file(
+        &disagreement,
+        &adr_text("NASK-adr008", "ADR-0009", "Conflict"),
+    );
+    let holder = vault.docs_dir().join("adr/ADR-0010-holder.md");
+    write_text_file(&holder, &adr_text("NASK-adr020", "ADR-0010", "Holder"));
+    let claimant = vault.docs_dir().join("engineering/ADR-0010-claim.md");
+    write_text_file(&claimant, &adr_text("NASK-adr021", "ADR-0010", "Claim"));
+
+    let diagnose = doctor_run(&vault, &area_options(&[DoctorArea::Layout], false, false)).unwrap();
+    let check = check_event(&diagnose, "layout");
+    assert_eq!(
+        check.kind,
+        DoctorEventKind::Check {
+            healthy: false,
+            fixable: false
+        },
+        "{check:?}"
+    );
+    assert_eq!(check.lines.len(), 4, "{:?}", check.lines);
+
+    let fixed = doctor_run(&vault, &area_options(&[DoctorArea::Layout], true, false)).unwrap();
+    assert!(!fixed.healthy);
+    let landed = vault.docs_dir().join("adr/ADR-0007-probe.md");
+    assert_eq!(
+        layout_move_rows(&fixed),
+        vec![format!(
+            "layout: moved {} to {}",
+            valid.display(),
+            landed.display()
+        )],
+        "the valid ADR still moves"
+    );
+    assert!(landed.is_file() && !valid.exists());
+    for path in [&unmarked, &disagreement, &claimant] {
+        assert!(path.is_file(), "{} stays unmoved", path.display());
+    }
+    let rows = check_event(&fixed, "layout").lines.clone();
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert!(
+        rows.iter().any(|row| row.contains("plain-adr.md")
+            && row.contains("the document carries no ADR number")),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("ADR-0008-conflict.md")
+            && row.contains(
+                "the document names ADR number ADR-0008 in its file name and ADR number \
+                 ADR-0009"
+            )),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("ADR-0010-claim.md")
+            && row.contains(
+                "the document claims ADR number ADR-0010, which docs/adr/ADR-0010-holder.md \
+                 already holds"
+            )),
+        "{rows:?}"
+    );
+    for row in &rows {
+        assert!(
+            !row.contains("destination `docs/engineering/"),
+            "the source is never labelled a destination: {row}"
+        );
+        assert!(
+            !row.contains("rename it again"),
+            "the doctor row names no rename verb: {row}"
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_layout_refuses_an_occupied_doc_destination_with_the_existing_wording() {
+    let vault = init_vault("layout-doc-occupied");
+    let source = vault.docs_dir().join("misplaced.md");
+    write_text_file(
+        &source,
+        &plain_doc_text("NASK-occ101", "doc", "Misplaced", "source body"),
+    );
+    let occupant = vault.docs_dir().join("knowledge/misplaced.md");
+    write_text_file(
+        &occupant,
+        &plain_doc_text("NASK-occ102", "doc", "Occupant", "occupant body"),
+    );
+    let source_before = fs::read(&source).unwrap();
+    let occupant_before = fs::read(&occupant).unwrap();
+
+    let diagnose = doctor_run(&vault, &area_options(&[DoctorArea::Layout], false, false)).unwrap();
+    let check = check_event(&diagnose, "layout");
+    assert_eq!(
+        check.kind,
+        DoctorEventKind::Check {
+            healthy: false,
+            fixable: false
+        },
+        "{check:?}"
+    );
+    assert!(
+        check
+            .lines
+            .iter()
+            .any(|row| row.contains("[LAYOUT] docs/misplaced.md:")
+                && row.contains("destination docs/knowledge/misplaced.md")),
+        "diagnose keeps the plain candidate row: {:?}",
+        check.lines
+    );
+
+    let dry = doctor_run(&vault, &area_options(&[DoctorArea::Layout], true, true)).unwrap();
+    assert!(
+        layout_move_rows(&dry).is_empty(),
+        "an occupied destination is not projected"
+    );
+    let dry_rows = check_event(&dry, "layout").lines.clone();
+    assert!(
+        dry_rows
+            .iter()
+            .any(|row| row.contains("[LAYOUT] docs/misplaced.md:")
+                && row.contains(
+                    "destination docs/knowledge/misplaced.md is occupied — nothing was moved. \
+                 Decide which copy is authoritative, then re-run."
+                )),
+        "{dry_rows:?}"
+    );
+
+    let fixed = doctor_run(&vault, &area_options(&[DoctorArea::Layout], true, false)).unwrap();
+    assert!(!fixed.healthy);
+    assert_eq!(layout_move_rows(&fixed), Vec::<String>::new());
+    assert_eq!(
+        check_event(&fixed, "layout").lines,
+        dry_rows,
+        "dry-run and fix residual rows agree"
+    );
+    assert_eq!(fs::read(&source).unwrap(), source_before);
+    assert_eq!(fs::read(&occupant).unwrap(), occupant_before);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_layout_reaches_the_fixpoint_across_a_chain_of_misplaced_docs() {
+    let vault = init_vault("layout-doc-chain");
+    let planner = vault.docs_dir().join("knowledge/misplaced.md");
+    write_text_file(
+        &planner,
+        &plain_doc_text("NASK-chn001", "plan", "Misplaced", "planner"),
+    );
+    let doc_file = vault.docs_dir().join("misplaced.md");
+    write_text_file(
+        &doc_file,
+        &plain_doc_text("NASK-chn002", "doc", "Misplaced", "doc"),
+    );
+    let planner_destination = vault.docs_dir().join("planning/misplaced.md");
+    let doc_destination = vault.docs_dir().join("knowledge/misplaced.md");
+
+    let dry = doctor_run(&vault, &area_options(&[DoctorArea::Layout], true, true)).unwrap();
+    let mut dry_moves = layout_move_rows(&dry);
+    dry_moves.sort();
+    let mut expected = vec![
+        format!(
+            "layout: would move {} to {}",
+            planner.display(),
+            planner_destination.display()
+        ),
+        format!(
+            "layout: would move {} to {}",
+            doc_file.display(),
+            doc_destination.display()
+        ),
+    ];
+    expected.sort();
+    assert_eq!(dry_moves, expected, "the projection resolves the chain");
+    assert!(
+        planner.is_file() && doc_file.is_file(),
+        "dry run writes nothing"
+    );
+
+    let fixed = doctor_run(&vault, &area_options(&[DoctorArea::Layout], true, false)).unwrap();
+    assert!(fixed.healthy, "{:?}", fixed.events);
+    let mut fixed_moves = layout_move_rows(&fixed);
+    fixed_moves.sort();
+    for row in &mut expected {
+        *row = row.replace("would move", "moved");
+    }
+    assert_eq!(fixed_moves, expected);
+    assert!(planner_destination.is_file() && doc_destination.is_file());
+    assert!(!doc_file.exists(), "the misplaced doc source is vacated");
+    assert!(
+        fs::read_to_string(&planner_destination)
+            .unwrap()
+            .contains("NASK-chn001"),
+        "the planner document landed under its base"
+    );
+    assert!(
+        fs::read_to_string(&doc_destination)
+            .unwrap()
+            .contains("NASK-chn002"),
+        "the doc landed at the vacated planner path"
+    );
+
+    let again = doctor_run(&vault, &area_options(&[DoctorArea::Layout], true, false)).unwrap();
+    assert!(again.healthy);
+    assert_eq!(layout_move_rows(&again), Vec::<String>::new());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_layout_placement_follows_the_configured_docs_root() {
+    let dir = temp_dir("layout-configured-root");
+    let _seeded = Vault::init(&dir, "NASK").unwrap();
+    fs::write(
+        dir.join(".nask/nask.yaml"),
+        "version: \"1\"\npaths:\n  docs: notes\n  issues: board\n",
+    )
+    .unwrap();
+    let vault = Vault::discover(&dir).unwrap();
+    let misplaced = vault.docs_dir().join("misplaced.md");
+    write_text_file(
+        &misplaced,
+        &plain_doc_text("NASK-cfg001", "doc", "Misplaced", "d"),
+    );
+    let illegal = vault.docs_dir().join("notes/CONTRIBUTING.md");
+    write_text_file(
+        &illegal,
+        "---\nid: NASK-cfg002\ntype: contributing-guide\ntitle: Contributing\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n# Contributing\n",
+    );
+
+    let fixed = doctor_run(&vault, &area_options(&[DoctorArea::Layout], true, false)).unwrap();
+    let landed = vault.docs_dir().join("knowledge/misplaced.md");
+    assert_eq!(
+        layout_move_rows(&fixed),
+        vec![format!(
+            "layout: moved {} to {}",
+            misplaced.display(),
+            landed.display()
+        )]
+    );
+    assert!(landed.is_file() && !misplaced.exists());
+    let rows = check_event(&fixed, "layout").lines.clone();
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("[LAYOUT] notes/notes/CONTRIBUTING.md:")
+                && row.contains(
+                    "`.github/CONTRIBUTING.md`, `CONTRIBUTING.md` or `notes/CONTRIBUTING.md`"
+                )),
+        "{rows:?}"
+    );
+    assert!(
+        !rows.iter().any(|row| row.contains("docs/CONTRIBUTING.md")),
+        "the default literal must not leak: {rows:?}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// A docs root that is an in-vault symlink (`docs -> storage`) is a
+/// supported layout: the repair reports and projects the walked `docs/...`
+/// graph address while moving through the rename transaction, resolves a
+/// vacating chain, rewrites inbound links, and is idempotent.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end fixture walked through diagnose, dry run, fix, link check, and idempotence"
+)]
+#[cfg(unix)]
+#[test]
+fn doctor_layout_repairs_a_symlinked_docs_root_with_a_chain() {
+    use std::os::unix::fs::symlink;
+
+    let vault = init_vault("layout-symlink-root");
+    let storage = vault.root.join("storage");
+    if fs::symlink_metadata(vault.docs_dir()).is_ok() {
+        fs::rename(vault.docs_dir(), &storage).unwrap();
+    } else {
+        fs::create_dir_all(&storage).unwrap();
+    }
+    symlink(&storage, vault.docs_dir()).unwrap();
+
+    // Chain: `docs/knowledge/misplaced.md` is a `plan` (belongs under
+    // planning) and `docs/misplaced.md` is a `doc` (belongs under
+    // knowledge, the path the planner vacates).
+    let planner = vault.docs_dir().join("knowledge/misplaced.md");
+    write_text_file(
+        &planner,
+        &plain_doc_text("NASK-sln001", "plan", "Planner", "planner details"),
+    );
+    let doc_file = vault.docs_dir().join("misplaced.md");
+    write_text_file(
+        &doc_file,
+        &plain_doc_text("NASK-sln002", "doc", "Misplaced", "doc details"),
+    );
+    let linker = vault.docs_dir().join("knowledge/linker.md");
+    write_text_file(
+        &linker,
+        &plain_doc_text(
+            "NASK-sln003",
+            "doc",
+            "Linker",
+            "See [Misplaced](../misplaced.md).",
+        ),
+    );
+    let planner_destination = vault.docs_dir().join("planning/misplaced.md");
+    let doc_destination = vault.docs_dir().join("knowledge/misplaced.md");
+
+    // Diagnose: walked candidate rows, no resolved storage spelling.
+    let diagnose = doctor_run(&vault, &area_options(&[DoctorArea::Layout], false, false)).unwrap();
+    let check = check_event(&diagnose, "layout");
+    assert_eq!(
+        check.kind,
+        DoctorEventKind::Check {
+            healthy: false,
+            fixable: true
+        },
+        "{check:?}"
+    );
+    assert_eq!(check.lines.len(), 2, "{:?}", check.lines);
+    assert!(
+        check.lines.iter().all(|row| !row.contains("storage")),
+        "no resolved storage spelling leaks into the rows: {:?}",
+        check.lines
+    );
+    assert!(
+        check.lines.iter().any(|row| row
+            == "[LAYOUT] docs/knowledge/misplaced.md: a document of type `plan` belongs under \
+                `docs/planning/` — destination docs/planning/misplaced.md"),
+        "{:?}",
+        check.lines
+    );
+    assert!(
+        check.lines.iter().any(|row| row
+            == "[LAYOUT] docs/misplaced.md: a document of type `doc` belongs under \
+                `docs/knowledge/` — destination docs/knowledge/misplaced.md"),
+        "{:?}",
+        check.lines
+    );
+
+    // Dry run: the chain resolves to walked destinations, nothing is written.
+    let dry = doctor_run(&vault, &area_options(&[DoctorArea::Layout], true, true)).unwrap();
+    let mut dry_moves = layout_move_rows(&dry);
+    dry_moves.sort();
+    let mut expected = vec![
+        format!(
+            "layout: would move {} to {}",
+            planner.display(),
+            planner_destination.display()
+        ),
+        format!(
+            "layout: would move {} to {}",
+            doc_file.display(),
+            doc_destination.display()
+        ),
+    ];
+    expected.sort();
+    assert_eq!(dry_moves, expected, "the walked chain is projected");
+    assert!(
+        dry_moves.iter().all(|row| !row.contains("storage")),
+        "{dry_moves:?}"
+    );
+    assert_eq!(
+        check_event(&dry, "layout").lines,
+        vec!["layout: ok".to_string()],
+        "the projection lands both links of the chain"
+    );
+    assert!(
+        doc_file.is_file() && planner.is_file(),
+        "dry run writes nothing"
+    );
+    assert!(
+        !planner_destination.exists(),
+        "dry run creates no destination directory"
+    );
+
+    // Fix: both links land, the inbound link follows the doc, no link dangles.
+    let fixed = doctor_run(&vault, &area_options(&[DoctorArea::Layout], true, false)).unwrap();
+    assert!(fixed.healthy, "{:?}", fixed.events);
+    let mut fixed_moves = layout_move_rows(&fixed);
+    fixed_moves.sort();
+    let mut expected_moved: Vec<String> = expected
+        .iter()
+        .map(|row| row.replace("would move", "moved"))
+        .collect();
+    expected_moved.sort();
+    assert_eq!(fixed_moves, expected_moved);
+    assert_eq!(
+        check_event(&fixed, "layout").lines,
+        vec!["layout: ok".to_string()]
+    );
+    assert!(
+        planner_destination.is_file() && storage.join("planning/misplaced.md").is_file(),
+        "the planner lands under planning through the symlinked docs root"
+    );
+    assert!(
+        doc_destination.is_file() && storage.join("knowledge/misplaced.md").is_file(),
+        "the doc lands under knowledge through the symlinked docs root"
+    );
+    assert!(
+        fs::read_to_string(&planner_destination)
+            .unwrap()
+            .contains("NASK-sln001"),
+        "the planner content landed at its destination"
+    );
+    assert!(
+        fs::read_to_string(&doc_destination)
+            .unwrap()
+            .contains("NASK-sln002"),
+        "the doc content landed at its destination"
+    );
+    assert!(!doc_file.exists(), "the misplaced doc source is vacated");
+    let linker_text = fs::read_to_string(&linker).unwrap();
+    assert!(
+        linker_text.contains("[Misplaced](./misplaced.md)")
+            && !linker_text.contains("../misplaced.md"),
+        "the inbound link is rewritten to the new relative destination: {linker_text}"
+    );
+    let graph = nask_core::graph::build_vault_graph(&vault).unwrap();
+    assert!(
+        graph.dangling().is_empty(),
+        "no link dangles after the chain: {:?}",
+        graph.dangling()
+    );
+    assert!(
+        placement_findings_at_path(&vault, &planner_destination).is_empty()
+            && placement_findings_at_path(&vault, &doc_destination).is_empty(),
+        "both landed documents are placement-clean"
+    );
+
+    // Idempotence: a second run performs no move and reports layout: ok.
+    let again = doctor_run(&vault, &area_options(&[DoctorArea::Layout], true, false)).unwrap();
+    assert!(again.healthy);
+    assert_eq!(layout_move_rows(&again), Vec::<String>::new());
+    assert_eq!(
+        check_event(&again, "layout").lines,
+        vec!["layout: ok".to_string()]
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The repair projection canonicalizes both sides of each pair: a vaccating
+/// source spelled through a symlink aliases a destination spelled through
+/// its resolved target, so the chain resolves in one fixpoint projection.
+#[cfg(unix)]
+#[test]
+fn project_repair_plan_matches_a_vacated_source_to_an_aliased_destination() {
+    use std::os::unix::fs::symlink;
+
+    let dir = temp_dir("projection-alias");
+    let storage = dir.join("storage");
+    fs::create_dir_all(storage.join("knowledge")).unwrap();
+    fs::write(storage.join("knowledge/misplaced.md"), "planner").unwrap();
+    fs::write(storage.join("misplaced.md"), "doc").unwrap();
+    symlink(&storage, dir.join("docs")).unwrap();
+
+    let plan = vec![
+        (
+            dir.join("docs/knowledge/misplaced.md"),
+            storage.join("planning/misplaced.md"),
+        ),
+        (
+            dir.join("docs/misplaced.md"),
+            storage.join("knowledge/misplaced.md"),
+        ),
+    ];
+    let mut overlay = nask_core::issue::TreeOverlay::default();
+    let projection = nask_core::issue::project_repair_plan(&plan, &mut overlay);
+    assert_eq!(
+        projection.movable, plan,
+        "both links of the aliased chain resolve: {projection:?}"
+    );
+    assert!(projection.residual.is_empty(), "{projection:?}");
+    assert!(
+        !overlay.occupies(&dir.join("docs/misplaced.md")),
+        "the vacated source is absent in the simulated tree"
+    );
+    assert!(
+        overlay.occupies(&dir.join("docs/knowledge/misplaced.md")),
+        "the landed doc occupies the vacated planner path"
+    );
+    assert!(
+        overlay.occupies(&dir.join("docs/planning/misplaced.md")),
+        "the planner destination is occupied in the simulated tree"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// A full dry run projects the post-move doc path into the later checks, so
+/// the report names the same paths the fix run leaves.
+#[test]
+fn doctor_full_dry_run_projects_later_areas_at_the_post_move_doc_path() {
+    let vault = init_vault("dry-run-doc-path-parity");
+    let created = doc::create_doc(&vault, "doc", "Misplaced", None).unwrap();
+    let misplaced = vault.docs_dir().join("misplaced.md");
+    let text = fs::read_to_string(&created.path).unwrap();
+    let bumped = parse::set_frontmatter_key(&text, "updated", "2030-01-02T03:04:05Z").unwrap();
+    fs::write(&misplaced, bumped).unwrap();
+    fs::remove_file(&created.path).unwrap();
+
+    let dry = doctor_run(&vault, &full_options(true, true)).unwrap();
+    let dry_rows = check_event(&dry, "updated-history").lines.clone();
+    let fixed = doctor_run(&vault, &full_options(true, false)).unwrap();
+    let fixed_rows = check_event(&fixed, "updated-history").lines.clone();
+    assert_eq!(
+        dry_rows, fixed_rows,
+        "the dry run projects the same later-area rows as the fix"
+    );
+    assert!(
+        dry_rows
+            .iter()
+            .any(|row| row.contains("[PAIRING]") && row.contains("docs/knowledge/misplaced.md")),
+        "the projected row names the post-move path: {dry_rows:?}"
+    );
+    assert!(
+        dry_rows
+            .iter()
+            .all(|row| !row.contains("docs/misplaced.md")),
+        "the pre-move path is never reported: {dry_rows:?}"
+    );
+    assert_eq!(
+        layout_move_rows(&dry).len(),
+        1,
+        "the dry run planned the layout move: {:?}",
+        layout_move_rows(&dry)
+    );
+    assert_eq!(
+        layout_move_rows(&fixed).len(),
+        1,
+        "the fix landed the layout move: {:?}",
+        layout_move_rows(&fixed)
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A root `CONTRIBUTING.md` beside `.github/CONTRIBUTING.md` is two legal
+/// locations: the doctor layout area reports no row, offers no repair,
+/// moves neither file, and stays healthy.
+#[test]
+fn doctor_layout_accepts_root_contributing_beside_github_contributing() {
+    let vault = init_vault("layout-d8-root-contributing");
+    let root_file = vault.root.join("CONTRIBUTING.md");
+    write_text_file(&root_file, "# Contributing at the root\n");
+    let github_file = vault.root.join(".github/CONTRIBUTING.md");
+    write_text_file(&github_file, "# Contributing in .github\n");
+    append_managed(
+        &vault,
+        "managed_paths:\n  CONTRIBUTING.md: contributing-guide\n  \
+         .github/CONTRIBUTING.md: contributing-guide\n",
+    );
+    let nask_yaml = vault.root.join(".nask/nask.yaml");
+    let config_before = fs::read(&nask_yaml).unwrap();
+    let root_before = fs::read(&root_file).unwrap();
+    let github_before = fs::read(&github_file).unwrap();
+
+    for (label, fix) in [("diagnose", false), ("fix", true)] {
+        let run = doctor_run(&vault, &area_options(&[DoctorArea::Layout], fix, false)).unwrap();
+        assert!(
+            run.healthy,
+            "{label}: the legal pair is healthy: {:?}",
+            run.events
+        );
+        assert_eq!(
+            check_event(&run, "layout").lines,
+            vec!["layout: ok".to_string()],
+            "{label}: no row for the legal pair"
+        );
+        assert_eq!(layout_move_rows(&run), Vec::<String>::new());
+    }
+    assert_eq!(fs::read(&root_file).unwrap(), root_before);
+    assert_eq!(fs::read(&github_file).unwrap(), github_before);
+    assert_eq!(fs::read(&nask_yaml).unwrap(), config_before);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A conformant document at any depth beneath its base is never a candidate:
+/// the repair preserves the sub-path and never flattens extra levels.
+#[test]
+fn doctor_layout_never_moves_a_conformant_grouped_doc() {
+    let vault = init_vault("layout-deep-conformant");
+    let deep_doc = vault.docs_dir().join("knowledge/team/deep/x.md");
+    write_text_file(
+        &deep_doc,
+        &plain_doc_text("NASK-deep001", "doc", "Deep", "details"),
+    );
+    let deep_note = vault.docs_dir().join("research/team/deep/x.md");
+    write_text_file(
+        &deep_note,
+        "---\nid: NASK-deep002\ntype: research-note\ntitle: Deep\ncategory: team\ndate: 2026-01-01\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n# Deep\n\n### Summary\n\ns\n",
+    );
+    let doc_before = fs::read(&deep_doc).unwrap();
+    let note_before = fs::read(&deep_note).unwrap();
+
+    let diagnose = doctor_run(&vault, &area_options(&[DoctorArea::Layout], false, false)).unwrap();
+    assert_eq!(
+        check_event(&diagnose, "layout").lines,
+        vec!["layout: ok".to_string()]
+    );
+    let fixed = doctor_run(&vault, &area_options(&[DoctorArea::Layout], true, false)).unwrap();
+    assert_eq!(layout_move_rows(&fixed), Vec::<String>::new());
+    assert_eq!(
+        check_event(&fixed, "layout").lines,
+        vec!["layout: ok".to_string()]
+    );
+    assert_eq!(fs::read(&deep_doc).unwrap(), doc_before);
+    assert_eq!(fs::read(&deep_note).unwrap(), note_before);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A full dry run projects a layout-moved document into the sections
+/// check: the missing-section finding and its would-backfill repair name
+/// the post-move walked path, and the fix lands and backfills the same file.
+#[test]
+fn doctor_full_dry_run_projects_a_moved_doc_through_the_sections_check() {
+    let vault = init_vault("dry-run-doc-sections-parity");
+    let misplaced = vault.docs_dir().join("misplaced.md");
+    write_text_file(
+        &misplaced,
+        "---\nid: NASK-sec001\ntype: doc\ntitle: Misplaced\n\
+         created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n\
+         # Misplaced\n\n## Summary\n\ns\n",
+    );
+    let landed = vault.docs_dir().join("knowledge/misplaced.md");
+
+    let dry = doctor_run(&vault, &full_options(true, true)).unwrap();
+    let dry_repairs = all_repair_rows(&dry);
+    assert!(
+        dry_repairs.iter().any(|row| row
+            == &format!(
+                "conformance: would backfill missing sections in {}",
+                landed.display()
+            )),
+        "the projected repair names the post-move path: {dry_repairs:?}"
+    );
+    let dry_sections = check_event(&dry, "conformance");
+    assert!(
+        dry_sections
+            .lines
+            .iter()
+            .any(|row| row.contains("[SECTIONS]") && row.contains(&landed.display().to_string())),
+        "{:?}",
+        dry_sections.lines
+    );
+    assert!(
+        dry_sections
+            .lines
+            .iter()
+            .all(|row| !row.contains("docs/misplaced.md")),
+        "{:?}",
+        dry_sections.lines
+    );
+    assert!(
+        misplaced.is_file() && !landed.exists(),
+        "dry run writes nothing"
+    );
+
+    let fixed = doctor_run(&vault, &full_options(true, false)).unwrap();
+    assert_eq!(
+        layout_move_rows(&fixed).len(),
+        1,
+        "{:?}",
+        layout_move_rows(&fixed)
+    );
+    assert!(!misplaced.exists() && landed.is_file());
+    let text = fs::read_to_string(&landed).unwrap();
+    assert!(
+        text.contains("## Context") && text.contains("## Details") && text.contains("## Related"),
+        "the fix backfilled the landed file: {text}"
+    );
+    let fixed_sections = check_event(&fixed, "conformance");
+    assert!(
+        !fixed_sections.lines.is_empty()
+            && fixed_sections
+                .lines
+                .iter()
+                .all(|row| row.starts_with("[SECTIONS]")
+                    && row.contains(&landed.display().to_string())),
+        "the backfilled document reports only its empty inserted sections at the landed path: {:?}",
+        fixed_sections.lines
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A scan refusal for a noun-phrase error keeps the error text verbatim:
+/// the row names the source document and then states the refusal, never
+/// handing the error a destination-directory subject.
+#[test]
+fn doctor_layout_refusal_row_keeps_an_invalid_category_error_verbatim() {
+    let vault = init_vault("layout-refusal-invalid-category");
+    let misplaced = vault.docs_dir().join("evil-note.md");
+    write_text_file(
+        &misplaced,
+        concat!(
+            "---\n",
+            "id: NASK-cat001\ntype: research-note\ntitle: Evil\n",
+            "category: \"../outside\"\n",
+            "created: 2026-01-01T00:00:00Z\n",
+            "updated: 2026-01-01T00:00:00Z\n",
+            "---\n\n# Evil\n",
+        ),
+    );
+    let expected = "[LAYOUT] docs/evil-note.md: a document of type `research-note` belongs \
+                    under `docs/research/` — no move: invalid category: ../outside";
+
+    for (label, fix) in [("diagnose", false), ("fix", true)] {
+        let run = doctor_run(&vault, &area_options(&[DoctorArea::Layout], fix, false)).unwrap();
+        let check = check_event(&run, "layout");
+        assert_eq!(
+            check.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: false
+            },
+            "{label}: {check:?}"
+        );
+        assert_eq!(check.lines, vec![expected.to_string()], "{label}");
+        assert!(
+            check
+                .lines
+                .iter()
+                .all(|row| !row.contains("the destination directory")),
+            "{label}: no subject prefix on a noun-phrase error: {:?}",
+            check.lines
+        );
+        assert!(
+            misplaced.is_file(),
+            "{label}: the refused document stays put"
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A docs root resolving outside the vault is a config refusal stated
+/// verbatim in the layout row — the document is named once, and the error's
+/// own `config error:` wording carries the rest.
+#[cfg(unix)]
+#[test]
+fn doctor_layout_refusal_row_keeps_an_external_docs_root_config_error_verbatim() {
+    use std::os::unix::fs::symlink;
+
+    let vault = init_vault("layout-refusal-external-docs-root");
+    let outside = temp_dir("layout-external-docs-root");
+    fs::write(
+        outside.join("doc.md"),
+        plain_doc_text("NASK-ext001", "doc", "Outside", "outside body"),
+    )
+    .unwrap();
+    if fs::symlink_metadata(vault.docs_dir()).is_ok() {
+        fs::remove_dir_all(vault.docs_dir()).unwrap();
+    }
+    symlink(&outside, vault.docs_dir()).unwrap();
+    let resolved_outside = fs::canonicalize(&outside).unwrap();
+    let expected = format!(
+        "[LAYOUT] docs/doc.md: a document of type `doc` belongs under `docs/knowledge/` \
+         — no move: config error: the docs root `docs` resolves outside the vault root \
+         (`{}`): an external document store is not supported",
+        resolved_outside.display()
+    );
+
+    for (label, fix) in [("diagnose", false), ("fix", true)] {
+        let run = doctor_run(&vault, &area_options(&[DoctorArea::Layout], fix, false)).unwrap();
+        let check = check_event(&run, "layout");
+        assert_eq!(
+            check.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: false
+            },
+            "{label}: {check:?}"
+        );
+        assert_eq!(check.lines, vec![expected.clone()], "{label}");
+        assert!(
+            check
+                .lines
+                .iter()
+                .all(|row| !row.contains("the destination directory")),
+            "{label}: no subject prefix on a config error: {:?}",
+            check.lines
+        );
+        assert!(
+            outside.join("doc.md").is_file(),
+            "{label}: the refused document stays put"
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+    fs::remove_dir_all(&outside).ok();
 }

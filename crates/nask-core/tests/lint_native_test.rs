@@ -2125,10 +2125,17 @@ fn multi_release_changelog_lints_clean() {
         .iter()
         .find(|r| r.path.ends_with("changelog.md"))
         .expect("changelog report");
+    // A path-less create lands a register type at the docs root, which the
+    // placement rule reports; the manifest and heading checks are the
+    // subject here.
+    let non_placement: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|finding| finding.rule != "PLACEMENT")
+        .collect();
     assert!(
-        report.is_clean(),
-        "multi-release changelog must lint clean: {:?}",
-        report.findings
+        non_placement.is_empty(),
+        "multi-release changelog must lint clean: {non_placement:?}"
     );
     fs::remove_dir_all(&vault.root).ok();
 }
@@ -2147,10 +2154,14 @@ fn patch_only_changelog_lints_clean() {
         .iter()
         .find(|r| r.path.ends_with("changelog.md"))
         .expect("changelog report");
+    let non_placement: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|finding| finding.rule != "PLACEMENT")
+        .collect();
     assert!(
-        report.is_clean(),
-        "patch-only changelog must lint clean: {:?}",
-        report.findings
+        non_placement.is_empty(),
+        "patch-only changelog must lint clean: {non_placement:?}"
     );
     fs::remove_dir_all(&vault.root).ok();
 }
@@ -2758,6 +2769,440 @@ fn a_four_family_fixture_reports_eighteen_placement_findings() {
             ("doc".to_string(), 12),
             ("plan".to_string(), 1),
         ])
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Placement conformance: PLACEMENT (the register-type membership rule)
+// ---------------------------------------------------------------------------
+
+fn register_frontmatter(id: &str, doc_type: &str) -> String {
+    format!("id: \"{id}\"\ntype: \"{doc_type}\"\ntitle: \"Probe\"\n")
+}
+
+fn placement_findings_at(reports: &[FileReport], display: &str) -> Vec<Finding> {
+    placement_findings(std::slice::from_ref(report_at(reports, display)))
+}
+
+fn report_at<'a>(reports: &'a [FileReport], display: &str) -> &'a FileReport {
+    reports
+        .iter()
+        .find(|report| report.path == display)
+        .unwrap_or_else(|| {
+            panic!(
+                "no report at {display:?} among {:?}",
+                reports
+                    .iter()
+                    .map(|report| &report.path)
+                    .collect::<Vec<_>>()
+            )
+        })
+}
+
+/// Append a `managed_paths:` block to the vault config.
+fn append_managed_paths(vault: &Vault, entries: &[(&str, &str)]) {
+    use std::fmt::Write as _;
+    let nask_yaml = vault.root.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&nask_yaml).unwrap();
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    let _ = writeln!(config, "managed_paths:");
+    for (key, doc_type) in entries {
+        let _ = writeln!(config, "  {key}: {doc_type}");
+    }
+    fs::write(&nask_yaml, config).unwrap();
+}
+
+fn assert_register_membership_finding(
+    finding: &Finding,
+    doc_type: &str,
+    current: &str,
+    legal: &[&str],
+) {
+    assert_eq!(finding.rule, "PLACEMENT");
+    assert_eq!(finding.severity, Severity::Warning);
+    assert_eq!((finding.line, finding.column), (0, 0));
+    let message = &finding.message;
+    assert!(
+        message.contains(&format!("`{doc_type}`")),
+        "the type is named: {message}"
+    );
+    assert!(
+        message.contains(&format!("`{current}`")),
+        "the current path is named: {message}"
+    );
+    for location in legal {
+        assert!(
+            message.contains(&format!("`{location}`")),
+            "the legal location `{location}` is named: {message}"
+        );
+    }
+    let remedy = message.replace(&format!("`{current}`"), "");
+    assert!(!remedy.contains("NASK-"), "{message}");
+    assert!(!remedy.contains("ADR-"), "{message}");
+    assert!(
+        !remedy.contains("slice") && !remedy.contains("band"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_misplaced_contributing_guide_reports_the_legal_set_and_each_legal_location_is_clean() {
+    let vault = init_vault("register-contributing");
+    write_typed_doc(
+        &vault,
+        "notes/CONTRIBUTING.md",
+        &register_frontmatter("TEST-cont01", "contributing-guide"),
+        "# Contributing\n",
+    );
+    let reports = lint_vault(&vault);
+    let findings = placement_findings_at(&reports, "docs/notes/CONTRIBUTING.md");
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    assert_register_membership_finding(
+        &findings[0],
+        "contributing-guide",
+        "docs/notes/CONTRIBUTING.md",
+        &[
+            ".github/CONTRIBUTING.md",
+            "CONTRIBUTING.md",
+            "docs/CONTRIBUTING.md",
+        ],
+    );
+    assert!(
+        findings[0]
+            .message
+            .contains("`.github/CONTRIBUTING.md`, `CONTRIBUTING.md` or `docs/CONTRIBUTING.md`"),
+        "the legal set keeps the table order: {}",
+        findings[0].message
+    );
+
+    write_typed_doc(
+        &vault,
+        "CONTRIBUTING.md",
+        &register_frontmatter("TEST-cont02", "contributing-guide"),
+        "# Contributing\n",
+    );
+    let reports = lint_vault(&vault);
+    assert!(
+        placement_findings_at(&reports, "docs/CONTRIBUTING.md").is_empty(),
+        "the docs-root location is legal: {reports:#?}"
+    );
+
+    // Registered entries at the other two legal locations are clean too.
+    fs::write(vault.root.join("CONTRIBUTING.md"), "# Contributing\n").unwrap();
+    fs::create_dir_all(vault.root.join(".github")).unwrap();
+    fs::write(
+        vault.root.join(".github/CONTRIBUTING.md"),
+        "# Contributing\n",
+    )
+    .unwrap();
+    append_managed_paths(
+        &vault,
+        &[
+            ("CONTRIBUTING.md", "contributing-guide"),
+            (".github/CONTRIBUTING.md", "contributing-guide"),
+        ],
+    );
+    for path in [
+        vault.root.join("CONTRIBUTING.md"),
+        vault.root.join(".github/CONTRIBUTING.md"),
+    ] {
+        let report = lint_one_file(&vault, &path);
+        assert!(
+            placement_findings(std::slice::from_ref(&report)).is_empty(),
+            "a registered legal location is clean at {}: {:?}",
+            path.display(),
+            report.findings
+        );
+    }
+
+    // A registered root key outside the legal set reports the membership
+    // finding naming the legal set.
+    fs::write(vault.root.join("GUIDE.md"), "# Guide\n").unwrap();
+    let nask_yaml = vault.root.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&nask_yaml).unwrap();
+    config.push_str("  GUIDE.md: contributing-guide\n");
+    fs::write(&nask_yaml, config).unwrap();
+    let report = lint_one_file(&vault, &vault.root.join("GUIDE.md"));
+    let findings = placement_findings(std::slice::from_ref(&report));
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    assert_register_membership_finding(
+        &findings[0],
+        "contributing-guide",
+        "GUIDE.md",
+        &[
+            ".github/CONTRIBUTING.md",
+            "CONTRIBUTING.md",
+            "docs/CONTRIBUTING.md",
+        ],
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn code_of_conduct_and_security_policy_membership_follows_the_same_table() {
+    let vault = init_vault("register-coc-security");
+    for (doc_type, file_name) in [
+        ("code-of-conduct", "CODE_OF_CONDUCT.md"),
+        ("security-policy", "SECURITY.md"),
+    ] {
+        write_typed_doc(
+            &vault,
+            &format!("notes/{file_name}"),
+            &register_frontmatter(&format!("TEST-{doc_type}-1"), doc_type),
+            "# Probe\n",
+        );
+        write_typed_doc(
+            &vault,
+            file_name,
+            &register_frontmatter(&format!("TEST-{doc_type}-2"), doc_type),
+            "# Probe\n",
+        );
+    }
+    let reports = lint_vault(&vault);
+    for (doc_type, file_name) in [
+        ("code-of-conduct", "CODE_OF_CONDUCT.md"),
+        ("security-policy", "SECURITY.md"),
+    ] {
+        let misplaced = placement_findings_at(&reports, &format!("docs/notes/{file_name}"));
+        assert_eq!(misplaced.len(), 1, "{doc_type}: {misplaced:#?}");
+        assert_register_membership_finding(
+            &misplaced[0],
+            doc_type,
+            &format!("docs/notes/{file_name}"),
+            &[
+                &format!(".github/{file_name}"),
+                file_name,
+                &format!("docs/{file_name}"),
+            ],
+        );
+        assert!(
+            placement_findings_at(&reports, &format!("docs/{file_name}")).is_empty(),
+            "{doc_type}: the docs-root location is legal: {reports:#?}"
+        );
+    }
+
+    fs::create_dir_all(vault.root.join(".github")).unwrap();
+    for (_, file_name) in [
+        ("code-of-conduct", "CODE_OF_CONDUCT.md"),
+        ("security-policy", "SECURITY.md"),
+    ] {
+        fs::write(vault.root.join(file_name), "# Probe\n").unwrap();
+        fs::write(vault.root.join(".github").join(file_name), "# Probe\n").unwrap();
+    }
+    append_managed_paths(
+        &vault,
+        &[
+            ("CODE_OF_CONDUCT.md", "code-of-conduct"),
+            (".github/CODE_OF_CONDUCT.md", "code-of-conduct"),
+            ("SECURITY.md", "security-policy"),
+            (".github/SECURITY.md", "security-policy"),
+        ],
+    );
+    for path in [
+        vault.root.join("CODE_OF_CONDUCT.md"),
+        vault.root.join(".github/CODE_OF_CONDUCT.md"),
+        vault.root.join("SECURITY.md"),
+        vault.root.join(".github/SECURITY.md"),
+    ] {
+        let report = lint_one_file(&vault, &path);
+        assert!(
+            placement_findings(std::slice::from_ref(&report)).is_empty(),
+            "a registered legal location is clean at {}: {:?}",
+            path.display(),
+            report.findings
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn fixed_location_types_report_their_one_repository_root_location() {
+    let vault = init_vault("register-fixed");
+    for (doc_type, file_name) in [("agents", "AGENTS.md"), ("changelog", "CHANGELOG.md")] {
+        write_typed_doc(
+            &vault,
+            &format!("notes/{file_name}"),
+            &register_frontmatter(&format!("TEST-{doc_type}-1"), doc_type),
+            "# Probe\n",
+        );
+        write_typed_doc(
+            &vault,
+            file_name,
+            &register_frontmatter(&format!("TEST-{doc_type}-2"), doc_type),
+            "# Probe\n",
+        );
+    }
+    let reports = lint_vault(&vault);
+    for (doc_type, file_name) in [("agents", "AGENTS.md"), ("changelog", "CHANGELOG.md")] {
+        let misplaced = placement_findings_at(&reports, &format!("docs/notes/{file_name}"));
+        assert_eq!(misplaced.len(), 1, "{doc_type}: {misplaced:#?}");
+        assert_register_membership_finding(
+            &misplaced[0],
+            doc_type,
+            &format!("docs/notes/{file_name}"),
+            &[file_name],
+        );
+        assert!(
+            misplaced[0]
+                .message
+                .contains(&format!("`{file_name}` at the repository root")),
+            "the fixed location is named as the repository-root location: {}",
+            misplaced[0].message
+        );
+        assert_eq!(
+            placement_findings_at(&reports, &format!("docs/{file_name}")).len(),
+            1,
+            "{doc_type}: the docs tree is not a legal location for a fixed-location type"
+        );
+    }
+
+    for (_, file_name) in [("agents", "AGENTS.md"), ("changelog", "CHANGELOG.md")] {
+        fs::write(vault.root.join(file_name), "# Probe\n").unwrap();
+    }
+    append_managed_paths(
+        &vault,
+        &[("AGENTS.md", "agents"), ("CHANGELOG.md", "changelog")],
+    );
+    for path in [
+        vault.root.join("AGENTS.md"),
+        vault.root.join("CHANGELOG.md"),
+    ] {
+        let report = lint_one_file(&vault, &path);
+        assert!(
+            placement_findings(std::slice::from_ref(&report)).is_empty(),
+            "the registered root location is clean at {}: {:?}",
+            path.display(),
+            report.findings
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn unplaced_register_types_never_report_a_placement_finding() {
+    let vault = init_vault("register-unplaced");
+    let types = [
+        ("bug-report", "report.md"),
+        ("vulnerability-advisory", "advisory.md"),
+    ];
+    for (doc_type, file_name) in types {
+        write_typed_doc(
+            &vault,
+            &format!("notes/{file_name}"),
+            &register_frontmatter(&format!("TEST-{doc_type}-1"), doc_type),
+            "# Probe\n",
+        );
+        write_typed_doc(
+            &vault,
+            file_name,
+            &register_frontmatter(&format!("TEST-{doc_type}-2"), doc_type),
+            "# Probe\n",
+        );
+    }
+    let reports = lint_vault(&vault);
+    for (doc_type, file_name) in types {
+        for display in [
+            format!("docs/notes/{file_name}"),
+            format!("docs/{file_name}"),
+        ] {
+            assert!(
+                placement_findings_at(&reports, &display).is_empty(),
+                "{doc_type}: no placement finding at {display}: {reports:#?}"
+            );
+        }
+    }
+    for (_, file_name) in types {
+        fs::write(vault.root.join(file_name), "# Probe\n").unwrap();
+    }
+    append_managed_paths(
+        &vault,
+        &[
+            ("report.md", "bug-report"),
+            ("advisory.md", "vulnerability-advisory"),
+        ],
+    );
+    for path in [vault.root.join("report.md"), vault.root.join("advisory.md")] {
+        let report = lint_one_file(&vault, &path);
+        assert!(
+            placement_findings(std::slice::from_ref(&report)).is_empty(),
+            "no placement finding for a registered entry at {}: {:?}",
+            path.display(),
+            report.findings
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn register_placement_follows_the_configured_docs_root() {
+    let dir = temp_vault("register-configured-root");
+    let _seeded = Vault::init(&dir, "TEST").expect("init");
+    fs::write(
+        dir.join(".nask/nask.yaml"),
+        "version: \"1\"\npaths:\n  docs: notes\n  issues: board\n",
+    )
+    .unwrap();
+    let vault = Vault::discover(&dir).unwrap();
+    write_typed_doc(
+        &vault,
+        "notes/CONTRIBUTING.md",
+        &register_frontmatter("TEST-cfg01", "contributing-guide"),
+        "# Contributing\n",
+    );
+    write_typed_doc(
+        &vault,
+        "CONTRIBUTING.md",
+        &register_frontmatter("TEST-cfg02", "contributing-guide"),
+        "# Contributing\n",
+    );
+    let reports = lint_vault(&vault);
+    let misplaced = placement_findings_at(&reports, "notes/notes/CONTRIBUTING.md");
+    assert_eq!(misplaced.len(), 1, "{misplaced:#?}");
+    assert_register_membership_finding(
+        &misplaced[0],
+        "contributing-guide",
+        "notes/notes/CONTRIBUTING.md",
+        &[
+            ".github/CONTRIBUTING.md",
+            "CONTRIBUTING.md",
+            "notes/CONTRIBUTING.md",
+        ],
+    );
+    assert!(
+        !misplaced[0].message.contains("docs/CONTRIBUTING.md"),
+        "the default literal must not leak: {}",
+        misplaced[0].message
+    );
+    assert!(
+        placement_findings_at(&reports, "notes/CONTRIBUTING.md").is_empty(),
+        "the configured docs-root location is legal: {reports:#?}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_misplaced_docs_tree_doc_keeps_the_base_directory_finding() {
+    let vault = init_vault("placement-doc-base");
+    write_typed_doc(
+        &vault,
+        "misc/loose.md",
+        "id: \"TEST-loose1\"\ntype: \"doc\"\ntitle: \"Loose\"\n",
+        "\n## Probe\n",
+    );
+    let reports = lint_vault(&vault);
+    let findings = placement_findings_at(&reports, "docs/misc/loose.md");
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    assert_eq!(findings[0].rule, "PLACEMENT");
+    assert!(
+        findings[0]
+            .message
+            .contains("belongs under `docs/knowledge/`")
+            && findings[0].message.contains("docs/misc/loose.md"),
+        "the existing base-directory message is unchanged: {}",
+        findings[0].message
     );
     fs::remove_dir_all(&vault.root).ok();
 }

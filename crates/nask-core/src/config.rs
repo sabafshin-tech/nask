@@ -2240,6 +2240,104 @@ const REGISTER_DOC_TYPES: &[&str] = &[
     "agents",
 ];
 
+/// One consumer-fixed legal location of a register type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RegisterLocation {
+    /// A fixed vault-root-relative path.
+    Fixed(&'static str),
+    /// A file directly under the vault's configured docs root.
+    DocsRoot(&'static str),
+}
+
+/// The legal locations each register type is read from: the single table
+/// lint and doctor consume. Order is the consumer's precedence — `.github/`,
+/// then the repository root, then the docs root. A type with an empty list
+/// has no consumer-imposed location.
+const REGISTER_DOC_TYPE_LOCATIONS: &[(&str, &[RegisterLocation])] = &[
+    ("changelog", &[RegisterLocation::Fixed("CHANGELOG.md")]),
+    (
+        "contributing-guide",
+        &[
+            RegisterLocation::Fixed(".github/CONTRIBUTING.md"),
+            RegisterLocation::Fixed("CONTRIBUTING.md"),
+            RegisterLocation::DocsRoot("CONTRIBUTING.md"),
+        ],
+    ),
+    (
+        "code-of-conduct",
+        &[
+            RegisterLocation::Fixed(".github/CODE_OF_CONDUCT.md"),
+            RegisterLocation::Fixed("CODE_OF_CONDUCT.md"),
+            RegisterLocation::DocsRoot("CODE_OF_CONDUCT.md"),
+        ],
+    ),
+    (
+        "security-policy",
+        &[
+            RegisterLocation::Fixed(".github/SECURITY.md"),
+            RegisterLocation::Fixed("SECURITY.md"),
+            RegisterLocation::DocsRoot("SECURITY.md"),
+        ],
+    ),
+    ("vulnerability-advisory", &[]),
+    ("bug-report", &[]),
+    ("agents", &[RegisterLocation::Fixed("AGENTS.md")]),
+];
+
+/// Whether `name` is one of the register doc types: its path is read by the
+/// tool that consumes the file, so nask fixes its allowed locations and
+/// never moves it.
+#[must_use]
+pub(crate) fn is_register_doc_type(name: &str) -> bool {
+    REGISTER_DOC_TYPES.contains(&name)
+}
+
+/// The vault-root-relative, `/`-separated locations a document of
+/// `doc_type` is read from, in the consumer's precedence order; `None` when
+/// `doc_type` is not a register type, and an empty list for a type with no
+/// consumer-imposed location.
+///
+/// The docs-root member resolves against the vault's configured docs root,
+/// so a customised layout keeps its legal set in the configured spelling.
+#[must_use]
+pub(crate) fn register_doc_type_legal_locations(
+    vault: &Vault,
+    doc_type: &str,
+) -> Option<Vec<String>> {
+    let (_, locations) = REGISTER_DOC_TYPE_LOCATIONS
+        .iter()
+        .find(|(name, _)| *name == doc_type)?;
+    let docs_root = crate::graph::vault_relative_path(vault, &vault.docs_dir());
+    Some(
+        locations
+            .iter()
+            .map(|location| match location {
+                RegisterLocation::Fixed(path) => (*path).to_string(),
+                RegisterLocation::DocsRoot(suffix) => format!("{docs_root}/{suffix}"),
+            })
+            .collect(),
+    )
+}
+
+/// The legal locations of a register type as a user reads them: each
+/// backticked, comma-separated with `or` before the last; a single fixed
+/// location is named as the repository-root location.
+#[must_use]
+pub(crate) fn register_legal_locations_phrase(legal: &[String]) -> String {
+    match legal {
+        [] => String::new(),
+        [single] => format!("`{single}` at the repository root"),
+        [head @ .., last] => {
+            let listed = head
+                .iter()
+                .map(|location| format!("`{location}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{listed} or `{last}`")
+        }
+    }
+}
+
 /// Whether a declared placement directory is a portable relative
 /// directory under the docs root: non-empty, trimmed, no whitespace
 /// (Unicode, so U+0085 included), no backslash, no control character, no
@@ -2325,7 +2423,7 @@ fn is_reserved_device_name(segment: &str) -> bool {
 /// `research` until the category field is retired, and a value must pass
 /// the portable directory rule.
 fn declaration_refusal(name: &str, value: &str) -> Option<String> {
-    if REGISTER_DOC_TYPES.contains(&name) {
+    if is_register_doc_type(name) {
         return Some(format!(
             "doc_types.{name}.dir must not be declared: `{name}` is a register type whose \
              location is fixed by the tool that reads it — remove the key and create the file \
@@ -3568,8 +3666,10 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        ManagedPathEntry, ManagedPathRepair, ManagedPathsCheck, PlacementTable, doc_type_dir,
+        ManagedPathEntry, ManagedPathRepair, ManagedPathsCheck, PlacementTable,
+        REGISTER_DOC_TYPE_LOCATIONS, REGISTER_DOC_TYPES, doc_type_dir, is_register_doc_type,
         managed_path_findings, managed_paths_check, managed_paths_register,
+        register_doc_type_legal_locations,
     };
     use crate::vault::Vault;
 
@@ -3669,6 +3769,109 @@ mod tests {
             assert_eq!(doc_type_dir(&vault, doc_type), None, "{doc_type:?}");
         }
         fs::remove_dir_all(&vault.root).ok();
+    }
+
+    /// The consumer-fixed legal-location table covers exactly the seven
+    /// register types `REGISTER_DOC_TYPES` names, and a register type still
+    /// carries no placement directory.
+    #[test]
+    fn register_doc_type_legal_locations_cover_the_register_table() {
+        let vault = scratch_vault("register-legal-locations");
+        let mut table_types: Vec<&str> = REGISTER_DOC_TYPE_LOCATIONS
+            .iter()
+            .map(|(name, _)| *name)
+            .collect();
+        table_types.sort_unstable();
+        let mut register_types = REGISTER_DOC_TYPES.to_vec();
+        register_types.sort_unstable();
+        assert_eq!(table_types, register_types);
+        for doc_type in REGISTER_DOC_TYPES {
+            assert!(is_register_doc_type(doc_type), "{doc_type}");
+        }
+        for expected in [
+            (
+                "contributing-guide",
+                vec![
+                    ".github/CONTRIBUTING.md",
+                    "CONTRIBUTING.md",
+                    "docs/CONTRIBUTING.md",
+                ],
+            ),
+            (
+                "code-of-conduct",
+                vec![
+                    ".github/CODE_OF_CONDUCT.md",
+                    "CODE_OF_CONDUCT.md",
+                    "docs/CODE_OF_CONDUCT.md",
+                ],
+            ),
+            (
+                "security-policy",
+                vec![".github/SECURITY.md", "SECURITY.md", "docs/SECURITY.md"],
+            ),
+            ("agents", vec!["AGENTS.md"]),
+            ("changelog", vec!["CHANGELOG.md"]),
+            ("bug-report", Vec::new()),
+            ("vulnerability-advisory", Vec::new()),
+        ] {
+            let (doc_type, locations) = expected;
+            assert_eq!(
+                register_doc_type_legal_locations(&vault, doc_type),
+                Some(
+                    locations
+                        .iter()
+                        .map(|location| (*location).to_string())
+                        .collect()
+                ),
+                "{doc_type}"
+            );
+            assert_eq!(
+                doc_type_dir(&vault, doc_type),
+                None,
+                "{doc_type} carries no placement directory"
+            );
+        }
+        for doc_type in ["doc", "adr", "research-note", "raw", "issue", "", "nope"] {
+            assert!(!is_register_doc_type(doc_type), "{doc_type:?}");
+            assert_eq!(
+                register_doc_type_legal_locations(&vault, doc_type),
+                None,
+                "{doc_type:?}"
+            );
+        }
+        fs::remove_dir_all(&vault.root).ok();
+    }
+
+    /// The docs-root member of a register type's legal set resolves against
+    /// the configured docs root, never the literal `docs`.
+    #[test]
+    fn register_legal_locations_follow_the_configured_docs_root() {
+        let dir = crate::test_support::scratch_path(format!(
+            "nask-managed-legal-root-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let _seeded = Vault::init(&dir, "TEST").unwrap();
+        fs::write(
+            dir.join(".nask/nask.yaml"),
+            "version: \"1\"\npaths:\n  docs: notes\n  issues: board\n",
+        )
+        .unwrap();
+        let vault = Vault::discover(&dir).unwrap();
+        assert_eq!(
+            register_doc_type_legal_locations(&vault, "contributing-guide"),
+            Some(vec![
+                ".github/CONTRIBUTING.md".to_string(),
+                "CONTRIBUTING.md".to_string(),
+                "notes/CONTRIBUTING.md".to_string(),
+            ])
+        );
+        assert_eq!(
+            register_doc_type_legal_locations(&vault, "agents"),
+            Some(vec!["AGENTS.md".to_string()])
+        );
+        fs::remove_dir_all(&dir).ok();
     }
 
     /// A declared `doc_types.<name>.dir` overrides the built-in family

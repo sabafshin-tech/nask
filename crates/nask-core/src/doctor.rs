@@ -638,6 +638,7 @@ fn doctor_run_with_hooks(
             schema.as_ref(),
             &all_docs,
             &foreign_doc_paths,
+            &projected,
         )?;
     }
 
@@ -648,7 +649,7 @@ fn doctor_run_with_hooks(
 
     // ── Supersedes + dependency cycles (cross-cutting) ──────────────────
     if full {
-        link_checks(vault, &mut b, &all_docs)?;
+        link_checks(vault, &mut b, &all_docs, &projected)?;
     }
 
     // ── Archive ─────────────────────────────────────────────────────────
@@ -660,7 +661,7 @@ fn doctor_run_with_hooks(
     if full {
         subtask_check(&mut b, &parsed_issues);
         type_hierarchy_check(vault, &mut b, &parsed_issues);
-        updated_history_check(vault, &mut b, &all_docs)?;
+        updated_history_check(vault, &mut b, &all_docs, &projected)?;
         hygiene_check(vault, &mut b)?;
     }
 
@@ -1366,12 +1367,424 @@ fn layout_projected_rows(
     (projection, rows)
 }
 
+/// One misplaced docs-tree document the layout area moves: its source path,
+/// its destination, and the candidate row naming both.
+struct DocPlacementMove {
+    source: PathBuf,
+    destination: PathBuf,
+    row: String,
+}
+
+/// One item of a placement scan: a candidate the layout repair can move,
+/// or a residual row that needs no move (a register type outside its legal
+/// set, or a candidate whose destination cannot be determined).
+enum DocPlacementItem {
+    Move(DocPlacementMove),
+    Refusal(String),
+}
+
+impl DocPlacementItem {
+    fn row(&self) -> &str {
+        match self {
+            Self::Move(movement) => &movement.row,
+            Self::Refusal(row) => row,
+        }
+    }
+}
+
+/// The placement facts of the docs tree and the register for one scan.
+struct DocPlacementScan {
+    items: Vec<DocPlacementItem>,
+}
+
+impl DocPlacementScan {
+    fn move_pairs(&self) -> Vec<(PathBuf, PathBuf)> {
+        self.items
+            .iter()
+            .filter_map(|item| match item {
+                DocPlacementItem::Move(movement) => {
+                    Some((movement.source.clone(), movement.destination.clone()))
+                }
+                DocPlacementItem::Refusal(_) => None,
+            })
+            .collect()
+    }
+
+    fn plain_rows(&self) -> Vec<String> {
+        self.items
+            .iter()
+            .map(|item| item.row().to_string())
+            .collect()
+    }
+
+    fn has_refusal(&self) -> bool {
+        self.items
+            .iter()
+            .any(|item| matches!(item, DocPlacementItem::Refusal(_)))
+    }
+
+    /// The rows a projection leaves behind: every refusal row plus every
+    /// candidate the projection could not land, its occupied destination
+    /// stated in the existing wording.
+    fn residual_rows(
+        &self,
+        vault: &Vault,
+        projection: &issue::RepairProjection,
+        overlay: &issue::TreeOverlay,
+    ) -> Vec<String> {
+        let landed: HashSet<&Path> = projection
+            .movable
+            .iter()
+            .map(|(from, _)| from.as_path())
+            .collect();
+        let mut rows = Vec::new();
+        for item in &self.items {
+            match item {
+                DocPlacementItem::Refusal(row) => rows.push(row.clone()),
+                DocPlacementItem::Move(movement) => {
+                    if landed.contains(movement.source.as_path()) {
+                        continue;
+                    }
+                    if overlay.occupies(&movement.destination) {
+                        rows.push(doc_placement_occupied_row(
+                            &movement.row,
+                            &walked_doc_display(vault, &movement.destination),
+                        ));
+                    } else {
+                        rows.push(movement.row.clone());
+                    }
+                }
+            }
+        }
+        rows
+    }
+}
+
+/// The residual wording an occupied doc destination carries — the same
+/// contract the issue-layout rows state.
+fn doc_placement_occupied_row(row: &str, destination: &str) -> String {
+    format!(
+        "{row}; destination {destination} is occupied — nothing was moved. Decide which \
+         copy is authoritative, then re-run."
+    )
+}
+
+/// The row a register-type document outside its legal set carries: the
+/// legal set is named and no repair is offered — the choice among legal
+/// locations belongs to the user. `None` for a legal member and for a type
+/// with no consumer-imposed location.
+fn register_placement_row(display: &str, doc_type: &str, legal: &[String]) -> Option<String> {
+    if legal.is_empty() || legal.iter().any(|location| location == display) {
+        return None;
+    }
+    let remedy = if legal.len() == 1 {
+        "there"
+    } else {
+        "to one of those locations"
+    };
+    Some(format!(
+        "[LAYOUT] {display}: a document of type `{doc_type}` is placed by its consumer at {} \
+         — no repair; move it {remedy}, or change its declared type",
+        crate::config::register_legal_locations_phrase(legal),
+    ))
+}
+
+/// Whether a doc move error must abort the layout area loudly rather than
+/// become a residual row: a partial move or an I/O failure leaves the
+/// tree's state unknown.
+const fn doc_move_aborts(error: &doc::DocError) -> bool {
+    matches!(
+        error,
+        doc::DocError::PartialMove(_)
+            | doc::DocError::Io(_)
+            | doc::DocError::Parse(parse::ParseError::Io(_))
+    )
+}
+
+/// The vault-relative display of a docs destination: the walked graph
+/// address (`docs/...`), never the resolved prefix a symlinked docs root
+/// expands to.
+fn walked_doc_display(vault: &Vault, destination: &Path) -> String {
+    lint::display_path(vault, &doc::walked_spelling(vault, destination))
+}
+
+/// A document error restated for a layout row: an entry-path refusal whose
+/// text is a predicate clause about the destination drops the error's own
+/// destination self-label and rename-verb phrasing and reads as a statement
+/// about `subject`; every other error — a noun phrase such as an invalid
+/// category, a config error, or a precondition — stays verbatim.
+fn doc_refusal_detail(error: &doc::DocError, subject: &str) -> String {
+    let doc::DocError::EntryPath { reason, .. } = error else {
+        return error.to_string();
+    };
+    let Some((_, clause)) = reason
+        .strip_prefix("destination `")
+        .and_then(|rest| rest.split_once("` "))
+    else {
+        return reason.clone();
+    };
+    let clause = clause.replace(", then rename it again", "").replace(
+        "so the explicit destination carries a number",
+        "so the file name carries a number",
+    );
+    if clause.starts_with(|character: char| character.is_ascii_lowercase()) {
+        format!("{subject} {clause}")
+    } else {
+        clause
+    }
+}
+
+/// The candidate row of one misplaced document: the document, its current
+/// path, the base its type belongs under and the computed destination.
+fn doc_placement_row(
+    vault: &Vault,
+    source: &Path,
+    destination: &Path,
+    doc_type: &str,
+    base: &Path,
+) -> String {
+    format!(
+        "[LAYOUT] {}: a document of type `{doc_type}` belongs under `{}/` — destination {}",
+        lint::display_path(vault, source),
+        lint::display_path(vault, base),
+        walked_doc_display(vault, destination),
+    )
+}
+
+/// The non-empty frontmatter `type` a parsed document declares.
+fn doc_type_of(document: &Document) -> Option<&str> {
+    document
+        .frontmatter
+        .as_ref()
+        .and_then(|frontmatter| frontmatter.get(Value::String("type".to_string())))
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+}
+
+/// Scan the docs tree and the register for placement facts: docs-tree
+/// documents whose declared type carries a placement, and register-type
+/// documents (docs-tree or registered) outside their legal set.
+fn scan_doc_placements(vault: &Vault) -> Result<DocPlacementScan, DoctorError> {
+    let register = crate::target::RegisterSnapshot::load(vault);
+    let placement = register.placement();
+    let mut items = Vec::new();
+    let mut docs = doctor_doc_paths(vault)?;
+    docs.retain(|path| {
+        register.membership(vault, path) != crate::target::RegisterMembership::Registered
+    });
+    for path in docs {
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(document) = Document::parse(&text) else {
+            continue;
+        };
+        let Some(doc_type) = doc_type_of(&document) else {
+            continue;
+        };
+        let display = lint::display_path(vault, &path);
+        if let Some(legal) = crate::config::register_doc_type_legal_locations(vault, doc_type) {
+            if let Some(row) = register_placement_row(&display, doc_type, &legal) {
+                items.push(DocPlacementItem::Refusal(row));
+            }
+            continue;
+        }
+        let Some(base) = placement.dir(doc_type) else {
+            continue;
+        };
+        let Some(file_name) = path.file_name().map(PathBuf::from) else {
+            continue;
+        };
+        let address = doc::graph_address(vault, &path);
+        let category = document
+            .frontmatter
+            .as_ref()
+            .and_then(|frontmatter| frontmatter.get(Value::String("category".to_string())))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let (directory, _) = match doc::placement_directory(
+            vault,
+            &address,
+            doc_type,
+            Some(&base),
+            category.as_deref(),
+        ) {
+            Ok(resolved) => resolved,
+            Err(error) if doc_move_aborts(&error) => return Err(DoctorError::Doc(error)),
+            Err(error) => {
+                items.push(DocPlacementItem::Refusal(format!(
+                    "[LAYOUT] {display}: a document of type `{doc_type}` belongs under `{}/` \
+                     — no move: {}",
+                    lint::display_path(vault, &base),
+                    doc_refusal_detail(&error, "the destination directory"),
+                )));
+                continue;
+            }
+        };
+        let destination = directory.join(file_name);
+        if doc::same_destination(&destination, &path) {
+            continue;
+        }
+        let row = doc_placement_row(vault, &path, &destination, doc_type, &base);
+        if doc_type == "adr" {
+            match doc::adr_explicit_path_identity(vault, &path, &destination, doc_type) {
+                Ok(_) => {}
+                Err(error) if doc_move_aborts(&error) => return Err(DoctorError::Doc(error)),
+                Err(error) => {
+                    items.push(DocPlacementItem::Refusal(format!(
+                        "{row}; refused: {}",
+                        doc_refusal_detail(&error, "the document"),
+                    )));
+                    continue;
+                }
+            }
+        }
+        items.push(DocPlacementItem::Move(DocPlacementMove {
+            source: path,
+            destination,
+            row,
+        }));
+    }
+    for (key, declared_type) in crate::target::resolvable_register_keys_with(vault, &register) {
+        let Some(legal) = crate::config::register_doc_type_legal_locations(vault, &declared_type)
+        else {
+            continue;
+        };
+        if let Some(row) = register_placement_row(&key, &declared_type, &legal) {
+            items.push(DocPlacementItem::Refusal(row));
+        }
+    }
+    Ok(DocPlacementScan { items })
+}
+
+/// One docs placement repair run's outcome: the landed moves and the
+/// residual rows the final state carries.
+struct DocPlacementFixOutcome {
+    moved: Vec<(PathBuf, PathBuf)>,
+    rows: Vec<String>,
+}
+
+/// Apply one misplaced document's move through the rename transaction: the
+/// placement resolver already guarded and resolved the docs-route
+/// destination, so the transaction receives that resolved path directly
+/// instead of re-reading the walked docs root through the explicit-path
+/// guard.
+fn apply_doc_placement_move(
+    vault: &Vault,
+    source: &Path,
+    destination: &Path,
+) -> Result<(), doc::DocError> {
+    let old_rel = doc::graph_address(vault, source);
+    let current = doc::read_doc(vault, &old_rel)?;
+    let version = current.version();
+    doc::doc_rename_checked_to_resolved_docs_destination(vault, &old_rel, destination, &version)
+        .map(|_| ())
+}
+
+/// Repair docs placement to its fixpoint: project the candidates over
+/// occupancy, apply the movable ones one transaction at a time in fixpoint
+/// order, re-derive the plan after each landed move, and leave the rows the
+/// final state carries.
+fn fix_doc_placements(vault: &Vault) -> Result<DocPlacementFixOutcome, DoctorError> {
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut refused: std::collections::BTreeMap<PathBuf, String> =
+        std::collections::BTreeMap::new();
+    let mut scan = scan_doc_placements(vault)?;
+    let bound = scan.move_pairs().len().saturating_add(1);
+    let mut pass = 0usize;
+    loop {
+        let active: Vec<&DocPlacementMove> = scan
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                DocPlacementItem::Move(movement) if !refused.contains_key(&movement.source) => {
+                    Some(movement)
+                }
+                _ => None,
+            })
+            .collect();
+        if active.is_empty() {
+            break;
+        }
+        pass += 1;
+        if pass > bound {
+            return Err(DoctorError::Message(format!(
+                "doctor layout placement repair did not converge within {bound} passes"
+            )));
+        }
+        let pairs: Vec<(PathBuf, PathBuf)> = active
+            .iter()
+            .map(|movement| (movement.source.clone(), movement.destination.clone()))
+            .collect();
+        let mut overlay = issue::TreeOverlay::default();
+        let projection = issue::project_repair_plan(&pairs, &mut overlay);
+        let mut landed_any = false;
+        for (source, destination) in &projection.movable {
+            let Some(movement) = active.iter().find(|movement| movement.source == *source) else {
+                continue;
+            };
+            match apply_doc_placement_move(vault, source, destination) {
+                Ok(()) => {
+                    moved.push((source.clone(), doc::walked_spelling(vault, destination)));
+                    landed_any = true;
+                    break;
+                }
+                Err(error) if doc_move_aborts(&error) => {
+                    return Err(DoctorError::Doc(error));
+                }
+                Err(error) => {
+                    let row = match &error {
+                        doc::DocError::Exists(_) => doc_placement_occupied_row(
+                            &movement.row,
+                            &walked_doc_display(vault, destination),
+                        ),
+                        _ => format!(
+                            "{}; not moved: {}",
+                            movement.row,
+                            doc_refusal_detail(&error, "the document"),
+                        ),
+                    };
+                    refused.insert(source.clone(), row);
+                }
+            }
+        }
+        if !landed_any {
+            break;
+        }
+        scan = scan_doc_placements(vault)?;
+    }
+    let final_scan = scan_doc_placements(vault)?;
+    let mut rows = Vec::new();
+    for item in &final_scan.items {
+        match item {
+            DocPlacementItem::Refusal(row) => rows.push(row.clone()),
+            DocPlacementItem::Move(movement) => {
+                if let Some(refusal) = refused.get(&movement.source) {
+                    rows.push(refusal.clone());
+                } else if issue::is_occupied(&movement.destination) {
+                    rows.push(doc_placement_occupied_row(
+                        &movement.row,
+                        &walked_doc_display(vault, &movement.destination),
+                    ));
+                } else {
+                    rows.push(movement.row.clone());
+                }
+            }
+        }
+    }
+    Ok(DocPlacementFixOutcome { moved, rows })
+}
+
 /// The layout check + moves/scaffold repairs (area `layout`).
 ///
 /// `projected` is the run's ONE simulated tree. A dry run lands its projected
 /// moves on it, so the next area's projection starts from the tree this one
 /// ends on; a fix leaves it untouched, because it mutates the real tree and
 /// every later area reads that.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one flat sequence: issue layout, docs placement, and status-dir scaffolding over the shared projection"
+)]
 fn layout_check(
     vault: &Vault,
     b: &mut ReportBuilder<'_>,
@@ -1381,24 +1794,31 @@ fn layout_check(
 ) -> Result<(), DoctorError> {
     let findings = issue::layout_findings(vault)?;
     let planned = issue::layout_move_plan(vault, &findings)?;
+    let doc_scan = scan_doc_placements(vault)?;
 
     if !b.fix() {
         // A fix run's verdict is the projected fixpoint, so the diagnose
         // face derives `fixable` from the same projection the dry run
-        // reports: a finding the plan cannot express, or one whose
-        // destination the projection cannot land on, is not repairable.
-        // The rows stay the plain findings — nothing was attempted.
-        let rows: Vec<String> = findings.iter().map(layout_finding_row).collect();
+        // reports: a finding the plan cannot express, a candidate whose
+        // destination the projection cannot land on, or a register-type
+        // refusal is not repairable. The rows stay the plain findings —
+        // nothing was attempted.
+        let mut rows: Vec<String> = findings.iter().map(layout_finding_row).collect();
+        rows.extend(doc_scan.plain_rows());
         let healthy = rows.is_empty();
         let (_, projected_rows) =
             layout_projected_rows(&findings, &planned, &mut issue::TreeOverlay::default());
+        let doc_pairs = doc_scan.move_pairs();
+        let doc_projection =
+            issue::project_repair_plan(&doc_pairs, &mut issue::TreeOverlay::default());
+        let docs_fixable = doc_projection.residual.is_empty() && !doc_scan.has_refusal();
         b.push_check(
             "layout",
             Some(DoctorArea::Layout),
             healthy,
             "layout: ok".to_string(),
             rows,
-            projected_rows.is_empty(),
+            projected_rows.is_empty() && docs_fixable,
         );
     } else if b.dry_run() {
         // The projection IS the fixpoint: a chain that the fix could land
@@ -1406,13 +1826,34 @@ fn layout_check(
         // unfixable merely because `b` starts occupied. The landed moves go
         // onto the shared simulated tree, so the next area projects against
         // the tree this one ends on.
-        let (projection, rows) = layout_projected_rows(&findings, &planned, projected);
-        for (from, to) in &projection.movable {
+        let (issue_projection, mut rows) = layout_projected_rows(&findings, &planned, projected);
+        for (from, to) in &issue_projection.movable {
             b.push_repair(
                 Some(DoctorArea::Layout),
                 format!("layout: would move {} to {}", from.display(), to.display()),
             );
         }
+        let doc_pairs = doc_scan.move_pairs();
+        let doc_projection = issue::project_repair_plan(&doc_pairs, projected);
+        for (from, to) in &doc_projection.movable {
+            let walked_to = doc::walked_spelling(vault, to);
+            b.push_repair(
+                Some(DoctorArea::Layout),
+                format!(
+                    "layout: would move {} to {}",
+                    from.display(),
+                    walked_to.display()
+                ),
+            );
+            // Later areas read the tree this projection ends on: a moved
+            // document is listed at its walked post-move address, and the
+            // overlay resolves that address to the bytes still on disk at
+            // the source, so a dry run reports the same paths a fix leaves.
+            if let Some(slot) = all_docs.iter_mut().find(|path| *path == from) {
+                *slot = walked_to;
+            }
+        }
+        rows.extend(doc_scan.residual_rows(vault, &doc_projection, projected));
         let healthy = rows.is_empty();
         b.push_check(
             "layout",
@@ -1430,19 +1871,28 @@ fn layout_check(
                 format!("layout: moved {} to {}", from.display(), to.display()),
             );
         }
-        if !outcome.moved.is_empty() {
-            // The migration moved files; re-walk the tree so later passes
+        let doc_outcome = fix_doc_placements(vault)?;
+        for (from, to) in &doc_outcome.moved {
+            b.push_repair(
+                Some(DoctorArea::Layout),
+                format!("layout: moved {} to {}", from.display(), to.display()),
+            );
+        }
+        if !outcome.moved.is_empty() || !doc_outcome.moved.is_empty() {
+            // The repairs moved files; re-walk the tree so later passes
             // see live paths.
             all_docs.clear();
             all_docs.extend(doctor_doc_paths(vault)?);
             all_docs.extend(index::markdown_files(vault, &vault.issues_dir())?);
         }
         // The verdict is the residual state, never "a repair ran": an
-        // occupied destination leaves the finding, and a finding the plan
-        // cannot express keeps its row. Both make the run exit 1.
+        // occupied destination leaves the finding, a planning refusal keeps
+        // its row, and a finding the plan cannot express keeps its row.
+        // Both make the run exit 1.
         let remaining = issue::layout_findings(vault)?;
         let plan = issue::layout_move_plan(vault, &remaining)?;
-        let rows = layout_residual_rows(&remaining, &plan, &issue::is_occupied);
+        let mut rows = layout_residual_rows(&remaining, &plan, &issue::is_occupied);
+        rows.extend(doc_outcome.rows);
         let healthy = rows.is_empty();
         b.push_check(
             "layout",
@@ -1624,6 +2074,7 @@ fn sections_check(
     schema: Option<&DocSchema>,
     all_docs: &[PathBuf],
     foreign_doc_paths: &HashSet<PathBuf>,
+    overlay: &issue::TreeOverlay,
 ) -> Result<(), DoctorError> {
     let conformance = vault.conformance_config();
     // (path, rule, message) — structured so the dry-run projection can
@@ -1651,13 +2102,13 @@ fn sections_check(
             if !path.starts_with(vault.docs_dir()) || foreign_doc_paths.contains(path) {
                 continue;
             }
-            let Ok(original) = fs::read_to_string(path) else {
+            let Ok(original) = fs::read_to_string(overlay.origin(path)) else {
                 continue;
             };
             let mut text = original;
             if b.fix() && b.skeleton_only() {
                 if b.dry_run() {
-                    if let Some(report) = skeleton_preview(vault, path)? {
+                    if let Some(report) = skeleton_preview(vault, overlay.origin(path))? {
                         b.push_repair(
                             Some(DoctorArea::Sections),
                             format!(
@@ -1749,7 +2200,7 @@ fn sections_check(
     } else {
         backfill_candidates
             .iter()
-            .filter(|path| !backfill_would_write(vault, path))
+            .filter(|path| !backfill_would_write(vault, overlay.origin(path)))
             .cloned()
             .collect()
     };
@@ -1826,7 +2277,7 @@ fn sections_check(
                 if backfill_failures.contains(path) {
                     continue;
                 }
-                let Ok(text) = fs::read_to_string(path) else {
+                let Ok(text) = fs::read_to_string(overlay.origin(path)) else {
                     continue;
                 };
                 let Ok(parsed) = Document::parse(&text) else {
@@ -2254,13 +2705,29 @@ fn link_checks(
     vault: &Vault,
     b: &mut ReportBuilder<'_>,
     all_docs: &[PathBuf],
+    overlay: &issue::TreeOverlay,
 ) -> Result<(), DoctorError> {
     let (_, _, _, _, trashed, links) = lint::lint_context(vault)?;
     let conformance = vault.conformance_config();
     let mut findings: Vec<String> = Vec::new();
     for path in all_docs {
         let display = lint::display_path(vault, path);
-        let Some(entity) = links.entities.iter().find(|entity| entity.path == display) else {
+        let entity = links
+            .entities
+            .iter()
+            .find(|entity| entity.path == display)
+            .or_else(|| {
+                let origin = overlay.origin(path);
+                if origin == path {
+                    return None;
+                }
+                let origin_display = lint::display_path(vault, origin);
+                links
+                    .entities
+                    .iter()
+                    .find(|entity| entity.path == origin_display)
+            });
+        let Some(entity) = entity else {
             continue;
         };
         for finding in lint::link_findings(&links, &conformance, entity, &trashed) {
@@ -2965,11 +3432,12 @@ fn updated_history_check(
     vault: &Vault,
     b: &mut ReportBuilder<'_>,
     all_docs: &[PathBuf],
+    overlay: &issue::TreeOverlay,
 ) -> Result<(), DoctorError> {
     let doc_sections = vault.doc_sections_config()?;
     let mut rows: Vec<String> = Vec::new();
     for path in all_docs {
-        let Ok(text) = fs::read_to_string(path) else {
+        let Ok(text) = fs::read_to_string(overlay.origin(path)) else {
             continue;
         };
         let Ok(document) = Document::parse(&text) else {
@@ -4014,5 +4482,67 @@ mod tests {
             managed.kind,
             DoctorEventKind::Check { healthy: true, .. }
         ));
+    }
+
+    #[test]
+    fn doc_refusal_detail_keeps_noun_phrase_errors_verbatim() {
+        let invalid_category = doc::DocError::InvalidCategory("../outside".to_string());
+        assert_eq!(
+            doc_refusal_detail(&invalid_category, "the destination directory"),
+            "invalid category: ../outside",
+            "a noun-phrase error is never handed a subject prefix"
+        );
+        let config = doc::DocError::Config(
+            "the docs root `docs` resolves outside the vault root".to_string(),
+        );
+        assert_eq!(
+            doc_refusal_detail(&config, "the destination directory"),
+            "config error: the docs root `docs` resolves outside the vault root"
+        );
+        let precondition =
+            doc::DocError::Precondition(crate::mutation::PreconditionError::required("docs/x.md"));
+        assert_eq!(
+            doc_refusal_detail(&precondition, "the document"),
+            precondition.to_string()
+        );
+    }
+
+    #[test]
+    fn doc_refusal_detail_keeps_predicate_clauses_reading_about_their_subject() {
+        let claimed = doc::DocError::EntryPath {
+            path: "docs/adr/ADR-0010-claim.md".to_string(),
+            reason: "destination `docs/adr/ADR-0010-claim.md` claims ADR number ADR-0010, \
+                     which docs/adr/ADR-0010-holder.md already holds: give this document a \
+                     number no other document claims, then rename it again"
+                .to_string(),
+        };
+        assert_eq!(
+            doc_refusal_detail(&claimed, "the document"),
+            "the document claims ADR number ADR-0010, which docs/adr/ADR-0010-holder.md \
+             already holds: give this document a number no other document claims"
+        );
+        let unmarked = doc::DocError::EntryPath {
+            path: "docs/adr/plain-adr.md".to_string(),
+            reason: "destination `docs/adr/plain-adr.md` carries no ADR number in its file \
+                     name: name it `ADR-NNNN-<slug>.md` so the explicit destination carries a \
+                     number"
+                .to_string(),
+        };
+        assert_eq!(
+            doc_refusal_detail(&unmarked, "the document"),
+            "the document carries no ADR number in its file name: name it \
+             `ADR-NNNN-<slug>.md` so the file name carries a number"
+        );
+        let symlinked = doc::DocError::EntryPath {
+            path: "docs".to_string(),
+            reason: "destination `docs` has a symlinked component below the docs root \
+                     (`sub`): every directory between the file and the root must be real"
+                .to_string(),
+        };
+        assert_eq!(
+            doc_refusal_detail(&symlinked, "the destination directory"),
+            "the destination directory has a symlinked component below the docs root (`sub`): \
+             every directory between the file and the root must be real"
+        );
     }
 }
