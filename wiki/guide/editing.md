@@ -13,10 +13,7 @@ id, archived issue id, or a plain Markdown path — switched by its
 full-document coordinates with byte-exact text and the SHA-256 `version`
 token for the next edit. `map` is the cheap token path — the same token
 in a fraction of the payload (the section map only, no body lines).
-Version-returning views (`full`, `map`, `slice`, `meta`, `section`,
-`table`, `toc`, `links`, `integrity`) serve the target's current token;
-the mutation's own result carries the new token, so an edit→edit chain
-needs no forced re-read. The full view matrix is [The read surface:
+Version-returning target views (`full`, `map`, `slice`, `markdown`, `version`, `meta`, `section`, `table`, `toc`, `links`, `integrity`) serve the target's current token; the mutation's own result carries the new token, so an edit→edit chain needs no forced re-read. The full view matrix is [The read surface:
 views and parameters](../reference/read.md).
 
 ## Version tokens
@@ -102,17 +99,9 @@ Prose revisions use the same edit surface, no special block op:
   --allow-replace` replaces the full `## Description` and records the
   body update in history.
 
-Protected surfaces reject all of them: frontmatter fields, `## History`,
-`## Comments`, and a doc's `## Related` — mutate managed content through
-the element ops instead. An issue's `## Description` is unprotected
-prose; when its History is folded into the `<details>` tail, a section
-splice there rejects — use a range splice or `--body-file
---allow-replace` for issue prose.
+Protected surfaces reject all of them: the managed frontmatter fields (identity, auto, and schema-declared fields — custom fields are ordinary editable frontmatter), `## History`, `## Comments`, `## Related`, and an issue's `## Subtasks` — mutate managed content through the element ops instead. An issue's `## Description` is unprotected prose; once a History entry folds into the `<details>` tail, a section splice there rejects — use a range splice or `--body-file --allow-replace` for issue prose. (On a freshly created issue the bare `## History` heading is not yet guarded: a section splice into it succeeds until the first history entry folds.)
 
-The payload key is per op family, identical on both transports:
-coordinate splices carry `text` (the `{"kind", "range"|"section",
-"text"}` elements on the CLI `--batch` flag and the MCP `operations`
-array), while element ops carry `content`.
+The payload key is per op family, identical on both transports: coordinate splices carry `text` (the `{"kind", "range"|"section", "text"}` elements on the CLI `--batch` flag and the MCP `operations` array), while each element op names its own typed fields (for example `content` on `section_add`, `value`/`string` on `frontmatter_set`, `item` on `item_add`; the wire shape of every op is in the reference).
 
 ## Comments
 
@@ -217,9 +206,7 @@ current bytes before the write.
 
 ## Delete and restore
 
-`delete` soft-deletes a doc or issue into trash: a doc moves to the
-vault's trash directory, an issue compacts into the trash archive, and
-the round-trip through `restore` is lossless. Plain Markdown and
+`delete` soft-deletes a doc or issue into trash: a doc moves to the vault's trash directory (`docs/.trash/`), an issue compacts into the trash archive (`issues/.archive/trash.jsonl`), and `restore` returns the content unchanged. An issue restores to its recorded status directory; a doc restores to the docs-tree root (`docs/<stem>.md`) — restore takes the id or original stem, not a path — so a document deleted from a subdirectory keeps its bytes but loses its original placement and may carry a PLACEMENT warning. Plain Markdown and
 already-archived targets are rejected loudly; only docs and issues can
 be soft-deleted. Delete is token-mandatory (an omitted `expect_version`
 is the typed `precondition_required` outcome); restore takes no token

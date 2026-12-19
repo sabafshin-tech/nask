@@ -1,9 +1,6 @@
 # Getting started
 
-A first run through a scratch vault: initialise it, file an issue,
-create a document, validate the vault, and search it. The CLI forms are
-shown; every step has the same MCP counterpart, and no command writes
-outside the vault.
+A first run through a scratch vault: initialise it, file an issue, create a document, validate the vault, and search it. The CLI forms are shown; every step but `nask init` has an MCP counterpart (vault creation is CLI-only), and no command writes outside the vault.
 
 ## Initialise a vault
 
@@ -34,10 +31,7 @@ nask issue create --title "First issue"
 
 A template named after a declared type infers the type
 (`--template epic` creates an `epic`); `--type` wins when both are
-given. The issue lands in `issues/open/` with its id in the frontmatter
-and the body rendered from the template. Move it with
-`nask issue update <id> --status in_progress`, and close it through the
-close rule — see [Issues: statuses, transitions, and types](issues.md).
+given. The issue lands in `issues/open/` with its id in the frontmatter; with `--template <name>` the body is rendered from that template (without a template the body carries no content beyond the empty `## History` section). Move it with `nask issue update <id> --status in_progress --expect-version <token>` (every update requires the current `version` token from a read), and close it through the close rule — see [Issues: statuses, transitions, and types](issues.md).
 
 ## Create the first document
 

@@ -101,31 +101,31 @@ Batch rules (shared by every op):
   changed batch records one `body: updated` History entry. Live issues
   only: an archived record rejects the family.
 - `section_add` — `{content, position?, path?}`. `position` accepts
-  `after` (default; inserts after the section named by `path`) or `end`
-  (append at the document end). The content must carry a heading; its
-  level normalizes to parent + 1.
+  `after` (default; inserts after the section named by `path`, as its
+  child) or `end` (`path` ignored; the new section is a sibling of the
+  last H2+ content section — its first heading's level matches that
+  section, falling back to level 2 when the document has no H2+ section —
+  and it lands before the managed `## History` / `## Comments` tail). The
+  content must carry a heading; its first heading's level normalizes to
+  the derived level.
 - `section_move` — `{from, to}`. Moves a section with its children.
   Moving a section after itself is a no-op.
 - `section_delete` — `{path}`. Children included.
-- `table_insert_row` — `{row, path?}`. One cell per column; the row
-  appends after the last data row. An identical trailing row is a no-op.
-- `table_insert_column` — `{header, values?, path?}`. `values` defaults
-  to `[]` (a 0-row table); otherwise exactly one cell per existing data
-  row is required, and the transform enforces the count loudly.
-- `item_add` — `{item, bullet?, path?}`. `bullet` defaults to `-` (on
-  the wire the field is nullable; the constructor supplies the default).
-  Single-line, non-empty item text.
-- `callout_add` — `{kind, text, path?}`. `kind` is case-insensitive
-  (NOTE, TIP, WARNING, DANGER); the detail line reports the uppercased
-  kind.
-- `codeblock_add` — `{lang, content, index?}`. `lang` is REQUIRED (the
-  MD040 rule is enforced here at the constructor, not schema-level): the
-  fence must carry an info string from the curated language list —
+- `table_insert_row` — `{row, path}`. `path` is required and names the section containing the table. One cell per column; the row appends after the last data row. An identical trailing row is a no-op.
+- `table_insert_column` — `{header, values?, path}`. `path` is required and names the section containing the table. `values` defaults to `[]` (a 0-row table); otherwise exactly one cell per existing data row is required, and the transform enforces the count loudly.
+- `item_add` — `{item, bullet?, path}`. `path` is required and names the target section. `bullet` defaults to `-` (on the wire the field is nullable; the constructor supplies the default). Single-line, non-empty item text.
+- `callout_add` — `{kind, text, path}`. `path` is required and names the target section. `kind` is case-insensitive (NOTE, TIP, WARNING, DANGER); the detail line reports the uppercased kind.
+- `codeblock_add` — `{lang, content, index?, path?}`. `lang` is REQUIRED
+  (the MD040 rule is enforced here at the constructor, not schema-level):
+  the fence must carry an info string from the curated language list —
   `rust`, `python`, `sh`, `bash`, `yaml`, `json`, `toml`, `markdown`,
   `text`, `mermaid`, `katex`, `math`, `plantuml`, `gantt`, `sql`, `go`,
   `typescript`, `javascript`, `html`, `css`, `dockerfile`, `makefile`.
   `text` is the default for plain code. `index` inserts before that
-  1-based block; omitted appends at the end.
+  1-based block; omitted (with no `path`) appends at the document end.
+  `path` targets a section instead: the block lands at the end of that
+  section, clamped before the managed `## History` / `## Comments` tail;
+  `path` and `index` are mutually exclusive.
 - `codeblock_edit` — `{index, lang?, content?}`. New language/content
   for the block; `lang` validates against the curated list above (when
   omitted, guessed from the new content).
@@ -186,7 +186,7 @@ Batch rules (shared by every op):
 
 ## Element listing (docs AND issues)
 
-`elements` reads one view of any target. `map` lists the views the
+`elements` reads one view of any doc or issue target; plain Markdown is refused loudly. `map` lists the views the
 resolved target serves, each with its section scoping: docs serve
 `codeblock`, `details`, `link`, `wikilink`, and `related`; issues
 (live or archived) serve `related` and `subtask`. The item views carry
@@ -270,11 +270,11 @@ SHA-256 `version` token — the same token the write boundary compares.
   target's `blocks`. No-op when the edge is absent. Delegated: runs
   alone.
 - Comment writes are NOT element ops on this tool: append, reply, and
-  body replacement travel through the `comments` tool (`op: add` with
-  `reply_to?`, `op: update` with a `comment_id` and a new `body`), the
-  comment family's only door on every transport. The managed
-  `## Comments` span stays protected here — a write refusal names the
-  `comments` route.
+  body replacement travel through the MCP `comments` tool (`op: add` with
+  `reply_to?`, `op: update` with a `comment_id` and a new `body`); the CLI
+  exposes append/reply as the `doc comment add` / `issue comment add`
+  porcelain (body update is MCP-only). The managed `## Comments` span
+  stays protected here — a write refusal names the `comments` route.
 
 ## See also
 

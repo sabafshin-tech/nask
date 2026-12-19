@@ -60,7 +60,8 @@ overrides that rule's configuration (`enabled = false` turns it off
 authoritatively; `style = "any"` relaxes the format check). Every other
 per-rule section and key is ignored: the rule lists and the `MD060`
 section are the supported override surface. `respect-gitignore` is not
-honoured. An `exclude` glob gates Markdown rule findings for matching
+honoured by `nask vault lint` (the `nask vault fmt` walk does honour
+it). An `exclude` glob gates Markdown rule findings for matching
 files only; native checks and embedded-block validation still run.
 Unknown rule ids in a `[global]` list are ignored, while `nask vault fmt
 --rules` refuses an unknown id loudly.
@@ -103,6 +104,14 @@ rules follows in the generated section.
 | `BLOCKED-SELF` | a self-referencing dependency edge |
 | `BLOCKED-ORPHAN` | a dependency edge whose id does not resolve |
 | `ARCHIVE` | an archive record that fails its integrity checks |
+| `SECTIONS` | a required body section is missing or empty, an extra section appears under `strict`, or a templated section name cannot be resolved |
+| `FRONTMATTER` | a frontmatter field fails its declared type, closed value set, or mandatory presence, or the frontmatter carries duplicate/style findings |
+
+Whole-vault `nask vault lint` and `nask vault validate` also merge the
+managed-path register findings, whose rule ids are `MANAGED-STALE`,
+`MANAGED-GITIGNORED`, `MANAGED-INSPECT`, `MANAGED-SYMLINK`,
+`MANAGED-DIRECTORY`, `MANAGED-ANCESTOR`, `MANAGED-FRONTMATTER`,
+`MANAGED-CASE`, and `MANAGED-UNKNOWN-TYPE`.
 
 ## Rule catalogue
 

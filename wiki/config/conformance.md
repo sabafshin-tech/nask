@@ -7,8 +7,9 @@ and `lint.blocks` (embedded-block parsing).
 ## `conformance:` — finding severities
 
 Every doc-conformance rule takes `error`, `warn`, or `silent`
-(`warning` is accepted as an alias of `warn`). A missing or malformed
-value falls back to the default.
+(`warning` is accepted as an alias of `warn`). A missing value uses the
+default; a malformed value falls back to the default at runtime, while
+`nask config check` (and a `config set` candidate) reports it loudly.
 
 | Key | Default | Flags |
 | --- | --- | --- |
@@ -79,7 +80,8 @@ The markdown ruleset (rumdl `MD0xx` enable/disable, `MD060` table style,
 excludes) lives in a vault-root `.rumdl.toml`, not in `nask.yaml`. nask
 reads that file for the supported subset (`[global]` rule lists and
 `flavor`, the `[MD060]` section, and `exclude` globs; `respect-gitignore`
-is not honoured); `config` deliberately does not model it — it is a
+is not honoured by `nask vault lint`, while the `nask vault fmt` walk
+does honour it); `config` deliberately does not model it — it is a
 foreign tool's file. See [the lint reference](../reference/lint.md) for
 the supported override surface.
 

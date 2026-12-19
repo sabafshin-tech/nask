@@ -60,8 +60,8 @@ atom     := "(" or_expr ")"
 | `type` | — | the frontmatter `type` | maps to BOTH the doc type and the issue type (OR): `type:bug` finds bug issues and docs typed `bug` |
 | `doc_type` | — | the frontmatter `type` on documents only | matches docs only: `doc_type:bug` finds docs typed `bug`, never bug issues |
 | `status` | — | the frontmatter `status` | exact match; unknown values match nothing rather than erroring |
-| `tags` | `tag`, `label`, `labels` | the `tags` list | exact member match |
-| `priority` | — | the issue priority | declared enum field: named value, rank-ordered (`High`, `Medium`, `Low`, `PriorityUnassigned`); an out-of-set value is a loud error |
+| `tags` | `tag`, `label`, `labels` | the `tags` list on docs and the `labels` list on issues | exact member match |
+| `priority` | — | the issue priority | exact term on the named value (`High`, `Medium`, `Low`, `PriorityUnassigned`); when the vault restates the fixed core `priority` declaration under `issue_fields`, the field is a declared enum (rank-indexed, an out-of-set value is a loud error), otherwise an out-of-set value matches nothing |
 | `closed`, `inProgress`, `fixed`, `reviewed`, `verified`, `approved` | — | the OSLC-CM state predicates | boolean fields derived read-only from `status`: `closed:true` matches the statuses whose declared mapping carries the predicate (a refinement status carries its standard super-state — `reviewed:` matches the three `reviewed` statuses); `false` is the complement. The value must be `true` or `false`. `verified` has no nask counterpart and matches nothing on `true`. The names are reserved: an `issue_fields:` declaration cannot shadow them |
 | `path` | `file` | the vault-relative path | exact match on the indexed path |
 | `id` | — | the note/issue id | exact match, e.g. `id:ARCH-0001` |
@@ -70,7 +70,7 @@ atom     := "(" or_expr ")"
 | `heading` | `section` | a heading title | member match: any heading of the document equals the value (level-1 titles included); comma values OR — `heading:Context,Decision` finds documents with either heading |
 | `links` | `link` | a link target | `links:[[target]]` (wikilink) or `links:"target"`; member match: any wikilink target of the document; comma values OR |
 | `code` | `codeblock`, `lang`, `language` | a fenced code block's language | `code:rust` — structural; member match: any fenced block's language; comma values OR — `code:rust,python` finds documents with either language |
-| a declared enum field | — | the field's declared value | a field declared in `nask.yaml` with a closed value set (e.g. `severity`) is queryable by its declared value: `severity:Major`. The value must be a member of the declared set — an out-of-set value is a loud error naming the set |
+| a declared issue enum field | — | the field's declared value | an `issue_fields` entry declared with a closed value set (`enum_values`, e.g. `severity`) is queryable by its declared value: `severity:Major`. The value must be a member of the declared set — an out-of-set value is a loud error naming the set |
 
 Member-match fields (`tags`, `heading`, `section`, `links`, `code`) are
 multi-valued in the index: the document's values are indexed as
@@ -108,7 +108,7 @@ declared enum field is also a loud error.
 ## Result shape and limits
 
 Results are ranked by relevance, highest score first. Each hit carries
-its vault-relative path, title, type, status, an archived flag (a hit
+its vault-relative path, title, type (`doc_type` in JSON), status, an archived flag (a hit
 may be a compacted closed-issue record in the JSONL archive rather than
 a markdown file), and the score. The default result limit is 20
 (`limit` on the MCP tool, `--limit` on the CLI). A zero-hit search is

@@ -7,11 +7,7 @@ client to the server, see [Using nask as an MCP server](nask://guide/mcp).
 
 ## Instructions and discovery
 
-The server's instruction text is directive-shaped: the close wall,
-template-following, no hand-editing frontmatter or links, anchor
-uniqueness, validate-after-write, and a pointer to `nask://guide`. It
-enumerates no tool names — the harness already lists the tools. Clients
-discover the server's capabilities through the discovery handshake.
+The server's instruction text is directive-shaped: the close wall, template-following, no hand-editing frontmatter or links, anchor uniqueness, validate-after-write, and a pointer to `nask://guide`. It does not list the tool inventory — the harness already lists the tools — though it names the `edit` operations and `nask vault doctor fix`. Clients discover the server's capabilities through the discovery handshake.
 
 ## Tools, resources, prompts
 
@@ -25,10 +21,7 @@ discover the server's capabilities through the discovery handshake.
 - **Prompts** are user-invoked templates: `new_adr`, `triage_issue`,
   and `vault_guide` (a vault orientation prompt).
 
-The resource listing carries per-entry discovery metadata: a display
-title, the `text/markdown` MIME type (YAML for the effective schema),
-and audience/priority annotations derived from the page registry, so
-tree and list UIs can order and label entries. The server declares the
+The resource listing carries per-entry discovery metadata: a display title and MIME type (`text/markdown`; YAML for the effective schema), and page entries carry audience/priority annotations derived from the page registry, so tree and list UIs can order and label entries. The server declares the
 `completions` capability: the advertised template reference completes
 its `name` variable with this vault's live template names, and any
 other `nask://` reference completes with the served resource URIs —
