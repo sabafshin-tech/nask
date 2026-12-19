@@ -41,7 +41,7 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
       - uses: jdx/mise-action@v5.2.10
         with:
-          install_args: "github:axodotdev/cargo-dist"
+          install_args: "cargo-dist"
       - name: Plan the release
         id: plan
         run: |
