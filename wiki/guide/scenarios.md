@@ -14,11 +14,10 @@ archive/reopen ([Issues: statuses, transitions, and types](issues.md)).
    move freely.
 3. Attempt a close from `open` and read the loud close-wall error
    naming the allowed targets.
-4. Move to `in_progress`, then check every subtask off with the
-   `subtask` op — an unchecked item blocks the close.
+4. Move to `in_progress`, then check every subtask off with the `subtask` op — an unchecked item blocks a `--close` (the refusal names the unchecked count and `--force`); note that `--status closed` bypasses that guard.
 5. Close with a reason, then search the issues scope and confirm the
    archived record is found.
-6. Reopen with `--reopen` and confirm the live file wins.
+6. Reopen with `--reopen` and the current `--expect-version` token, and confirm the live file wins over the retained archive record.
 
 ## Scenario 2: write a research note and clear conformance
 
@@ -30,8 +29,7 @@ forms ([Docs: types, templates, and conformance](docs.md)).
 2. Fill the placeholders and keep every section.
 3. Validate; then drop a required section and observe the SECTIONS
    finding.
-4. Fix it with the `section_add` op (or `vault doctor fix`) and
-   re-validate clean.
+4. Fix it with the `section_add` op carrying content (or run `vault doctor fix`, which backfills the missing section as a bare heading — then fill that heading, because the default `empty_section` rule reports it as a warning until it has content) and re-validate clean.
 5. Link the deciding issue from `## Related` as a wikilink and confirm
    with the `section` read view.
 

@@ -32,9 +32,11 @@ already live, outside the content roots: a `README.md` at the repository root,
 a `CONTRIBUTING.md`, a `.github/PULL_REQUEST_TEMPLATE.md`. Each key is the
 file's vault-root-relative path; each value is the doc type declared for it.
 The register is written by `nask doc import` for a file that already exists
-and by `nask doc create --path` for a new one; both refuse a destination the
-register already declares, and a key that differs only by ASCII case from
-one.
+and by `nask doc create --path` for a new one. `doc create --path` refuses a
+destination the register already declares; both routes refuse a new key that
+differs only by ASCII case from an existing one. Re-importing a registered
+path is a no-op when the declared type matches or updates the entry's
+declared type when `--type` names another, leaving the file untouched.
 
 ```yaml
 managed_paths:
@@ -85,15 +87,16 @@ projects:
 - Archives become per-project (each project tree carries its own
   `.archive/`).
 - The key is file-only: it relocates issue trees wholesale.
-- `nask vault doctor` validates the layout and the project directory set.
+- `nask vault doctor` validates the issue status-directory layout; missing or unknown `project` values are reported by `nask vault lint` and `nask vault validate` (`MISSING-PROJECT` / `UNKNOWN-PROJECT`).
 
 ## Interaction with archive and VCS
 
 - The archive (`.archive/`) lives under the issues root; scoped
   `.gitignore` files are written per managed tree (the repository root
   is never touched).
-- Trash directories (`.trash/`) live under each content root and are
-  git-ignored.
+- Doc trash lives under `<docs>/.trash/` and issue trash is
+  `<issues>/.archive/trash.jsonl`; the scoped `.gitignore` files ignore
+  both.
 - Moving a vault's roots after content exists moves files outside git's
   view — commit the change deliberately.
 

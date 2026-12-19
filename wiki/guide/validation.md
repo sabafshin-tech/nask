@@ -31,8 +31,7 @@ re-validate clean.
 - **FRONTMATTER** — a frontmatter value has the wrong type, or the raw
   YAML has duplicate keys (`frontmatter_duplicate`).
 - **Schema** — the document fails the type's schema check.
-- **Link rules** — `RELATED`, `RELTARGET`, `RELISSUE`: path references
-  and link forms that must use a wikilink instead.
+- **Link rules** — `RELATED` (a `## Related` section with no links), `RELISSUE` (an `issues/...` path reference that must use a wikilink), and `RELTARGET` (a `## Related` target that is unresolved or not canonical source-relative).
 - **Supersede graph** — cycles, orphans, self-references, and
   asymmetric `supersedes`/`superseded_by` pairs.
 - **Dependency edges** — cycles, orphans, and self-edges in

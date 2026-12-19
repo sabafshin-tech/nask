@@ -19,15 +19,21 @@ A vault with no `status_*` keys runs the built-in simple machine:
 themselves (forward, backward, sideways), and only `in_progress` — the
 done-adjacent status — may close. A close from `open`, `blocked`, or
 `deferred` rejects with a message naming the allowed targets; move to
-`in_progress` first. Closing also requires a non-empty reason and
-rejects unchecked `## Subtasks` items unless forced.
+`in_progress` first. Closing through the close operation (`--close
+<reason>` on the CLI, `close` on `issue_update`) requires a non-empty
+single-line reason and rejects unchecked `## Subtasks` items unless
+forced; a raw status write to `closed` (`--status closed` / `status:
+"closed"`) passes the same transition and dependency close guard but
+does not apply the reason or subtask guard.
 
 A transition that violates the machine rejects loudly: the message
 names the allowed targets, the close-only rule when the target is
 `closed`, and the escape hatch when one exists. Read the error — it
 carries the way out. Moving an issue is always `issue_update` with a
-`status` value; `closed` moves through close (with its reason and
-subtask guard-rails), and `--reopen` returns a closed issue to `open`.
+`status` value; the dedicated close input (`--close <reason>` / `close`)
+carries the reason and subtask guard-rails, a raw status write to
+`closed` carries neither, and `--reopen` returns a closed issue to
+`open`.
 
 The full review-as-state machine is opt-in: `nask init --workflow fsm`
 writes the `status_*` keys, or add them to `.nask/nask.yaml`. Its
@@ -37,9 +43,8 @@ targets. The close wall gates the transition to `closed`: under the FSM
 only `integrate` may close directly (the `deferred` escape hatch closes
 too). `deferred` is the escape hatch — not a universal escape:
 off-sequence and rule-less, enterable from a status whose exit rule
-lists it or from a rule-less status; the CLI error message's
-"enterable from any non-terminal status" overstates it. It is free to
-exit anywhere, including `closed` (so it closes too). A vault with
+lists it or from a rule-less status. It is free to exit anywhere,
+including `closed` (so it closes too). A vault with
 `status_fsm: false` leaves transitions free-form. Status
 directories are created for the machine's reachable statuses; `nask
 vault doctor fix` materialises any missing ones.

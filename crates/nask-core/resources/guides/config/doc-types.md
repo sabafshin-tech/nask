@@ -68,8 +68,8 @@ carry no placement and a `dir` declared for one is refused.
 subdirectory.
 
 The value is a portable relative path: one or more `/`-separated
-segments, each with no leading or trailing dot, no colon, no
-Windows-reserved character (`<` `>` `"` `|` `?` `*`), no control
+segments, each with no leading or trailing dot, no backslash, no colon,
+no Windows-reserved character (`<` `>` `"` `|` `?` `*`), no control
 character, no U+FEFF, no whitespace, and no reserved device name (`CON`,
 `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, their superscript
 variants, `CONIN$`, `CONOUT$`, `CLOCK$`). The rule is platform-independent
@@ -106,6 +106,7 @@ built-ins plus your overrides, exactly what conformance enforces — is
 | --- | --- |
 | `doc_types.<type>.fields.<field>.kind` | Field requirement kind. |
 | `doc_types.<type>.fields.<field>.field_type` | Frontmatter value-type enforcement (FRONTMATTER rule). |
+| `doc_types.<type>.fields.<field>.enum_values` | Closed value set for a field (implies a string field; FRONTMATTER rule). |
 | `doc_types.<type>.sections` | The section skeleton shallow-replaced per type. |
 | `doc_types.<type>.dir` | The type's base directory under the docs root; overrides the built-in placement directory for a placed type. File-only, portable-value rule, refused for the register types. |
 | `disabled_templates` | Turns built-in templates off (shadows still win). |

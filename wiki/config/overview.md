@@ -11,7 +11,7 @@ those defaults.
 | --- | --- |
 | Defaults | Compiled in. A missing key means "use the default"; a key you delete resumes the default. |
 | File | `.nask/nask.yaml` — tracked in git, comment-friendly, edited by hand or through `nask config`. |
-| Environment | A few keys have env shadows that WIN over the file: `NASK_DOCS_DIR`, `NASK_ISSUES_DIR` (paths), `NASK_ACTOR` (author), `NASK_VAULT` (discovery). |
+| Environment | Three keys have env shadows that WIN over the file — `NASK_DOCS_DIR`, `NASK_ISSUES_DIR` (paths) and `NASK_ACTOR` (author); `NASK_VAULT` pins vault discovery before any configuration is read. |
 
 Precedence, per key: environment > file > default. The
 [Environment overrides](./environment.md) page carries the variable
@@ -31,15 +31,15 @@ closed, with one exception: a `tools.clients.<id>`
 block tolerates an unknown sub-key, so a typo inside a client block
 passes silently. `status_oslc_state` is keyed by the core status names,
 not by a name you choose. There is no escape hatch for a tolerated
-top-level key: a config written for a newer nask fails loudly, and the
-`version:` marker is the intended mechanism for a real format change.
+top-level key: a config that uses a key this nask does not know fails loudly; the
+`version:` marker is reserved for a later format change.
 
 ## Inspecting the surface
 
 | Command | What it answers |
 | --- | --- |
 | `nask config list` | Every known key with its resolved value and source (`default`/`file`/`env`), plus unknown top-level keys as an informational `unrecognized` row — `nask config check` reports the same key as a finding. |
-| `nask config get <KEY>` | One key: value, raw YAML, default, source, type, strictness, and set-ability verdict. |
+| `nask config get <KEY>` | One key: the resolved value and source (or `(unset; default: …)`) plus the version token; `--json` carries the full typed row (domain, kind, strictness, set-ability, default, effect, env, present, raw, version) and `--raw` prints the raw value. |
 | `nask config effective` | What nask actually enforces: the resolved status machine, archive policy, gating set, index/graph policy, and the effective schema type lists. |
 | `nask config where` | Discovery facts: vault root, config path, and the env overrides in effect. |
 | `nask config check` | Runs every loader against the current file; never writes. Exit 1 when a loader finds something. |
@@ -68,7 +68,8 @@ Two paths, by key class:
 Write-safety properties, in order:
 
 1. **Validate the result, not the value.** Cross-key invariants — a
-   `status_*` key without `status_fsm`, a machine without a sequence, an
+   machine key (`status_custom` / `status_sequence` / `status_exit_rules`)
+   without `status_fsm`, a machine without a sequence, an
    archive status outside the machine, an unknown tool name, an unknown
    top-level key — are caught before anything is written. A rejected
    write leaves zero bytes changed.
@@ -93,7 +94,7 @@ Write-safety properties, in order:
 | `set` | A scalar `config set` may write it. | — |
 | `set-list` | A list key managed with `--add`/`--remove`. | — |
 | `file` | File authoring only: structured manifests or layout-affecting values (a wrong `paths` value strands content roots; a wrong `tools` value can lock tools out). | Edit `.nask/nask.yaml` or `nask config edit`. |
-| `read-only` | Init-owned (`version`, `prefix`) — changing it splits identity. | Edit the file deliberately if you must. |
+| `read-only` | Init-owned (`version`, `prefix`) — `version` is the config-format marker with no runtime reader; changing `prefix` splits id identity. | Edit the file deliberately if you must. |
 | `rejected` | The loaders reject the key (`id_length`). | Remove it. |
 
 ## Repair

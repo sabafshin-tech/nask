@@ -25,7 +25,8 @@ Each doc type declares:
 - **Auto fields** — `id`, `created`, and `updated` are injected and
   maintained by the tool on every declared type; they are reserved and
   never declared in the manifest. `title` is mandatory for the built-in
-  types (override-able to `optional` for hand-written docs).
+  types except `raw`, where it is optional (and override-able to `optional`
+  for hand-written docs).
 
 ### Templated section names
 
@@ -68,9 +69,8 @@ declaration order.
 
 Document surfaces show the concrete heading: the section map and edit
 addresses use the document's parsed headings, so a caller writes
-`What acme is`, never the declaration. Schema surfaces — `nask://schema`,
-`nask config schema`, and this reference — show the declaration
-unresolved.
+`What acme is`, never the declaration. Schema surfaces — `nask://schema`
+and this reference — show the declaration unresolved.
 
 A type may declare NO sections (the shape-free caliber): the SECTIONS
 rule then has nothing to check and `vault doctor fix` has nothing to

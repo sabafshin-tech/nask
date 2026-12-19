@@ -34,7 +34,11 @@ status, a `leaf` value that is not a boolean).
 fixed issue core. The core names (`id`, `title`, `type`, `parent`,
 `project`, `status`, `priority`, `labels`, `created_at`, `updated_at`,
 `slug`, and the managed body sections) are not overridable — declaring
-one errors loudly. The built-in query-DSL field names are not
+one errors loudly, with one exception: `priority` may be restated as
+`kind: optional` with `enum_values: [High, Medium, Low,
+PriorityUnassigned]` (any other shape is refused), and the declaration
+then drives the conformance check, sort, and index rank. The built-in
+query-DSL field names are not
 overridable either: a declared name colliding with a built-in operator
 — canonical spelling or alias (`tag`, `label`, `file`, `link`, `lang`,
 `language`, `content`) — would shadow that operator in queries, so
@@ -44,6 +48,7 @@ declaring one errors loudly as well.
 | --- | --- | --- |
 | `issue_fields.<name>.kind` | yes | `mandatory` \| `optional` \| `custom` (`auto` rejected). |
 | `issue_fields.<name>.field_type` | no | `string` \| `int` \| `bool` \| `list` \| `map`. |
+| `issue_fields.<name>.enum_values` | no | non-empty ordered list of strings (implies `field_type: string`; an explicit non-string type is rejected) — a closed value set, indexed as a rank in declaration order (first = highest), filterable in the query DSL, and sortable by field name; `priority` accepts only the fixed core set. |
 
 ```yaml
 issue_fields:

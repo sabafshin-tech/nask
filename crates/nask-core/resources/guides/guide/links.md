@@ -25,8 +25,7 @@ ops.
 A doc's `## Related` section carries its outbound entries; the
 `related_add` / `related_remove` element ops edit them. Supersede edges
 are frontmatter data: `supersedes` and its inverse `superseded_by` stay
-symmetric, and the graph checks reject cycles, orphans, self-references,
-and an ADR superseding a lower-numbered ADR.
+symmetric, and the graph checks reject cycles, orphans, self-references, and an ADR superseding an equal- or higher-numbered ADR (a superseding ADR must have a higher number).
 
 Dependency edges are frontmatter data too: `blocked_by` on the blocked
 issue, mirrored by `blocks` on the blocker — the `deps_add` /

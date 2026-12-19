@@ -100,8 +100,7 @@ Clients learn the server's surface through the handshake their
 protocol revision defines: `server/discover` on the 2026-07-28
 protocol, `initialize` on earlier revisions. The server advertises
 tools, resources, prompts, completions, and its instruction text;
-resource list entries carry a title and audience annotations for list
-UIs.
+resource list entries carry a title, and page entries carry audience annotations for list UIs.
 
 The vault's `tools:` block gates tool surfaces per client, keyed by the
 client's name; a gated tool is reported as disabled rather than

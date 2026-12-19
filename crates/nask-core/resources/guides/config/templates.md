@@ -50,11 +50,17 @@ manifest without a template, an orphan template directory) and
 
 ## Rendering
 
-Templates are minijinja sources rendered with a context built from the
-create parameters (`title`, `status`, fields from `--field`/`fields`).
-Missing variables render as the empty string. The rendered body then
-passes the same write pipeline as any other content: parse, mutate,
-canonical serialize, validate.
+Templates are minijinja sources rendered with a context of `title`, `id`,
+`created`, and `created_date` (the `YYYY-MM-DD` prefix of `created`);
+docs-tree creates supply the new doc's `id`, while register-entry creates
+and issue templates render `id` as the empty string. On docs, the body
+render also sees the template's frontmatter values (placeholders
+stripped), the mandatory-field defaults (including a research-note's
+derived `category` and an ADR's derived `adr`), and `--field`/`fields`
+values; issue templates render from the base context alone. Missing
+variables render as the empty string. The rendered body then passes the
+same write pipeline as any other content: parse, mutate, canonical
+serialize, validate.
 
 ## See also
 

@@ -3,8 +3,9 @@
 Environment variables cover what a config file cannot: pinning a vault
 before any configuration is read, redirecting the content trees for one
 command, and setting the author identity without touching the
-repository. Four variables are read, and each one wins over its
-config-file counterpart.
+repository. Four variables are read; three shadow a config-file key and
+win over it, and `NASK_VAULT` pins vault discovery before any
+configuration is read.
 
 ## The variables nask reads
 
@@ -27,7 +28,7 @@ variable wins over `.nask/nask.yaml`, and the file wins over the
 compiled default. `NASK_VAULT` sits earlier still — it decides which
 vault is opened before any configuration is read.
 
-An empty or whitespace-only value counts as unset for every variable:
+An empty or whitespace-only value counts as unset for each of the four `NASK_*` variables:
 the file value or the default applies again, and vault discovery falls
 back to the working directory. That is the deliberate CI shape — a
 pipeline can export the variable unconditionally and still run
@@ -137,9 +138,13 @@ the config surface reports the file as the source:
 ```console
 nask doc create --type doc --title "From config paths"
 /tmp/notes/config-docs/knowledge/from-config-paths.md
+key: config-docs/knowledge/from-config-paths.md (route: frontmatter)
 nask config get paths.docs
 paths.docs = config-docs [file]
+version: sha256:<token>
 ```
+
+(`<token>` stands for the printed 64-hex digest.)
 
 Set `NASK_DOCS_DIR` and the same command writes to the environment's
 directory instead; the variable wins before the file is consulted:
@@ -147,8 +152,10 @@ directory instead; the variable wins before the file is consulted:
 ```console
 NASK_DOCS_DIR=env-docs nask doc create --type doc --title "From env override"
 /tmp/notes/env-docs/knowledge/from-env-override.md
+key: env-docs/knowledge/from-env-override.md (route: frontmatter)
 NASK_DOCS_DIR=env-docs nask config get paths.docs
 paths.docs = env-docs [env env]
+version: sha256:<token>
 ```
 
 The `env` source marker in the row signals an active override.
@@ -169,10 +176,11 @@ root: /tmp/notes
 config: /tmp/notes/.nask/nask.yaml (exists)
 env: NASK_VAULT=/tmp/notes
 env: NASK_ACTOR=ci-bot
+version: sha256:<token>
 ```
 
-The MCP `config` tool carries the same `where`, `list`, `get`, and
-`effective` actions.
+The MCP `config` tool carries the same `where`, `list`, `get`,
+`effective`, and `check` actions.
 
 ## See also
 

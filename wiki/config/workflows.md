@@ -1,6 +1,7 @@
 # Configuring workflows
 
-Issue status behaviour comes from the flat `status_*` keys. A vault with
+Issue status behaviour comes from the flat machine keys (`status_fsm`,
+`status_custom`, `status_sequence`, `status_exit_rules`). A vault with
 none of them runs the built-in simple workflow; a vault that sets them
 pins the machine explicitly.
 
@@ -8,13 +9,15 @@ pins the machine explicitly.
 
 | Mode | How it is selected | Behaviour |
 | --- | --- | --- |
-| `simple` (default) | No `status_*` keys at all | `open`/`in_progress`/`closed` forward path plus `blocked`/`deferred` escape hatches; free movement, close from `in_progress`. |
+| `simple` (default) | No `status_fsm` / `status_custom` / `status_sequence` / `status_exit_rules` keys | `open`/`in_progress`/`closed` forward path plus `blocked`/`deferred` escape hatches; free movement, close from `in_progress`. |
 | `fsm` | `status_fsm: true` | Transition enforcement on; requires `status_sequence` and `status_exit_rules`. |
 | `free` | `status_fsm: false` | Transitions not enforced (free-form statuses). |
 
-Activation rule: setting any other `status_*` key WITHOUT `status_fsm`
-is a loud config error — the keys only take effect with an explicit
-flag.
+Activation rule: setting `status_custom`, `status_sequence`, or
+`status_exit_rules` WITHOUT `status_fsm` is a loud config error — those
+keys only take effect with an explicit flag. `status_oslc_state` is not a
+machine-selection key: it is validated independently and may be declared
+alone.
 
 ## Keys
 
@@ -54,14 +57,17 @@ status_exit_rules: >-
 
 Semantics worth knowing:
 
-- Forward moves take exactly one step; skipping is rejected with the
-  next step named.
-- No-op transitions fail when the source has an exit rule.
-- `close` maps to the FSM: closing is gated on the final
-  step (`integrate` for the review machine); reopen is the clean
-  `closed → open` path.
-- `blocked`/`deferred` stay reachable from most states as escape
-  hatches.
+- For a rule-less status, forward moves take exactly one step along the
+  sequence; skipping is rejected with the next step named.
+- A no-op transition is rejected when the source's exit rule does not list itself (the default FSM rules); a rule that lists its own source (as the simple rules do) or a rule-less source makes it a quiet no-op.
+- `close` maps to the FSM: closing is gated on the transition to
+  `closed` (`integrate` for the review machine, with the `deferred`
+  escape hatch also able to close); reopen is the clean `closed → open`
+  path.
+- `blocked` is a rule'd status reachable as a target from several states,
+  not an escape hatch; `deferred` is the off-sequence rule-less escape
+  hatch — enterable where a rule lists it or from a rule-less status, and
+  free to exit anywhere, including `closed`.
 
 ## The `oslc_cm:State` mapping
 
@@ -88,19 +94,26 @@ see [Query DSL reference](../reference/query-dsl.md).
 
 ## Editing the machine safely
 
-`status_*` keys are settable through `nask config set` — with
-validate-the-result, so a machine you could not load is rejected before
-anything is written. Multi-key changes need one token per write: read
-after each write (the token changes), or edit the file for a
-multi-key atomic change.
+`status_oslc_state.<status>` is file-only: edit `.nask/nask.yaml` (or
+`nask config edit`). The machine keys (`status_fsm`, `status_custom`,
+`status_sequence`, `status_exit_rules`) are accepted by `nask config
+set` only when the result stays loadable — validate-the-result rejects
+an intermediate state (for example `status_fsm: true` before
+`status_sequence` / `status_exit_rules` exist, or a sequence without the
+explicit flag). To author or replace a machine atomically from a keyless
+vault, edit the file (or `nask config edit`); a single-key `config set`
+works when the resulting file is already a valid machine, and the
+version token is re-read after each accepted write.
 
 ## Archive derivation
 
-The archive policy derives from the machine when its keys are absent:
-`archive.archive_statuses` defaults to the machine's terminal status
-(`[closed]`) and `archive.hydrate_statuses` to every status. Changing the
-machine changes those defaults — pin the archive lists explicitly if you
-want them stable across machine edits.
+The archive policy's `archive.hydrate_statuses` default derives from the
+active machine when its key is absent: every status the machine can hold
+(its reachable set — `[open, in_progress, blocked, deferred, closed]`
+under the simple default, all ten statuses under the default FSM).
+`archive.archive_statuses` defaults to `[closed]` regardless of the
+machine. Changing the machine changes the hydration default — pin the
+archive lists explicitly if you want them stable across machine edits.
 
 ## See also
 

@@ -123,26 +123,17 @@ lint](../config/conformance.md).
 `## History` (append-only RFC3339 bullets on create and update),
 `## Related` (the related-links grammar), and `## Comments` (threaded:
 one heading per comment with a visible attribution line and a verbatim
-markdown body) are tool-managed and protected: editing or removing
-managed content, or the managed frontmatter fields (`id`, `type`,
-`title`, `created`, `updated`), rejects loudly. Mutate them through the
-element ops (`related_add`, ...) or the `comments` tool for the
-`## Comments` thread. The auto
+markdown body) are tool-managed and protected: editing managed content or the managed frontmatter fields (the auto/identity fields `id`, `created`, `updated`, plus schema-declared fields such as `type`, `title`, and `status`) rejects loudly. (`doc frontmatter remove` is unguarded and can strip managed fields — do not use it on them; a freshly created issue's still-empty `## History` heading can likewise be overwritten by a section splice until the first history entry folds.) Mutate them through the element ops (`related_add`, ...) or the `comments` tool for the `## Comments` thread. The auto
 `## Table of Contents` and decimal heading numbering are per-type
 opt-in toggles under `doc_sections:`.
 
 ## Research notes and categories
 
-A research-note's `category` frontmatter matches its
-`docs/research/<category>/` subdirectory; changing the category is the
-`category_set` element op, which moves the file and runs as a solo op.
+A research-note belongs under its category directory, `docs/research/<category>/`; create, rename, `category_set`, and the doctor placement repair place it there (import relocates only to `docs/research/`, and validation does not check the match). Changing the category is the `category_set` element op, which moves the file and runs as a solo op.
 
 ## Import
 
-`doc_import` converts foreign Markdown under `docs/` into nask docs:
-the auto fields are added, every existing frontmatter key is
-preserved, and the body stays byte-for-byte — no section backfill by
-default. A converted doc whose type has a placement directory is
+`doc_import` converts foreign Markdown under `docs/` into nask docs: the auto fields are added, every existing frontmatter key is preserved, and the body is preserved byte-for-byte except its trailing whitespace, which is normalised to a single newline — no section backfill by default. A source that declares a `type` but lacks required frontmatter fields (such as the auto fields) is treated as an existing nask doc and needs `--expect-version <token>` for its current bytes — `--dry-run` included; a foreign file with no `type` frontmatter needs no token. A converted doc whose type has a placement directory is
 relocated under that directory, and its inbound links are rewritten; a
 file already beneath its directory is converted in place.
 `skeleton_only: true` backfills the missing required sections
@@ -154,11 +145,7 @@ verbatim as `original_type`.
 
 Partial or unknown frontmatter falls back gracefully: a file with no
 type (or an unknown type) imports as the schema's default type, and an
-unknown declared type is preserved in `original_type`. A research-note
-with a type but no category gets the default category (`projects`) in
-its frontmatter, and the import moves the file to the type's placement
-directory; changing the category afterwards is the `category_set`
-element op. Imported docs validate clean (FRONTMATTER and schema) but may
+unknown declared type is preserved in `original_type`. A research-note with a type but no `category` gets the default category (`projects`) in its frontmatter, and the import moves the file to the type's placement directory (`docs/research/`); `nask vault doctor fix` or `category_set` then moves it under `docs/research/projects/`. Changing the category is the `category_set` element op. Imported docs validate clean (FRONTMATTER and schema) but may
 carry SECTIONS findings until the sections are backfilled or added.
 
 Every result reports the path the file lives at **after** the call: the

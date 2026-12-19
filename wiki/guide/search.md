@@ -1,13 +1,10 @@
 # Search and listing
 
-Search is the ranked query DSL over the whole vault; listing is the
-structured inventory of docs, issues, and their elements. Both read the
-same graph and index state, and both paginate.
+Search is the ranked query DSL over the whole vault; listing is the structured inventory of docs, issues, and their elements. Search answers from the derived full-text index (with a `limit` but no `offset`); listing reads the files directly and paginates with `limit` and `offset`.
 
 ## Search scopes
 
-`search` runs one query over the vault; the `scope` parameter narrows
-the corpus:
+`search` runs one query over the vault; the MCP tool's `scope` parameter narrows the corpus (the CLI `nask search` searches docs and issues together and takes only `--limit`):
 
 - `all` — docs and issues together (the default).
 - `docs` — documents only.
@@ -22,9 +19,7 @@ scope semantics are in [Query DSL reference](../reference/query-dsl.md).
 
 ## Results
 
-Results are ranked hits with their paths and match context; `limit` and
-`offset` page through them. A hit names the file and the line context so
-a follow-up read can target it directly.
+Results are ranked hits (`path`, `title`, `doc_type`, `status`, `archived`, and `score`); each hit names the file and its score — there is no match or line context — and `limit` (default 20) caps the hit count; there is no `offset`.
 
 ## Listing
 

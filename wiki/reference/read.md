@@ -14,7 +14,7 @@ surgery, and tokens](../guide/editing.md).
 | `map` | the section map only — bounded structure, no body lines | none |
 | `slice` | the section map plus one targeted slice | exactly one of `section` / `range`, plus `all`, `refresh`, `map_free` |
 | `markdown` | the cooked read: the canonical document text (the version preimage) — frontmatter and folds included, no map, line numbers, caps, or markers | none |
-| `version` | the bare version-token fetch: `{view, id, version}` at constant cost, no body — live docs and issues, archived ids, and plain Markdown | none |
+| `version` | the bare version-token fetch: `{view, id?, version}` at constant cost, no body (the `id` key is omitted when the target has no id — plain Markdown and register entries) — live docs and issues, archived ids, and plain Markdown | none |
 | `meta` | doc or live-issue metadata, every frontmatter field in source order, and the research category | none |
 | `section` | one section's Markdown by heading path (children included) over the target's canonical text — docs, live and archived issues, plain Markdown | `section` (optional; an empty path reads the whole body) |
 | `table` | the first GFM table of a section: header cells plus data rows — docs, live and archived issues, plain Markdown | `section` (required), `rows` |
@@ -89,8 +89,8 @@ the previous range — instead of re-emitting the body; `refresh: true`
 serves the body anyway (the recovery after a long session). Instruction
 docs (AGENTS.md, CLAUDE.md, README.md, SKILL.md) and the metadata views
 never stub. The `toc` view serves the entries, the rendered block, and
-whether the section is present; with the per-type toggle off it adds a
-loud actionable note. The doc porcelain verbs (`nask doc show`, `toc`,
+whether the section is present; when the document carries no `## Table of
+Contents` section it adds a loud actionable note. The doc porcelain verbs (`nask doc show`, `toc`,
 `links`, `section read`, `table rows`, `frontmatter get`,
 `frontmatter list`, `category get`) route through these same readers.
 
@@ -104,10 +104,11 @@ no `target:` / `version:` trailers.
 
 The `version` view is the bare-token fetch — distinct from the other
 version-RETURNING views, which serve their payloads alongside the
-token: it returns `{view, id, version}` only, at constant cost, and is
-never stubbed. On the CLI, `--mode version` prints the bare token line,
-so `nask read <target> --mode version | nask edit <target>
---expect-version -` composes.
+token: it returns `{view, id?, version}` only (the `id` key is omitted
+when the target has no id — plain Markdown and register entries), at
+constant cost, and is never stubbed. On the CLI, `--mode version`
+prints the bare token line, so `nask read <target> --mode version |
+nask edit <target> --expect-version -` composes.
 
 ## Version tokens
 
