@@ -1,4 +1,95 @@
 
+## [0.1.0-beta.3] - 2026-12-19
+
+### Highlights
+
+Reference identity, managed Markdown, placement and archive growth are explicit.
+
+- **Breaking:** References use explicit path, issue ID, document ID, then unique stem. `doc read` and `issue read` stay family-scoped; document IDs require `PREFIX-xxxxxx`; ambiguity names candidates. Doctor re-mints non-contract IDs and document–issue collisions.
+- **Breaking:** Archive eviction and retention are retired. Four config keys now fail to load; `nask vault doctor fix --only archive` removes them. Closed logs seal whole records in 5 MiB segments by default; no issue record is evicted.
+- `managed_paths:` types registered Markdown in place. Reads, lists, imports, renames, validation and lint remain served; body edits remain allowed, while frontmatter, delete/restore, comment and default-formatting writes are refused.
+- Per-type directories govern create, import and rename placement. `PLACEMENT` warns; doctor `layout` repairs docs-tree documents only.
+- **Breaking:** The default `readme` requires seven H2 sections, and plain-Markdown body edits cannot create or remove leading frontmatter.
+
+### Bug Fixes
+
+
+- *(core)* Hold a move transaction's issue keys across the inbound batch ([#79](https://github.com/sabafshin-tech/nask/pull/79))
+- *(core)* Tolerate unreadable content entries in the id scan and report unaddressed issue ids ([#89](https://github.com/sabafshin-tech/nask/pull/89))
+- *(core)* Refuse a body edit that changes the frontmatter shape ([#92](https://github.com/sabafshin-tech/nask/pull/92))
+- *(core)* Hold the per-issue key around the repair mover and canonicalise delete/restore ([#107](https://github.com/sabafshin-tech/nask/pull/107))
+- *(core)* Hold and revalidate a move's inbound source ([#113](https://github.com/sabafshin-tech/nask/pull/113))
+- *(core)* Settle an issue write's stem and compact the written target ([#114](https://github.com/sabafshin-tech/nask/pull/114))
+- *(core)* Correct residual guide claims in product strings and tests ([#142](https://github.com/sabafshin-tech/nask/pull/142))
+- *(nask)* Report and repair non-contract document ids ([#88](https://github.com/sabafshin-tech/nask/pull/88))
+- *(cli)* Resolve the search_replace content carriers ([#93](https://github.com/sabafshin-tech/nask/pull/93))
+- *(core)* Harden doc rename and move reporting ([#104](https://github.com/sabafshin-tech/nask/pull/104))
+- *(core)* Re-anchor a moved document's own forward links ([#105](https://github.com/sabafshin-tech/nask/pull/105))
+- *(core)* Harden the doctor repairs' move and index contracts ([#106](https://github.com/sabafshin-tech/nask/pull/106))
+- *(ci)* Let cargo choose the gate job count by default ([#108](https://github.com/sabafshin-tech/nask/pull/108))
+- *(core)* Hold and revalidate a move's re-anchor forward targets ([#109](https://github.com/sabafshin-tech/nask/pull/109))
+- *(core)* Type scoped validate and lint from the register entry ([#121](https://github.com/sabafshin-tech/nask/pull/121))
+
+
+### Dependencies
+
+
+- *(deps)* Refresh rumdl/jsonschema and pin Node for parity ([#118](https://github.com/sabafshin-tech/nask/pull/118))
+- *(deps)* Absorb the cargo group, refresh the toolchain, and adopt actions lock ([#91](https://github.com/sabafshin-tech/nask/pull/91))
+
+
+### Documentation
+
+
+- *(nask)* Correct the wiki guide sources to match actual behaviour ([#139](https://github.com/sabafshin-tech/nask/pull/139))
+- *(nask)* Apply exhaustive wiki accuracy corrections ([#143](https://github.com/sabafshin-tech/nask/pull/143))
+
+
+### Features
+
+
+- *(core)* Bound every closed-log file at the append seam ([#82](https://github.com/sabafshin-tech/nask/pull/82))
+- *(core)* Key the protection context on kind and register membership ([#95](https://github.com/sabafshin-tech/nask/pull/95))
+- *(core)* Add placement conformance and one type-directory resolver ([#116](https://github.com/sabafshin-tech/nask/pull/116))
+- *(core)* Support templated section names in doc-type manifests ([#123](https://github.com/sabafshin-tech/nask/pull/123))
+- *(core)* Align readme default with the front-door skeleton ([#124](https://github.com/sabafshin-tech/nask/pull/124))
+- *(core)* Read the closed archive across sealed segments ([#80](https://github.com/sabafshin-tech/nask/pull/80))
+- *(core)* Add the closed-archive repair path with a total trigger ([#84](https://github.com/sabafshin-tech/nask/pull/84))
+- *(nask)* [**breaking**] Resolve every reference unambiguously and keep document and issue ids collision-free ([#86](https://github.com/sabafshin-tech/nask/pull/86))
+- *(core)* Add the managed_paths register and its loader ([#94](https://github.com/sabafshin-tech/nask/pull/94))
+- *(core)* Refuse every write that would alter a registered file ([#96](https://github.com/sabafshin-tech/nask/pull/96))
+- *(core)* Resolve a registered path as a managed doc ([#97](https://github.com/sabafshin-tech/nask/pull/97))
+- *(core)* Serve a registered file from the doc listings ([#98](https://github.com/sabafshin-tech/nask/pull/98))
+- *(core)* Import an out-of-root file as a managed doc ([#100](https://github.com/sabafshin-tech/nask/pull/100)) ([#97](https://github.com/sabafshin-tech/nask/pull/97)) ([#98](https://github.com/sabafshin-tech/nask/pull/98))
+- *(core)* Scan the register for the graph and the index ([#101](https://github.com/sabafshin-tech/nask/pull/101)) ([#98](https://github.com/sabafshin-tech/nask/pull/98))
+- *(core)* Create a document at a named destination ([#102](https://github.com/sabafshin-tech/nask/pull/102))
+- *(core)* Declare per-type doc directories for create and import ([#117](https://github.com/sabafshin-tech/nask/pull/117)) ([#116](https://github.com/sabafshin-tech/nask/pull/116))
+- *(core)* Honour declared placement and canonical identity on rename ([#120](https://github.com/sabafshin-tech/nask/pull/120))
+- *(core)* Serve registered doc rename and vanished-source repair-links ([#122](https://github.com/sabafshin-tech/nask/pull/122))
+- *(core)* Include registered docs in counts, overview, validate and lint ([#125](https://github.com/sabafshin-tech/nask/pull/125))
+- *(core)* Add the managed doctor area and register repairs ([#126](https://github.com/sabafshin-tech/nask/pull/126))
+- *(core)* Restore per-file typing for registered paths ([#130](https://github.com/sabafshin-tech/nask/pull/130))
+- *(core)* Repair misplaced docs placement in the doctor layout area ([#132](https://github.com/sabafshin-tech/nask/pull/132))
+
+
+### Miscellaneous
+
+
+- *(nask)* Remove development-tracking residue from source and tests ([#85](https://github.com/sabafshin-tech/nask/pull/85))
+- *(ci)* Run the gate test step with --no-fail-fast ([#133](https://github.com/sabafshin-tech/nask/pull/133))
+
+
+### Refactor
+
+
+- *(core)* [**breaking**] Retire archive eviction and retention ([#81](https://github.com/sabafshin-tech/nask/pull/81))
+
+
+### Testing
+
+
+- *(core)* Pin the move transaction's acquisition order and cut ([#115](https://github.com/sabafshin-tech/nask/pull/115))
+
 ## [0.1.0-beta.2] - 2026-11-16
 
 
