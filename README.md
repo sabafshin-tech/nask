@@ -94,8 +94,10 @@ I built nask because I wanted one place for my notes and my work, and I wanted t
   allowed targets when a transition is rejected.
 - Docs and issues form one graph. References resolve across both trees and are
   validated in both directions.
-- Writes are versioned. Every edit carries a freshness token, and a stale token
-  is rejected instead of overwriting a change that landed first.
+- Writes are versioned. A stale token is rejected instead of overwriting a
+  change that landed first; core edit classes require a freshness token, and
+  the documented token-optional classes and anchor-only search-replace opt-out
+  rely on the live bytes or a unique live anchor.
 - One binary carries both surfaces. `nask` is the command line, and `nask mcp`
   serves the same vault to an MCP client over stdio or streamable HTTP; every
   MCP tool has a CLI counterpart, and the CLI carries commands of its own.
