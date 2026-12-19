@@ -15,4 +15,3 @@ Thumbs.db
 __pycache__/
 .venv/
 .mcp.json
-AGENTS.md
