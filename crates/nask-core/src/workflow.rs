@@ -393,11 +393,15 @@ impl StatusMachine {
     /// rejected transitions to `closed` name the close-only rule (the
     /// statuses whose exit rules list `closed`), and every rejection
     /// names the escape hatch — the rule-less off-sequence status
-    /// (e.g. `deferred` under the default machine), enterable from any
-    /// non-terminal status. Empty when the machine has neither.
+    /// (e.g. `deferred` under the default machine), enterable only from
+    /// a status whose exit rule lists it or from a rule-less status.
+    /// Empty when the machine has neither.
     fn fsm_guidance(&self, to: IssueStatus) -> String {
         let hatch = self.escape_hatches().first().copied().map(|status| {
-            format!("escape hatch: {status} — enterable from any non-terminal status")
+            format!(
+                "escape hatch: {status} — enterable only from a status whose exit rule lists \
+                 it or from a rule-less status"
+            )
         });
         if to != IssueStatus::Closed {
             return hatch.map_or_else(String::new, |hatch| format!(" ({hatch})"));

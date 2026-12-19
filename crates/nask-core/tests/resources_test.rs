@@ -327,8 +327,10 @@ fn the_issues_guide_documents_the_close_rules_and_escape_hatch() {
         "only `integrate`",
         "may close directly",
         "deferred",
-        "universal escape",
-        "enterable from any non-terminal status",
+        "not a universal escape",
+        "off-sequence and rule-less",
+        "enterable from a status whose exit rule",
+        "from a rule-less status",
         "transition to `closed`",
         "nask init --workflow fsm",
     ] {

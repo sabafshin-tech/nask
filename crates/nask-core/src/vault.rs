@@ -1233,7 +1233,8 @@ pub fn portability_findings(
                 path: path.clone(),
                 detail: "mutation target is read-only — a write fails mid-operation with an "
                     .to_string()
-                    + "OS error; clear the write bit before editing",
+                    + "OS error; restore the file's write permission (for example `chmod +w`) "
+                    + "before editing",
             });
         }
     }
