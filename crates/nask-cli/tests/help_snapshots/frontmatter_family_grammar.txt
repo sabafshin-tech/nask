@@ -23,8 +23,10 @@ Commands:
             become nested YAML mappings. The JSON is converted to YAML via serde (no hand-rolled
             conversion), and the doc is written through the canonical path. `-` reads the JSON from
             stdin
-  remove    Remove one frontmatter field; removing the last field drops the whole frontmatter block.
-            A no-op write (field absent) touches nothing
+  remove    Remove one frontmatter field. Reserved keys (`id`, `type`, `title`, `created`,
+            `updated`) and fields declared by the effective schema (such as `status`) are refused
+            with the reserved-field suggestion; custom fields stay removable, and removing an absent
+            custom field is a no-op that touches nothing
   list      Print every frontmatter field as YAML (`key: value` per line, canonical `serde_yaml`
             serialization)
   help      Print this message or the help of the given subcommand(s)
@@ -116,8 +118,9 @@ Options:
           Print version
 
 ===== nask doc frontmatter remove =====
-Remove one frontmatter field; removing the last field drops the whole frontmatter block. A no-op
-write (field absent) touches nothing
+Remove one frontmatter field. Reserved keys (`id`, `type`, `title`, `created`, `updated`) and fields
+declared by the effective schema (such as `status`) are refused with the reserved-field suggestion;
+custom fields stay removable, and removing an absent custom field is a no-op that touches nothing
 
 Usage: nask doc frontmatter remove --expect-version <EXPECT_VERSION> <ID> <FIELD>
 
