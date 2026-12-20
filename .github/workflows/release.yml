@@ -38,9 +38,12 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
+        with:
+          cache: false
       - uses: jdx/mise-action@v5.6.2
         with:
           install_args: "cargo-dist"
+          cache: false
       - name: Plan the release
         id: plan
         run: |
@@ -85,6 +88,10 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
         with:
           target: ${{ matrix.target }}
+          cache: true
+          cache-workspaces: "."
+          cache-on-failure: true
+          cache-targets: true
       - name: Build
         env:
           TARGET: ${{ matrix.target }}
@@ -137,6 +144,7 @@ jobs:
       - uses: jdx/mise-action@v5.6.2
         with:
           install_args: "github:taiki-e/parse-changelog"
+          cache: false
       - name: Generate GitHub token
         id: generate-token
         uses: actions/create-github-app-token@v3.5.0
@@ -181,7 +189,7 @@ jobs:
         if: vars.ATTESTATIONS_ENABLED == 'true'
         run: |
           set -euo pipefail
-          cp "${{ steps.attest.outputs.bundle-path }}" dist/nask-attestation.json
+          cp "${{ steps.attest.outputs.bundle-path }}" dist/nask-attestation.sigstore.json
       - name: Create GitHub Release (draft)
         env:
           GH_TOKEN: ${{ steps.generate-token.outputs.token }}
@@ -215,6 +223,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
+        with:
+          cache: false
       - name: Generate GitHub token
         id: generate-token
         uses: actions/create-github-app-token@v3.5.0
@@ -245,6 +255,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
+        with:
+          cache: false
       - name: Generate GitHub token
         id: generate-token
         uses: actions/create-github-app-token@v3.5.0
@@ -286,9 +298,13 @@ jobs:
           fetch-tags: true
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
+        with:
+          cache: true
+          cache-workspaces: "."
       - uses: jdx/mise-action@v5.6.2
         with:
           install_args: "release-plz"
+          cache: false
       - name: Generate GitHub token
         id: generate-token
         uses: actions/create-github-app-token@v3.5.0
