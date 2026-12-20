@@ -160,6 +160,10 @@ Bug reports, ideas, and questions go through [GitHub Discussions](https://github
 
 nask is in beta. It uses 0.x versioning, and no compatibility promise is made before 1.0: the command line, the vault format, and the MCP surface can all change. There is no crates.io package yet, so the binary is built from a checkout or downloaded from the [releases page](https://github.com/sabafshin-tech/nask/releases); each release carries 12 assets: six platform archives and six matching `.sha256` checksum files.
 
+## Support
+
+You can support nask through [GitHub Sponsors](https://github.com/sponsors/sabafshin).
+
 ## Licence
 
 The workspace is Apache-2.0 ([`LICENSE`](LICENSE)); `crates/nask-core` is MIT
