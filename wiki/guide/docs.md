@@ -123,7 +123,7 @@ lint](../config/conformance.md).
 `## History` (append-only RFC3339 bullets on create and update),
 `## Related` (the related-links grammar), and `## Comments` (threaded:
 one heading per comment with a visible attribution line and a verbatim
-markdown body) are tool-managed and protected: editing managed content or the managed frontmatter fields (the auto/identity fields `id`, `created`, `updated`, plus schema-declared fields such as `type`, `title`, and `status`) rejects loudly. (`doc frontmatter remove` is unguarded and can strip managed fields — do not use it on them; a freshly created issue's still-empty `## History` heading can likewise be overwritten by a section splice until the first history entry folds.) Mutate them through the element ops (`related_add`, ...) or the `comments` tool for the `## Comments` thread. The auto
+markdown body) are tool-managed and protected: editing managed content or the managed frontmatter fields (the auto/identity fields `id`, `created`, `updated`, plus schema-declared fields such as `type`, `title`, and `status`) rejects loudly. `doc frontmatter remove` rejects managed keys too — the reserved `id`, `type`, `title`, `created`, and `updated` names and schema-declared fields such as `status` — while custom fields stay removable. (A freshly created issue's still-empty `## History` heading can likewise be overwritten by a section splice until the first history entry folds.) Mutate them through the element ops (`related_add`, ...) or the `comments` tool for the `## Comments` thread. The auto
 `## Table of Contents` and decimal heading numbering are per-type
 opt-in toggles under `doc_sections:`.
 
