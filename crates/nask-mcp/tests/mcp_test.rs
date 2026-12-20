@@ -23794,3 +23794,144 @@ async fn doctor_fix_managed_dry_run_and_fix_agree() -> anyhow::Result<()> {
     fs::remove_dir_all(&root).ok();
     Ok(())
 }
+
+#[tokio::test]
+async fn issue_create_rejects_invalid_template_names() -> anyhow::Result<()> {
+    let root = temp_vault("issue-template-invalid");
+    let outside = nask_core::test_support::scratch_dir(format!(
+        "nask-mcp-template-outside-{}",
+        std::process::id()
+    ));
+    fs::write(outside.join("secret.md"), "SECRET-MARKER\n")?;
+    let absolute = outside.join("secret");
+    let absolute = absolute.to_str().expect("scratch path is UTF-8");
+    let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
+    let names = [absolute, "..", ".", "a/b", "a\\b", "C:secret", "a\0b", ""];
+    for name in names {
+        let created = client
+            .call_tool(
+                CallToolRequestParams::new("issue_create").with_arguments(args(&json!({
+                    "title": "X",
+                    "template": name
+                }))),
+            )
+            .await?;
+        assert!(
+            created.is_error.unwrap_or(false),
+            "issue_create template {name:?} must fail: {}",
+            first_text(&created)
+        );
+        let message = first_text(&created);
+        assert!(
+            message.contains("invalid template name"),
+            "issue_create template {name:?} must fail with a loud validation error: {message}"
+        );
+        assert!(
+            !message.contains("SECRET-MARKER"),
+            "issue_create template {name:?} leaked outside content: {message}"
+        );
+    }
+    fs::create_dir_all(root.join(".nask/templates/issues"))?;
+    fs::write(
+        root.join(".nask/templates/issues/v1.2.md"),
+        "# {{ title }}\n\nDOTTED-ISSUE-BODY\n",
+    )?;
+    let dotted = client
+        .call_tool(
+            CallToolRequestParams::new("issue_create").with_arguments(args(&json!({
+                "title": "Dotted",
+                "template": "v1.2"
+            }))),
+        )
+        .await?;
+    assert!(
+        !dotted.is_error.unwrap_or(false),
+        "dotted template must stay valid: {}",
+        first_text(&dotted)
+    );
+    let dotted_id = dotted.structured_content.expect("structured content")["id"]
+        .as_str()
+        .expect("issue id")
+        .to_string();
+    let vault = Vault::discover(&root)?;
+    let issue_path = nask_core::issue::find_issue_path(&vault, &dotted_id)?;
+    let body = fs::read_to_string(issue_path)?;
+    assert!(body.contains("DOTTED-ISSUE-BODY"), "{body}");
+    teardown(server_handle, client).await;
+    fs::remove_dir_all(&root).ok();
+    fs::remove_dir_all(&outside).ok();
+    Ok(())
+}
+
+#[tokio::test]
+async fn resource_reads_reject_invalid_template_names() -> anyhow::Result<()> {
+    let root = temp_vault("resource-template-invalid");
+    let outside = nask_core::test_support::scratch_dir(format!(
+        "nask-mcp-resource-outside-{}",
+        std::process::id()
+    ));
+    fs::write(outside.join("secret.md"), "SECRET-MARKER\n")?;
+    let absolute = outside.join("secret");
+    let absolute = absolute.to_str().expect("scratch path is UTF-8");
+    let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
+    let uris = [
+        format!("nask://template/{absolute}"),
+        "nask://template/..".to_string(),
+        "nask://template/.".to_string(),
+        "nask://template/a/b".to_string(),
+        "nask://template/a\\b".to_string(),
+        "nask://template/C:secret".to_string(),
+        "nask://template/a\0b".to_string(),
+    ];
+    for uri in &uris {
+        let read = client
+            .read_resource(ReadResourceRequestParams::new(uri.clone()))
+            .await
+            .expect_err("resources/read must reject invalid template names");
+        match read {
+            ServiceError::McpError(data) => assert!(
+                data.message.to_string().contains("invalid template name"),
+                "resources/read {uri:?} error must be loud: {}",
+                data.message
+            ),
+            other => panic!("expected McpError for {uri:?}, got {other:?}"),
+        }
+        let tool = client
+            .call_tool(
+                CallToolRequestParams::new("resource_get")
+                    .with_arguments(args(&json!({ "uri": uri }))),
+            )
+            .await?;
+        assert!(
+            tool.is_error.unwrap_or(false),
+            "resource_get {uri:?} must fail: {}",
+            first_text(&tool)
+        );
+        let message = first_text(&tool);
+        assert!(
+            message.contains("invalid template name"),
+            "resource_get {uri:?} error must be loud: {message}"
+        );
+        assert!(
+            !message.contains("SECRET-MARKER"),
+            "resource_get {uri:?} leaked outside content: {message}"
+        );
+    }
+    fs::create_dir_all(root.join(".nask/templates/docs/v1.2"))?;
+    fs::write(
+        root.join(".nask/templates/docs/v1.2/v1.2.md"),
+        "DOTTED-DOC-RESOURCE\n",
+    )?;
+    let dotted = client
+        .read_resource(ReadResourceRequestParams::new("nask://template/v1.2"))
+        .await?;
+    let dotted_text = match &dotted.contents[0] {
+        ResourceContents::TextResourceContents { text, .. } => text.clone(),
+        other => panic!("expected text resource, got {other:?}"),
+    };
+    assert!(dotted_text.contains("DOTTED-DOC-RESOURCE"), "{dotted_text}");
+    teardown(server_handle, client).await;
+    fs::remove_dir_all(&root).ok();
+    fs::remove_dir_all(&outside).ok();
+    Ok(())
+}
