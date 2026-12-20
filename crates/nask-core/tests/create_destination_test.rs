@@ -1042,7 +1042,7 @@ fn creating_a_readme_at_the_root_registers_it_and_validates_clean() {
             .findings
             .iter()
             .all(|finding| finding.rule != "SECTIONS"),
-        "the rendered template satisfies the seven-section default: {:?}",
+        "the rendered template satisfies the readme default: {:?}",
         report.findings
     );
     fs::remove_dir_all(&vault.root).ok();

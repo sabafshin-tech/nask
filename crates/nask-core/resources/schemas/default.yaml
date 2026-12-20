@@ -445,6 +445,8 @@ doc_types:
         kind: required
       - name: "Status"
         kind: required
+      - name: "Support"
+        kind: optional
       - name: "Licence"
         kind: required
         pattern: '^Licen[cs]e$'
