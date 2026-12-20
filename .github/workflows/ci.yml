@@ -18,7 +18,7 @@ jobs:
       contents: read
       pull-requests: read
     env:
-      CARGO_INCREMENTAL: "0"
+      DO_NOT_TRACK: "true"
     steps:
       - uses: actions/checkout@v7.0.1
         with:

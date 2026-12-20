@@ -21,7 +21,6 @@ permissions:
   contents: read
 env:
   DO_NOT_TRACK: true
-  GIT_TERMINAL_PROMPT: 0
 defaults:
   run:
     shell: bash
