@@ -1260,11 +1260,88 @@ fn frontmatter_set(field: &str, value: &str) -> ElementOp {
 }
 
 #[test]
+fn frontmatter_remove_refuses_reserved_and_schema_declared_fields() {
+    let vault = temp_vault("element-frontmatter-remove-guard");
+    let path = write_doc(&vault, "guarded", &doc_text());
+    let before = fs::read_to_string(&path).unwrap();
+    let version = read_doc_version(&vault, "guarded");
+
+    for key in ["id", "type", "title", "created", "updated", "status"] {
+        let error = unified::edit_elements(
+            &vault,
+            "guarded",
+            &version,
+            &[frontmatter_remove(key)],
+            false,
+            false,
+        )
+        .expect_err("a managed frontmatter field must not be removed");
+        match error {
+            UnifiedEditError::Rejected(rejection) => {
+                assert!(!rejection.applied);
+                let verdict = &rejection.ops[0];
+                assert!(!verdict.ok, "the op is rejected: {verdict:?}");
+                let reason = verdict.reason.as_deref().unwrap_or_default();
+                assert!(
+                    reason.contains(key) && reason.contains("frontmatter remove"),
+                    "the reason names {key}: {reason}"
+                );
+                let suggestion = verdict.suggestion.as_deref().unwrap_or_default();
+                assert!(
+                    suggestion.contains("choose an unreserved field name"),
+                    "the reserved-field suggestion rides the verdict: {suggestion}"
+                );
+            }
+            other => panic!("expected a structured rejection, got {other:?}"),
+        }
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            before,
+            "removing {key} writes zero bytes"
+        );
+    }
+
+    set_mandatory_doc_field_config(&vault);
+    let error = unified::edit_elements(
+        &vault,
+        "guarded",
+        &version,
+        &[frontmatter_remove("owner")],
+        false,
+        false,
+    )
+    .expect_err("an effective-schema field must not be removed");
+    assert!(error.to_string().contains("owner"), "{error:?}");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "removing a vault-declared schema field writes zero bytes"
+    );
+
+    let custom_vault = temp_vault("element-frontmatter-remove-custom");
+    let custom_path = write_doc(&custom_vault, "custom", &doc_text());
+    let custom_version = read_doc_version(&custom_vault, "custom");
+    let outcome = unified::edit_elements(
+        &custom_vault,
+        "custom",
+        &custom_version,
+        &[frontmatter_remove("owner")],
+        false,
+        false,
+    )
+    .expect("a custom field stays removable");
+    assert!(outcome.result.changed);
+    let after = fs::read_to_string(&custom_path).unwrap();
+    assert!(!after.contains("owner:"), "owner removed: {after}");
+}
+
+#[test]
 fn edit_elements_warns_on_a_new_mandatory_field_error_and_writes() {
     // A newly missing mandatory field with NO path role is an artifact
     // finding — the write lands and the SCHEMA warning rides
-    // the payload, repairable with `frontmatter_set`. `conformance.writes:
-    // block` restores the refusal (the sibling test below).
+    // the payload, repairable with `frontmatter_set`. A declared field
+    // set to YAML null counts as missing. `conformance.writes: block`
+    // restores the refusal (the sibling test below).
     let vault = temp_vault("element-schema-new-error");
     set_mandatory_doc_field_config(&vault);
     let path = write_doc(&vault, "schema-delta", &doc_text());
@@ -1274,7 +1351,7 @@ fn edit_elements_warns_on_a_new_mandatory_field_error_and_writes() {
         &vault,
         "schema-delta",
         &version,
-        &[frontmatter_remove("owner")],
+        &[frontmatter_set("owner", "null")],
         false,
         false,
     )
@@ -1290,7 +1367,7 @@ fn edit_elements_warns_on_a_new_mandatory_field_error_and_writes() {
     );
     let after = fs::read_to_string(&path).unwrap();
     assert!(
-        !after.contains("owner:"),
+        after.contains("owner: null"),
         "the demoted write lands: {after}"
     );
 }
@@ -1315,7 +1392,7 @@ fn block_mode_restores_the_mandatory_field_refusal_on_the_element_seam() {
         &vault,
         "schema-delta",
         &version,
-        &[frontmatter_remove("owner")],
+        &[frontmatter_set("owner", "null")],
         false,
         false,
     )
@@ -1378,7 +1455,7 @@ fn edit_elements_dry_run_reports_schema_verdicts_and_writes_nothing() {
         &vault,
         "schema-delta",
         &version,
-        &[frontmatter_remove("owner")],
+        &[frontmatter_set("owner", "null")],
         true,
         false,
     )

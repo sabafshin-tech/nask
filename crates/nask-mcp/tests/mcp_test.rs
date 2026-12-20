@@ -7800,14 +7800,14 @@ async fn edit_elements_apply_a_new_mandatory_field_error_with_a_warning() -> any
     let version = read_version(&client, &id).await?;
 
     // The dry-run route reports the same warning and writes nothing. (It
-    // runs first: once the field is gone the doc is schema-invalid, and
+    // runs first: once `owner` is null the doc is schema-invalid, and
     // the typed resolver classifies such docs as plain Markdown — the id
     // stops resolving.)
     let dry = call_edit_elements(
         &client,
         &id,
         &version,
-        json!([{"op": "frontmatter_remove", "field": "owner"}]),
+        json!([{"op": "frontmatter_set", "field": "owner", "value": "null"}]),
         true,
     )
     .await?;
@@ -7830,7 +7830,7 @@ async fn edit_elements_apply_a_new_mandatory_field_error_with_a_warning() -> any
         &client,
         &id,
         &version,
-        json!([{"op": "frontmatter_remove", "field": "owner"}]),
+        json!([{"op": "frontmatter_set", "field": "owner", "value": "null"}]),
         false,
     )
     .await?;
@@ -7851,7 +7851,7 @@ async fn edit_elements_apply_a_new_mandatory_field_error_with_a_warning() -> any
     );
     let after = fs::read_to_string(&path)?;
     assert!(
-        !after.contains("owner:"),
+        after.contains("owner: null"),
         "the demoted write lands: {after}"
     );
 
@@ -8403,6 +8403,81 @@ async fn doc_frontmatter_set_reserved_keys_rejected() -> anyhow::Result<()> {
         "id unchanged: {file}"
     );
     assert!(file.contains("type: \"doc\""), "type unchanged: {file}");
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+/// The removal guard: the `frontmatter_remove` element op refuses the
+/// tool-managed keys — reserved identity/auto/title/type names and
+/// schema-declared fields such as `status` — loudly, leaving the doc
+/// byte-identical; a custom field still removes.
+#[tokio::test]
+async fn doc_frontmatter_remove_rejects_managed_keys() -> anyhow::Result<()> {
+    let root = temp_vault("frontmatter-remove-guard");
+    let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
+    let id = create_doc_via_mcp(&client, "doc", "Remove Guard", "# Body\n").await?;
+    let path = doc_path(&root, "remove-guard");
+    let before = fs::read_to_string(&path)?;
+    let version = read_version(&client, &id).await?;
+
+    for key in ["id", "type", "title", "created", "updated", "status"] {
+        let result = call_edit_elements(
+            &client,
+            &id,
+            &version,
+            json!([{"op": "frontmatter_remove", "field": key}]),
+            false,
+        )
+        .await?;
+        assert!(
+            result.is_error.unwrap_or(false),
+            "removing {key} must be rejected: {}",
+            first_text(&result)
+        );
+        let text = first_text(&result);
+        assert!(
+            text.contains(key) && text.contains("cannot be removed via frontmatter remove"),
+            "the rejection names {key} and the surface: {text}"
+        );
+        assert!(
+            text.contains("choose an unreserved field name"),
+            "the reserved-field suggestion rides the rejection: {text}"
+        );
+        assert_eq!(
+            fs::read_to_string(&path)?,
+            before,
+            "removing {key} writes zero bytes"
+        );
+    }
+
+    let set = call_edit_elements(
+        &client,
+        &id,
+        &version,
+        json!([{ "op": "frontmatter_set", "field": "owner", "value": "alice" }]),
+        false,
+    )
+    .await?;
+    assert!(!set.is_error.unwrap_or(false), "{}", first_text(&set));
+    let version = read_version(&client, &id).await?;
+    let removed = call_edit_elements(
+        &client,
+        &id,
+        &version,
+        json!([{ "op": "frontmatter_remove", "field": "owner" }]),
+        false,
+    )
+    .await?;
+    assert!(
+        !removed.is_error.unwrap_or(false),
+        "{}",
+        first_text(&removed)
+    );
+    assert!(
+        !fs::read_to_string(&path)?.contains("owner:"),
+        "custom field removed"
+    );
 
     teardown(server_handle, client).await;
     Ok(())

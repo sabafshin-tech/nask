@@ -37,6 +37,8 @@ use crate::edit_batch::EditKind;
 use crate::parse;
 use crate::vault::Vault;
 
+const FRONTMATTER_RESERVED_SUGGESTION: &str = "choose an unreserved field name (id/type/title and the auto fields are managed); ids are tool-generated";
+
 /// One folded element operation of a unified edit batch.
 ///
 /// Internally tagged (`"op": <name>`); variant structs are the wire
@@ -1448,10 +1450,7 @@ impl ElementOp {
                 if let Err(error) = crate::doc::validate_frontmatter_set_key(vault, &op.field, &value) {
                     return fail(
                         error.to_string(),
-                        format!(
-                            "choose an unreserved field name ({}); ids are tool-generated",
-                            "id/type/title and the auto fields are managed"
-                        ),
+                        FRONTMATTER_RESERVED_SUGGESTION.to_string(),
                     );
                 }
                 let out = match parse::set_frontmatter_key(text, &op.field, value.clone()) {
@@ -1521,6 +1520,14 @@ impl ElementOp {
                 })
             }
             Self::FrontmatterRemove(op) => {
+                if let Err(error) =
+                    crate::doc::validate_frontmatter_remove_key(vault, text, &op.field)
+                {
+                    return fail(
+                        error.to_string(),
+                        FRONTMATTER_RESERVED_SUGGESTION.to_string(),
+                    );
+                }
                 let out = match parse::remove_frontmatter_key(text, &op.field) {
                     Ok(out) => out,
                     Err(error) => {
@@ -2715,6 +2722,66 @@ mod tests {
             absent.details,
             vec!["frontmatter field `never-there` not present (unchanged)".to_string()],
         );
+    }
+
+    #[test]
+    fn remove_refuses_reserved_and_schema_declared_keys() {
+        let default_vault = vault("remove_guards");
+        for key in ["id", "type", "title", "created", "updated"] {
+            let op = ElementOp::FrontmatterRemove(FrontmatterRemoveOp {
+                field: key.to_string(),
+            });
+            let ElementOpError::Failed { reason, suggestion } =
+                op.prep(&default_vault, DOC_TEXT).unwrap_err();
+            assert!(
+                reason.contains(key) && reason.contains("reserved (tool-managed)"),
+                "the reserved key {key} is named: {reason}"
+            );
+            assert!(
+                suggestion.contains("choose an unreserved field name"),
+                "the reserved-field suggestion rides the verdict: {suggestion}"
+            );
+        }
+        let status = ElementOp::FrontmatterRemove(FrontmatterRemoveOp {
+            field: "status".to_string(),
+        });
+        let ElementOpError::Failed { reason, suggestion } =
+            status.prep(&default_vault, DOC_TEXT).unwrap_err();
+        assert!(
+            reason.contains("status") && reason.contains("schema-declared"),
+            "the schema-declared field is refused: {reason}"
+        );
+        assert!(
+            suggestion.contains("choose an unreserved field name"),
+            "the reserved-field suggestion rides the verdict: {suggestion}"
+        );
+
+        let configured = vault("remove_guards_effective_schema");
+        std::fs::write(
+            configured.root.join(".nask").join("nask.yaml"),
+            "version: \"1\"\nprefix: TEST\ndoc_types:\n  doc:\n    fields:\n      title:\n        kind: mandatory\n      owner:\n        kind: mandatory\n",
+        )
+        .unwrap();
+        let owner = ElementOp::FrontmatterRemove(FrontmatterRemoveOp {
+            field: "owner".to_string(),
+        });
+        let ElementOpError::Failed { reason, .. } = owner.prep(&configured, DOC_TEXT).unwrap_err();
+        assert!(
+            reason.contains("owner") && reason.contains("schema-declared"),
+            "an effective-schema field is refused: {reason}"
+        );
+        let custom = parse::set_frontmatter_key(
+            DOC_TEXT,
+            "custom_field",
+            serde_yaml::Value::from("editable"),
+        )
+        .unwrap();
+        let removed = ElementOp::FrontmatterRemove(FrontmatterRemoveOp {
+            field: "custom_field".to_string(),
+        })
+        .prep(&configured, &custom)
+        .unwrap();
+        assert!(removed.changed, "a custom field remains removable");
     }
 
     #[test]

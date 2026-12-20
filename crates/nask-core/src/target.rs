@@ -949,20 +949,72 @@ pub fn classify_field_for(
         .and_then(Value::as_str)
         .unwrap_or("doc");
     let schema = doc::load_schema(vault).map_err(|error| TargetError::Source(error.to_string()))?;
-    Ok(
-        match schema
-            .doc_types
-            .get(doc_type)
-            .and_then(|spec| spec.fields.get(name))
-            .map(|spec| spec.kind)
-        {
-            Some(FieldKind::Auto) => FieldClass::Auto,
-            Some(FieldKind::Mandatory | FieldKind::Optional) => FieldClass::DocSchemaTemplate,
-            None if name == "type" => FieldClass::DocSchemaTemplate,
-            None if name == "title" => static_class,
-            Some(FieldKind::Custom) | None => FieldClass::Custom,
-        },
-    )
+    Ok(classify_doc_field_with_schema(
+        &schema,
+        doc_type,
+        name,
+        static_class,
+    ))
+}
+
+/// Classify a doc field against the vault's effective schema from a
+/// document's in-memory text.
+///
+/// This is [`classify_field_for`] for a caller that already holds the
+/// document text: the declared `type` is read from the frontmatter,
+/// defaulting to `doc`, and the effective schema is applied to the
+/// static classification.
+///
+/// # Errors
+///
+/// Returns [`TargetError::Source`] when the frontmatter cannot be parsed
+/// or the effective schema cannot be loaded.
+pub(crate) fn classify_field_for_doc_text(
+    vault: &Vault,
+    text: &str,
+    name: &str,
+) -> Result<FieldClass, TargetError> {
+    let static_class = classify_field(TargetKind::ImportedDoc, name);
+    if matches!(static_class, FieldClass::Identity | FieldClass::Auto) {
+        return Ok(static_class);
+    }
+    let (frontmatter, _) =
+        parse::parse_frontmatter(text).map_err(|error| TargetError::Source(error.to_string()))?;
+    let doc_type = frontmatter
+        .as_ref()
+        .and_then(|frontmatter| frontmatter.get(Value::String("type".to_string())))
+        .and_then(Value::as_str)
+        .unwrap_or("doc");
+    let schema = doc::load_schema(vault).map_err(|error| TargetError::Source(error.to_string()))?;
+    Ok(classify_doc_field_with_schema(
+        &schema,
+        doc_type,
+        name,
+        static_class,
+    ))
+}
+
+/// Refine a doc field's static classification with the effective
+/// schema's declaration for the document's type.
+#[must_use]
+fn classify_doc_field_with_schema(
+    schema: &DocSchema,
+    doc_type: &str,
+    name: &str,
+    static_class: FieldClass,
+) -> FieldClass {
+    match schema
+        .doc_types
+        .get(doc_type)
+        .and_then(|spec| spec.fields.get(name))
+        .map(|spec| spec.kind)
+    {
+        Some(FieldKind::Auto) => FieldClass::Auto,
+        Some(FieldKind::Mandatory | FieldKind::Optional) => FieldClass::DocSchemaTemplate,
+        None if name == "type" => FieldClass::DocSchemaTemplate,
+        None if name == "title" => static_class,
+        Some(FieldKind::Custom) | None => FieldClass::Custom,
+    }
 }
 
 /// Classify a body section for a target's protection context.

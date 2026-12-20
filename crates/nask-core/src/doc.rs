@@ -11263,11 +11263,50 @@ pub fn validate_frontmatter_set_key(
         validate_id_value(vault, value)?;
     }
     if is_reserved_key(&Value::String(key.to_string())) {
-        return Err(DocError::Schema(SchemaError::Config(format!(
-            "field {key:?} is reserved (tool-managed) — cannot be set via frontmatter set"
-        ))));
+        return Err(reserved_key_error(key, "set", "frontmatter set"));
     }
     Ok(())
+}
+
+/// The reserved-key refusal phrasing shared by the frontmatter set and
+/// remove guards.
+fn reserved_key_error(key: &str, action: &str, surface: &str) -> DocError {
+    DocError::Schema(SchemaError::Config(format!(
+        "field {key:?} is reserved (tool-managed) — cannot be {action} via {surface}"
+    )))
+}
+
+/// Validate a `doc frontmatter remove` key before the write: the
+/// tool-managed guard. The reserved keys (`id`, `type`, `title`,
+/// `created`, `updated`) are always refused, and a field the document's
+/// effective schema declares (identity, auto, or schema-declared —
+/// `status` on a `doc`, for example) is refused so removing it cannot
+/// silently drop document identity or downgrade schema state.
+///
+/// # Errors
+///
+/// [`DocError::Schema`] when the key is reserved or schema-declared;
+/// [`DocError::Resolve`] when the document's frontmatter cannot be
+/// parsed or its effective schema cannot be loaded.
+pub fn validate_frontmatter_remove_key(
+    vault: &Vault,
+    text: &str,
+    key: &str,
+) -> Result<(), DocError> {
+    if is_reserved_key(&Value::String(key.to_string())) {
+        return Err(reserved_key_error(key, "removed", "frontmatter remove"));
+    }
+    match crate::target::classify_field_for_doc_text(vault, text, key)? {
+        crate::target::FieldClass::Custom => Ok(()),
+        crate::target::FieldClass::Identity
+        | crate::target::FieldClass::Auto
+        | crate::target::FieldClass::IssueWorkflow
+        | crate::target::FieldClass::DocSchemaTemplate => {
+            Err(DocError::Schema(SchemaError::Config(format!(
+                "field {key:?} is schema-declared (tool-managed) — cannot be removed via frontmatter remove"
+            ))))
+        }
+    }
 }
 
 /// The id-format half of the frontmatter-set guard: a value for the
