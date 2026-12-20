@@ -5,7 +5,7 @@
   <img src="./assets/brand/compact-dark.svg#gh-dark-mode-only" alt="nask wordmark" width="180">
 </p>
 
-[![Licence: Apache-2.0 / MIT](https://img.shields.io/badge/Licence-Apache--2.0%20%2F%20MIT-blue)](#licence) [![Release](https://img.shields.io/github/v/release/sabafshin-tech/nask?include_prereleases)](https://github.com/sabafshin-tech/nask/releases) ![MSRV: 1.98](https://img.shields.io/badge/MSRV-1.98-blue) [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/sabafshin-tech/nask/badge)](https://scorecard.dev/viewer/?uri=github.com/sabafshin-tech/nask)
+[![Licence: Apache-2.0 / MIT](https://img.shields.io/badge/Licence-Apache--2.0%20%2F%20MIT-blue)](#licence) [![Release](https://img.shields.io/github/v/release/sabafshin-tech/nask?include_prereleases)](https://github.com/sabafshin-tech/nask/releases) ![MSRV: 1.98](https://img.shields.io/badge/MSRV-1.98-blue) [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/sabafshin-tech/nask/badge)](https://scorecard.dev/viewer/?uri=github.com/sabafshin-tech/nask) [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18438/badge)](https://www.bestpractices.dev/projects/18438)
 
 A typed, schema-enforced Markdown knowledge base for your repository. Docs and
 issues live as plain Markdown in one vault and one graph, and one binary reads
