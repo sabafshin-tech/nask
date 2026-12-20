@@ -2,23 +2,29 @@ name: ci
 "on":
   pull_request:
     branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
 permissions: {}
 concurrency:
-  group: ci-${{ github.event.pull_request.number }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 defaults:
   run:
     shell: bash
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  DO_NOT_TRACK: "true"
 jobs:
   pr-checks:
     name: pr-checks
-    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
+    cache-mode: read
     permissions:
       contents: read
       pull-requests: read
-    env:
-      DO_NOT_TRACK: "true"
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -60,8 +66,24 @@ jobs:
             /usr/local/lib/node_modules || true
           sudo rm -rf /home/packer || true
           df -h /
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
+        id: rust
+        if: steps.changes.outputs.rust == 'true'
+        with:
+          cache: true
+          cache-shared-key: ci
+          cache-save-if: "false"
+          cache-on-failure: true
+          cache-targets: true
+          cache-workspaces: "."
+          cache-bin: true
+          cache-all-crates: false
+          cache-workspace-crates: false
       - uses: jdx/mise-action@v5.6.2
         if: steps.changes.outputs.rust == 'true'
+        with:
+          install_args: "node cargo-deny aqua:rustsec/rustsec/cargo-audit"
+          cache_save: false
       - name: Format
         if: steps.changes.outputs.rust == 'true'
         run: cargo fmt --all -- --check
@@ -83,3 +105,76 @@ jobs:
       - name: Deny
         if: steps.changes.outputs.rust == 'true'
         run: cargo deny check
+  cache-warm:
+    name: cache-warm
+    if: |
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    cache-mode: write
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dorny/paths-filter@v4.0.3
+        if: github.event_name != 'workflow_dispatch'
+        id: changes
+        with:
+          predicate-quantifier: 'some-with-excludes'
+          filters: |
+            rust:
+              - 'crates/**'
+              - 'xtask/**'
+              - 'scripts/**'
+              - 'wiki/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - '.cargo/**'
+              - '.clippy.toml'
+              - 'rustfmt.toml'
+              - 'deny.toml'
+              - 'mise.toml'
+              - 'mise.lock'
+              - '!crates/**/CHANGELOG.md'
+      - name: Free disk space
+        if: github.event_name == 'workflow_dispatch' || steps.changes.outputs.rust == 'true'
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/local/.ghcup /usr/share/dotnet /usr/share/swift || true
+          sudo rm -rf /opt/hostedtoolcache /usr/lib/llvm-* /usr/lib/jvm /usr/local/julia* \
+            /usr/share/miniconda /usr/local/share/powershell /usr/local/share/chromium || true
+          sudo rm -rf /opt/az /opt/google /opt/microsoft /opt/pipx /usr/lib/google-cloud-sdk \
+            /usr/lib/firefox /usr/local/aws-cli /usr/local/aws-sam-cli \
+            /usr/local/lib/node_modules || true
+          sudo rm -rf /home/packer || true
+          df -h /
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
+        id: rust
+        if: github.event_name == 'workflow_dispatch' || steps.changes.outputs.rust == 'true'
+        with:
+          cache: true
+          cache-shared-key: ci
+          cache-save-if: "true"
+          cache-on-failure: true
+          cache-targets: true
+          cache-workspaces: "."
+          cache-bin: true
+          cache-all-crates: false
+          cache-workspace-crates: false
+      - uses: jdx/mise-action@v5.6.2
+        if: github.event_name == 'workflow_dispatch' || steps.changes.outputs.rust == 'true'
+        with:
+          install_args: "node cargo-deny aqua:rustsec/rustsec/cargo-audit"
+          cache_save: true
+      - name: Warm dependency artifacts
+        if: github.event_name == 'workflow_dispatch' || steps.changes.outputs.rust == 'true'
+        run: |
+          set -euo pipefail
+          cargo fetch --locked
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --no-run --locked
