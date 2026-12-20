@@ -22,4 +22,4 @@ windows-archive = ".zip"
 
 installers = ["shell", "powershell"]
 
-github-attestations = false
+github-attestations = true
