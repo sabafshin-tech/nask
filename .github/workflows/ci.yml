@@ -60,7 +60,7 @@ jobs:
             /usr/local/lib/node_modules || true
           sudo rm -rf /home/packer || true
           df -h /
-      - uses: jdx/mise-action@v5.6.1
+      - uses: jdx/mise-action@v5.6.2
         if: steps.changes.outputs.rust == 'true'
       - name: Format
         if: steps.changes.outputs.rust == 'true'
