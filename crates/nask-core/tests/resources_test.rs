@@ -716,7 +716,7 @@ fn schema_resource_serves_templated_declaration_unresolved_and_round_trips() {
 }
 
 #[test]
-fn readme_resource_serves_the_seven_section_template_and_schema() {
+fn readme_resource_serves_the_declared_section_template_and_schema() {
     let dir = nask_core::test_support::scratch_path(format!(
         "nask-readme-resource-{}",
         std::process::id()
@@ -738,6 +738,7 @@ fn readme_resource_serves_the_seven_section_template_and_schema() {
         "## Documentation",
         "## Feedback and participation",
         "## Status",
+        "## Support",
         "## Licence",
     ] {
         assert!(
@@ -772,9 +773,14 @@ fn readme_resource_serves_the_seven_section_template_and_schema() {
             "Documentation",
             "Feedback and participation",
             "Status",
+            "Support",
             "Licence",
         ]
     );
-    assert_eq!(readme.sections[6].pattern.as_deref(), Some("^Licen[cs]e$"));
+    assert_eq!(
+        readme.sections[6].kind,
+        nask_core::schema::SectionKind::Optional
+    );
+    assert_eq!(readme.sections[7].pattern.as_deref(), Some("^Licen[cs]e$"));
     let _ = fs::remove_dir_all(&dir);
 }

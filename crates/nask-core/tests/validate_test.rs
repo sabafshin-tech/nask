@@ -368,9 +368,10 @@ fn a_scoped_validate_of_a_registered_raw_file_reports_no_schema_or_section_findi
     std::fs::remove_dir_all(&vault.root).ok();
 }
 
-/// The repository front door validates seven-of-seven against the
-/// generalised `readme` default; a missing required section and a
-/// retitled first heading each report the expected SECTIONS finding.
+/// The repository front door validates against the generalised
+/// `readme` default — its seven required headings plus the optional
+/// `Support` heading; a missing required section and a retitled first
+/// heading each report the expected SECTIONS finding.
 #[test]
 fn a_registered_readme_declared_readme_validates_with_zero_sections_findings() {
     let readme = include_str!("../../../README.md");
@@ -394,7 +395,7 @@ fn a_registered_readme_declared_readme_validates_with_zero_sections_findings() {
             .findings
             .iter()
             .all(|finding| finding.rule != "SECTIONS"),
-        "the front door matches all seven declared headings: {:?}",
+        "the front door matches every declared heading (seven required plus optional Support): {:?}",
         report.findings
     );
     let shown = nask_core::doc::read_doc(&vault, "./README.md").expect("the README reads");
@@ -465,9 +466,10 @@ fn a_registered_readme_declared_readme_validates_with_zero_sections_findings() {
 }
 
 /// The docs-tree copy of the repository front door (frontmatter plus the
-/// same body) conforms strict seven-of-seven too.
+/// same body) conforms strict validation too: seven required headings
+/// plus the optional `Support` heading.
 #[test]
-fn a_docs_tree_readme_copy_conforms_strict_seven_of_seven() {
+fn a_docs_tree_readme_copy_conforms_strict_with_optional_support() {
     let readme = include_str!("../../../README.md");
     let vault = init_vault("docs-tree-readme-copy");
     append_config(&vault, "conformance:\n  strict: true\n");
@@ -489,7 +491,7 @@ fn a_docs_tree_readme_copy_conforms_strict_seven_of_seven() {
             .findings
             .iter()
             .all(|finding| finding.rule != "SECTIONS"),
-        "the docs-tree copy conforms strict seven-of-seven: {:?}",
+        "the docs-tree copy conforms strict validation (seven required plus optional Support): {:?}",
         report.findings
     );
     std::fs::remove_dir_all(&vault.root).ok();
