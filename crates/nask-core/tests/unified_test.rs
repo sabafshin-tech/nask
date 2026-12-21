@@ -4792,6 +4792,357 @@ fn codeblock_add_on_an_issue_still_lands_before_the_managed_tail() {
 #[test]
 #[expect(
     clippy::too_many_lines,
+    reason = "one end-to-end scenario covers add, demotion, and removal through the comments seam"
+)]
+fn a_doc_comment_body_heading_can_be_demoted_or_removed_through_comments_update() {
+    let vault = temp_vault("doc-comment-heading");
+    write_doc(&vault, "commented", &doc_text());
+    let version = read_doc_version(&vault, "commented");
+    let heading_body = "## Probe heading\n\nFirst body line.\n\nA second paragraph.";
+    let added = unified::edit_elements(
+        &vault,
+        "commented",
+        &version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: heading_body.into(),
+            reply_to: None,
+        })],
+        false,
+        false,
+    )
+    .expect("add comment with heading");
+    assert!(added.result.changed);
+    let replied = unified::edit_elements(
+        &vault,
+        "commented",
+        &added.result.version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: "Reply body.".into(),
+            reply_to: Some("c1".into()),
+        })],
+        false,
+        false,
+    )
+    .expect("add reply");
+    assert!(replied.result.changed);
+    let before = unified::comments(
+        &vault,
+        "commented",
+        CommentOp::Show,
+        Some("c1"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show before")
+    .comment
+    .expect("c1 exists");
+
+    let demoted_body = "### Probe heading\n\nFirst body line.\n\nA second paragraph.";
+    let demoted = unified::edit_elements(
+        &vault,
+        "commented",
+        &replied.result.version,
+        &[ElementOp::CommentUpdate(CommentUpdateOp {
+            comment_id: "c1".into(),
+            body: demoted_body.into(),
+        })],
+        false,
+        false,
+    )
+    .expect("demote a body heading");
+    assert!(demoted.result.changed);
+    let shown = unified::comments(
+        &vault,
+        "commented",
+        CommentOp::Show,
+        Some("c1"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show demoted")
+    .comment
+    .expect("c1 exists");
+    assert_eq!(shown.id, before.id);
+    assert_eq!(shown.author, before.author);
+    assert_eq!(shown.at, before.at);
+    assert_eq!(shown.body, demoted_body);
+    assert_eq!(shown.replies.len(), 1);
+    assert_eq!(shown.replies[0].body, "Reply body.");
+
+    let removed_body = "First body line.\n\nA second paragraph.";
+    let removed = unified::edit_elements(
+        &vault,
+        "commented",
+        &demoted.result.version,
+        &[ElementOp::CommentUpdate(CommentUpdateOp {
+            comment_id: "c1".into(),
+            body: removed_body.into(),
+        })],
+        false,
+        false,
+    )
+    .expect("remove a body heading");
+    assert!(removed.result.changed);
+    let shown = unified::comments(
+        &vault,
+        "commented",
+        CommentOp::Show,
+        Some("c1"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show removed")
+    .comment
+    .expect("c1 exists");
+    assert_eq!(shown.body, removed_body);
+    assert_eq!(shown.author, before.author);
+    assert_eq!(shown.at, before.at);
+    assert_eq!(shown.replies.len(), 1, "the reply survives the body edit");
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end scenario covers live and archived issue comment heading updates"
+)]
+fn an_issue_comment_body_heading_can_be_demoted_or_removed_through_comments_update() {
+    let vault = temp_vault("issue-comment-heading");
+    let issue = create_issue(&vault, "Comment heading issue");
+    let version = read_doc_version(&vault, &issue.id);
+    let heading_body = "## Issue heading\n\nIssue body.";
+    let added = unified::edit_elements(
+        &vault,
+        &issue.id,
+        &version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: heading_body.into(),
+            reply_to: None,
+        })],
+        false,
+        false,
+    )
+    .expect("add issue comment with heading");
+    assert!(added.result.changed);
+    let before = unified::comments(
+        &vault,
+        &issue.id,
+        CommentOp::Show,
+        Some("c1"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show issue before")
+    .comment
+    .expect("c1 exists");
+
+    let demoted_body = "### Issue heading\n\nIssue body.";
+    let demoted = unified::edit_elements(
+        &vault,
+        &issue.id,
+        &added.result.version,
+        &[ElementOp::CommentUpdate(CommentUpdateOp {
+            comment_id: "c1".into(),
+            body: demoted_body.into(),
+        })],
+        false,
+        false,
+    )
+    .expect("demote an issue comment body heading");
+    assert!(demoted.result.changed);
+    let shown = unified::comments(
+        &vault,
+        &issue.id,
+        CommentOp::Show,
+        Some("c1"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show issue demoted")
+    .comment
+    .expect("c1 exists");
+    assert_eq!(shown.author, before.author);
+    assert_eq!(shown.at, before.at);
+    assert_eq!(shown.body, demoted_body);
+
+    let removed_body = "Issue body.";
+    let removed = unified::edit_elements(
+        &vault,
+        &issue.id,
+        &demoted.result.version,
+        &[ElementOp::CommentUpdate(CommentUpdateOp {
+            comment_id: "c1".into(),
+            body: removed_body.into(),
+        })],
+        false,
+        false,
+    )
+    .expect("remove an issue comment body heading");
+    assert!(removed.result.changed);
+    let shown = unified::comments(
+        &vault,
+        &issue.id,
+        CommentOp::Show,
+        Some("c1"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show issue removed")
+    .comment
+    .expect("c1 exists");
+    assert_eq!(shown.body, removed_body);
+
+    // The archived record routes the same rendered-pre-text seam.
+    let archived_issue = create_issue(&vault, "Archived comment heading");
+    let archived_version = read_doc_version(&vault, &archived_issue.id);
+    let archived_added = unified::edit_elements(
+        &vault,
+        &archived_issue.id,
+        &archived_version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: "## Archived heading\n\nArchived body.".into(),
+            reply_to: None,
+        })],
+        false,
+        false,
+    )
+    .expect("add archived comment heading");
+    assert!(archived_added.result.changed);
+    let archived_id = archive_an_issue(&vault, &archived_issue.id);
+    let archived_version = read_doc_version(&vault, &archived_id);
+    let archived_demoted = unified::edit_elements(
+        &vault,
+        &archived_id,
+        &archived_version,
+        &[ElementOp::CommentUpdate(CommentUpdateOp {
+            comment_id: "c1".into(),
+            body: "### Archived heading\n\nArchived body.".into(),
+        })],
+        false,
+        false,
+    )
+    .expect("demote an archived comment body heading");
+    assert!(archived_demoted.result.changed);
+    let shown = unified::comments(
+        &vault,
+        &archived_id,
+        CommentOp::Show,
+        Some("c1"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show archived demoted")
+    .comment
+    .expect("c1 exists");
+    assert_eq!(shown.body, "### Archived heading\n\nArchived body.");
+}
+
+#[test]
+fn a_reply_comment_body_heading_can_be_demoted() {
+    let vault = temp_vault("reply-comment-heading");
+    write_doc(&vault, "thread", &doc_text());
+    let version = read_doc_version(&vault, "thread");
+    let parent_body = "## Parent heading\n\nParent body.";
+    let added = unified::edit_elements(
+        &vault,
+        "thread",
+        &version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: parent_body.into(),
+            reply_to: None,
+        })],
+        false,
+        false,
+    )
+    .expect("add parent comment");
+    let reply_body = "## Reply heading\n\nReply body.";
+    let replied = unified::edit_elements(
+        &vault,
+        "thread",
+        &added.result.version,
+        &[ElementOp::CommentAdd(CommentAddOp {
+            body: reply_body.into(),
+            reply_to: Some("c1".into()),
+        })],
+        false,
+        false,
+    )
+    .expect("add reply with heading");
+    assert!(replied.result.changed);
+    let before = unified::comments(
+        &vault,
+        "thread",
+        CommentOp::Show,
+        Some("c1-r1"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show reply before")
+    .comment
+    .expect("reply exists");
+
+    let demoted_body = "### Reply heading\n\nReply body.";
+    let demoted = unified::edit_elements(
+        &vault,
+        "thread",
+        &replied.result.version,
+        &[ElementOp::CommentUpdate(CommentUpdateOp {
+            comment_id: "c1-r1".into(),
+            body: demoted_body.into(),
+        })],
+        false,
+        false,
+    )
+    .expect("demote a reply body heading");
+    assert!(demoted.result.changed);
+    let thread = unified::comments(
+        &vault,
+        "thread",
+        CommentOp::Show,
+        Some("c1"),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .expect("show parent after reply edit")
+    .comment
+    .expect("parent exists");
+    assert_eq!(thread.body, parent_body, "the parent body is untouched");
+    assert_eq!(thread.replies.len(), 1);
+    assert_eq!(thread.replies[0].id, "c1-r1");
+    assert_eq!(thread.replies[0].author, before.author);
+    assert_eq!(thread.replies[0].at, before.at);
+    assert_eq!(thread.replies[0].body, demoted_body);
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
     reason = "one scenario: every typed op against the same span fixture plus its content-section control"
 )]
 fn typed_ops_refuse_span_internal_targets_with_zero_bytes() {

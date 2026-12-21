@@ -630,3 +630,115 @@ fn the_default_walk_skips_a_registered_file_and_an_explicit_path_is_served() {
         "explicit formatting mutates the authored file"
     );
 }
+
+/// A doc whose managed comment thread holds a level-2 body heading and a
+/// generated reply heading (`####`): the heading sequence skips level 3
+/// unless the comments span is masked from the fix pass.
+const COMMENT_HEADING_DOC: &str = "---\nid: TEST-comment-heading\ntitle: Probe\ntype: raw\n---\n\n# Probe\n\n## Comments\n\n### comment-c1\n\nAlice <alice@example.com>, 2026-08-06T18:17:53Z\n\n## Probe heading\n\nFirst body line.\n\nA second paragraph.\n\n#### comment-c1-r1\n\nBob <bob@example.com>, 2026-08-06T18:18:00Z\n\nReply body.\n";
+
+#[test]
+fn a_comment_body_heading_with_a_reply_does_not_conflict() {
+    let folded = nask_core::fold::fold_managed_tail(COMMENT_HEADING_DOC);
+    assert!(folded.contains("<details>"), "{folded}");
+    for (label, text) in [("bare", COMMENT_HEADING_DOC), ("folded", folded.as_str())] {
+        let vault = init_vault(&format!("comment-heading-{label}"));
+        let path = write(&vault, "docs/probe.md", text);
+
+        let check = format_vault(
+            &vault,
+            &[],
+            &FmtOptions {
+                check: true,
+                ..FmtOptions::default()
+            },
+        )
+        .expect("fmt check");
+        assert_eq!(check.checked, 1, "{label}: {check:?}");
+        assert!(check.conflicts.is_empty(), "{label}: {:?}", check.conflicts);
+        assert_eq!(check.changed, 0, "{label}: {check:?}");
+        assert_eq!(check.unchanged, 1, "{label}: {check:?}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), text, "{label}");
+
+        let run = format_vault(&vault, &[], &FmtOptions::default()).expect("fmt write run");
+        assert!(run.conflicts.is_empty(), "{label}: {:?}", run.conflicts);
+        assert_eq!(run.changed, 0, "{label}: {run:?}");
+        assert_eq!(run.written, 0, "{label}: {run:?}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), text, "{label} write");
+    }
+}
+
+#[test]
+fn the_fix_pass_masks_the_comments_span_and_restores_it() {
+    let vault = init_vault("mask-comments-span");
+    let text = "---\nid: TEST-fmt-mask\ntitle: Mask\ntype: raw\n---\n\n# Mask\n\nSome text\n- one\n- two\n\n## Comments\n\n### comment-c1\n\nAlice <alice@example.com>, 2026-08-06T18:17:53Z\n\n## Probe heading   \n\nFirst body line.\n- hazard item\n\n#### comment-c1-r1\n\nBob <bob@example.com>, 2026-08-06T18:18:00Z\n\nReply body.\n";
+    let path = write(&vault, "docs/mask.md", text);
+
+    let report = format_vault(&vault, &[], &FmtOptions::default()).expect("fmt run");
+    assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
+    assert_eq!(report.written, 1, "{report:?}");
+    let file = &report.files[0];
+    assert!(
+        file.fixed_rules.contains(&"MD032".to_string()),
+        "the outside fix is reported: {file:?}"
+    );
+    let fixed = fs::read_to_string(&path).unwrap();
+    assert!(
+        fixed.contains("Some text\n\n- one\n- two"),
+        "outside fix applied: {fixed:?}"
+    );
+    let comments_start = text.find("## Comments").expect("comments span");
+    let fixed_start = fixed.find("## Comments").expect("comments span survives");
+    assert_eq!(
+        &fixed[fixed_start..],
+        &text[comments_start..],
+        "the comments span is restored byte-for-byte"
+    );
+    assert!(
+        fixed.contains("## Probe heading   "),
+        "trailing spaces inside the body stay verbatim: {fixed:?}"
+    );
+
+    let second = format_vault(&vault, &[], &FmtOptions::default()).expect("second run");
+    assert!(second.conflicts.is_empty(), "{:?}", second.conflicts);
+    assert_eq!(second.changed, 0, "{second:?}");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        fixed,
+        "the second run is a no-op"
+    );
+}
+
+#[test]
+fn fixes_before_the_comments_span_restore_it_at_its_shifted_offset() {
+    let vault = init_vault("shifted-comments-span");
+    let before = "---\nid: TEST-fmt-shift\ntitle: Shift\ntype: raw\n---\n\n# Shift\n\nSome text\n- item\n\n## Comments\n\n### comment-c1\n\nAlice <alice@example.com>, 2026-08-06T18:17:53Z\n\n## Body heading\n\nBody.\n\n#### comment-c1-r1\n\nBob <bob@example.com>, 2026-08-06T18:18:00Z\n\nReply.\n";
+    let prefix = "---\nid: TEST-fmt-shift\ntitle: Shift\ntype: raw\n---\n\n# Shift\n\nSome text\n\n- item\n\n";
+    let span = &before[before.find("## Comments").expect("comments span")..];
+    let expected = format!("{prefix}{span}");
+    let path = write(&vault, "docs/shift.md", before);
+
+    let report = format_vault(&vault, &[], &FmtOptions::default()).expect("fmt run");
+    assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
+    assert_eq!(report.written, 1, "{report:?}");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        expected,
+        "the span lands at its shifted offset byte-identically"
+    );
+}
+
+#[test]
+fn a_plain_markdown_user_comments_section_is_still_fixed() {
+    let vault = init_vault("plain-comments-unowned");
+    let before = "# Notes\n\n## Comments\n\n### comment-c1\n\nAlice <alice@example.com>, 2026-08-06T18:17:53Z\n\nSome text\n- one\n- two\n";
+    let path = write(&vault, "docs/plain.md", before);
+
+    let report = format_vault(&vault, &[], &FmtOptions::default()).expect("fmt run");
+    assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
+    assert_eq!(report.written, 1, "{report:?}");
+    let fixed = fs::read_to_string(&path).unwrap();
+    assert!(
+        fixed.contains("Some text\n\n- one\n- two"),
+        "a user Comments region is ordinary markdown: {fixed:?}"
+    );
+}

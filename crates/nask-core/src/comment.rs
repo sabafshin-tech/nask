@@ -59,6 +59,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
+use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -435,6 +436,32 @@ pub(crate) fn comments_span(body: &str) -> Option<(usize, usize)> {
     comments_section(body).map(|section| (section.heading_start, section.end))
 }
 
+/// The byte range of one parsed comment's verbatim body in the caller's
+/// original full-text coordinates. A region's body starts after the
+/// attribution line's single blank line and ends at the next element
+/// heading line start, the section terminator, or EOF; it excludes its own
+/// element heading, attribution line, and every other element's bytes.
+/// Supports both top-level (`c1`) and reply (`c1-r1`) ids; unknown ids,
+/// missing sections, and non-v2 sections return `None`.
+pub(crate) fn comment_body_span(text: &str, comment_id: &str) -> Option<Range<usize>> {
+    let logical = crate::fold::unfold_managed_tail_mapped(text);
+    let section = comments_section(&logical.text)?;
+    let logical_content = &logical.text[section.content_start..section.end];
+    let (content, offsets) = normalise_newlines_with_offsets(logical_content);
+    let first_nonblank = content.split('\n').find(|line| !line.trim().is_empty())?;
+    element_heading(first_nonblank)?;
+    let base_line = line_of(&logical.text, section.content_start);
+    let terminated = section.end < logical.text.len();
+    let regions = scan_regions(&content, base_line, terminated).ok()?;
+    let _ = build_tree(regions.clone()).ok()?;
+    let region = regions.into_iter().find(|region| region.id == comment_id)?;
+    let logical_start = section.content_start + *offsets.get(region.body_span.start)?;
+    let logical_end = section.content_start + *offsets.get(region.body_span.end)?;
+    let original_start = logical.original_offset(logical_start)?;
+    let original_end = logical.original_offset(logical_end)?;
+    (original_start <= original_end).then_some(original_start..original_end)
+}
+
 /// Whether a heading title names a managed section (the section
 /// terminators, matched trimmed and case-insensitively).
 fn managed_title(title: &str) -> bool {
@@ -450,6 +477,49 @@ fn normalise_newlines(text: &str) -> String {
         return text.to_string();
     }
     text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// Normalise newlines like [`normalise_newlines`] and return a boundary
+/// map from each normalised byte offset back to the original slice offset.
+fn normalise_newlines_with_offsets(text: &str) -> (String, Vec<usize>) {
+    if !text.contains('\r') {
+        return (text.to_string(), (0..=text.len()).collect());
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut offsets = Vec::with_capacity(text.len() + 1);
+    offsets.push(0);
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\r' => {
+                index += if bytes.get(index + 1) == Some(&b'\n') {
+                    2
+                } else {
+                    1
+                };
+                out.push('\n');
+                offsets.push(index);
+            }
+            b'\n' => {
+                index += 1;
+                out.push('\n');
+                offsets.push(index);
+            }
+            _ => {
+                let Some(character) = text[index..].chars().next() else {
+                    break;
+                };
+                let length = character.len_utf8();
+                out.push(character);
+                for step in 1..=length {
+                    offsets.push(index + step);
+                }
+                index += length;
+            }
+        }
+    }
+    (out, offsets)
 }
 
 /// The 1-based line number of `offset` in `text`.
@@ -475,6 +545,7 @@ fn element_heading(line: &str) -> Option<(usize, &str)> {
 }
 
 /// One parsed element region, in document order.
+#[derive(Clone)]
 struct ElementRegion {
     level: usize,
     id: String,
@@ -482,6 +553,7 @@ struct ElementRegion {
     at: String,
     body: String,
     line: usize,
+    body_span: Range<usize>,
 }
 
 /// Parse the canonical element sequence. `base_line` is the 1-based line
@@ -496,6 +568,17 @@ fn parse_elements(
     build_tree(scan_regions(content, base_line, terminated)?)
 }
 
+/// Starting byte offset of each line in an LF-only content slice.
+fn line_starts(lines: &[&str]) -> Vec<usize> {
+    let mut starts = Vec::with_capacity(lines.len());
+    let mut cursor = 0usize;
+    for line in lines {
+        starts.push(cursor);
+        cursor += line.len() + 1;
+    }
+    starts
+}
+
 /// Scan the element regions of the canonical sequence, in document order.
 fn scan_regions(
     content: &str,
@@ -508,6 +591,8 @@ fn scan_regions(
     if content.ends_with('\n') {
         lines.pop();
     }
+    let starts = line_starts(&lines);
+    let line_start = |index: usize| starts.get(index).copied().unwrap_or(content.len());
     let line_no = |index: usize| base_line + index;
 
     if lines.first().is_none_or(|line| !line.trim().is_empty()) {
@@ -575,25 +660,22 @@ fn scan_regions(
                 line_no(body_start)
             )));
         }
-        let next = (body_start + 1..lines.len()).find(|&i| element_heading(lines[i]).is_some());
+        let body_first = body_start + 1;
+        let next = (body_first..lines.len()).find(|&i| element_heading(lines[i]).is_some());
+        let body_span = line_start(body_first)..next.map_or(content.len(), line_start);
         let body = if let Some(next) = next {
             let next_id = element_heading(lines[next]).map_or("", |(_, id)| id);
             consume_separator(
-                &lines[body_start + 1..next],
+                &lines[body_first..next],
                 &id,
                 line_no(next - 1),
                 Some(next_id),
             )?
         } else if terminated {
-            consume_separator(
-                &lines[body_start + 1..],
-                &id,
-                line_no(lines.len() - 1),
-                None,
-            )?
+            consume_separator(&lines[body_first..], &id, line_no(lines.len() - 1), None)?
         } else {
             lines
-                .get(body_start + 1..)
+                .get(body_first..)
                 .map_or_else(String::new, |rest| rest.join("\n"))
         };
         regions.push(ElementRegion {
@@ -603,6 +685,7 @@ fn scan_regions(
             at,
             body,
             line: heading_line,
+            body_span,
         });
         index = next.unwrap_or(lines.len());
     }
@@ -958,4 +1041,132 @@ fn check_section(body: &str, section: (usize, usize)) -> Result<(), CommentError
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(
+        clippy::expect_used,
+        reason = "tests exercise failure paths and expect freely"
+    )]
+
+    use super::comment_body_span;
+
+    const ALICE_LINE: &str = "Alice <alice@example.com>, 2026-08-06T18:17:53Z";
+    const BOB_LINE: &str = "Bob <bob@example.com>, 2026-08-06T18:18:00Z";
+    const CAROL_LINE: &str = "Carol <carol@example.com>, 2026-08-06T18:19:00Z";
+
+    #[test]
+    fn comment_body_span_maps_each_region_to_its_own_body_bytes() {
+        let text = format!(
+            "# Doc\n\n## Comments\n\n### comment-c1\n\n{ALICE_LINE}\n\nFirst body.\n\n\
+             #### comment-c1-r1\n\n{BOB_LINE}\n\nReply body.\n\n\
+             ### comment-c2\n\n{CAROL_LINE}\n\nSecond body.\n"
+        );
+        let c1 = comment_body_span(&text, "c1").expect("c1 body span");
+        assert_eq!(c1.start, text.find("First body.").expect("c1 body start"));
+        assert_eq!(
+            c1.end,
+            text.find("#### comment-c1-r1")
+                .expect("reply heading start")
+        );
+        let c1_text = &text[c1.clone()];
+        assert!(c1_text.contains("First body."), "{c1:?}");
+        assert!(!c1_text.contains("comment-c1-r1"), "{c1:?}");
+        assert!(!c1_text.contains("Alice <"), "{c1:?}");
+
+        let reply = comment_body_span(&text, "c1-r1").expect("reply body span");
+        assert_eq!(
+            reply.start,
+            text.find("Reply body.").expect("reply body start")
+        );
+        assert_eq!(
+            reply.end,
+            text.find("### comment-c2").expect("next top-level heading")
+        );
+        let reply_text = &text[reply.clone()];
+        assert!(reply_text.contains("Reply body."), "{reply:?}");
+        assert!(!reply_text.contains("First body."), "{reply:?}");
+        assert!(!reply_text.contains("Second body."), "{reply:?}");
+        assert!(!reply_text.contains("Bob <"), "{reply:?}");
+
+        let c2 = comment_body_span(&text, "c2").expect("c2 body span");
+        assert_eq!(c2.start, text.find("Second body.").expect("c2 body start"));
+        assert_eq!(c2.end, text.len(), "the last body runs to EOF");
+        assert_eq!(comment_body_span(&text, "c9"), None, "unknown id");
+    }
+
+    #[test]
+    fn comment_body_span_handles_empty_bodies_and_missing_sections() {
+        let text = format!(
+            "## Comments\n\n### comment-c1\n\n{ALICE_LINE}\n\n\n### comment-c2\n\n\
+             {BOB_LINE}\n\nBody\n"
+        );
+        let span = comment_body_span(&text, "c1").expect("empty body region");
+        assert_eq!(span.end, text.find("### comment-c2").expect("next heading"));
+        assert!(
+            text[span.clone()].trim().is_empty(),
+            "the region carries only the separator blank: {span:?}"
+        );
+        assert!(span.start > text.find("Alice <").expect("attribution"));
+
+        assert_eq!(comment_body_span("## Comments\n", "c1"), None);
+        assert_eq!(comment_body_span("# No comments\n\nBody.\n", "c1"), None);
+        assert_eq!(
+            comment_body_span("## Comments\n\nLegacy text\n", "c1"),
+            None
+        );
+    }
+
+    #[test]
+    fn comment_body_span_maps_folded_sections_to_original_coordinates() {
+        let logical = format!(
+            "---\nid: TEST-fold001\ntitle: Probe\ntype: raw\n---\n\n# Probe\n\n\
+             ## Comments\n\n### comment-c1\n\n{ALICE_LINE}\n\n## Probe heading\n\n\
+             First body line.\n\n#### comment-c1-r1\n\n{BOB_LINE}\n\nReply body.\n"
+        );
+        let folded = crate::fold::fold_managed_tail(&logical);
+        assert!(folded.contains("<details>"), "{folded}");
+
+        let c1 = comment_body_span(&folded, "c1").expect("c1 folded span");
+        assert_eq!(
+            c1.start,
+            folded.find("## Probe heading").expect("body heading")
+        );
+        assert_eq!(
+            c1.end,
+            folded.find("#### comment-c1-r1").expect("reply heading")
+        );
+        let c1_text = &folded[c1.clone()];
+        assert!(c1_text.contains("First body line."), "{c1:?}");
+        assert!(!c1_text.contains("## Comments"), "{c1:?}");
+
+        let reply_needle = "Reply body.";
+        let reply_offset = folded.find(reply_needle).expect("reply body");
+        let reply = comment_body_span(&folded, "c1-r1").expect("reply folded span");
+        assert_eq!(reply.start, reply_offset);
+        assert_eq!(
+            reply.end,
+            reply_offset + reply_needle.len(),
+            "the inserted unfolding newline maps to the body end boundary"
+        );
+        assert_eq!(comment_body_span(&folded, "c9"), None);
+    }
+
+    #[test]
+    fn comment_body_span_maps_crlf_coordinates() {
+        let text = format!(
+            "# Doc\r\n\r\n## Comments\r\n\r\n### comment-c1\r\n\r\n{ALICE_LINE}\r\n\r\n\
+             First body.\r\n\r\n#### comment-c1-r1\r\n\r\n{BOB_LINE}\r\n\r\nReply body.\r\n"
+        );
+        let c1 = comment_body_span(&text, "c1").expect("c1 crlf span");
+        assert_eq!(c1.start, text.find("First body.").expect("c1 body"));
+        assert_eq!(
+            c1.end,
+            text.find("#### comment-c1-r1").expect("reply heading")
+        );
+        let reply = comment_body_span(&text, "c1-r1").expect("reply crlf span");
+        assert_eq!(reply.start, text.find("Reply body.").expect("reply body"));
+        assert_eq!(reply.end, text.len());
+    }
 }

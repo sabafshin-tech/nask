@@ -23023,6 +23023,37 @@ async fn comments_tool_lists_shows_adds_and_updates_on_docs_and_issues() -> anyh
         assert_eq!(info["comments"].as_array().map(Vec::len), Some(2));
         assert_eq!(info["comments"][1]["reply_to"], "c1", "{info}");
 
+        // A comment body heading can be added, demoted, and removed through
+        // the update op — the supported repair path for a body heading.
+        let mut current_version = info["version"]
+            .as_str()
+            .expect("post-update token")
+            .to_string();
+        for body in ["## Section\n\nRevised", "### Section\n\nRevised", "Revised"] {
+            let updated = client
+                .call_tool(
+                    CallToolRequestParams::new("comments").with_arguments(args(&json!({
+                        "target": target,
+                        "op": "update",
+                        "comment_id": "c1",
+                        "body": body,
+                        "expect_version": current_version
+                    }))),
+                )
+                .await?;
+            assert!(
+                !updated.is_error.unwrap_or(false),
+                "{body}: {}",
+                first_text(&updated)
+            );
+            let payload = updated.structured_content.expect("heading update payload");
+            assert_eq!(payload["comment"]["body"], body, "{body}: {payload}");
+            current_version = payload["version"]
+                .as_str()
+                .expect("post-heading-update token")
+                .to_string();
+        }
+
         // A stale token rejects loudly.
         let stale = client
             .call_tool(

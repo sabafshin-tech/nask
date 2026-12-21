@@ -21,14 +21,18 @@
 //!    tolerated, introduced ones are refused).
 //! 2. The fix pass introduces no new markdown-rule findings, no new
 //!    nask-native findings, and no managed-tail damage versus the
-//!    pre-fix baseline.
+//!    pre-fix baseline. On a managed target the fix pass masks the
+//!    `## Comments` span before the engine runs and splices the original
+//!    span bytes back verbatim, so the thread stays opaque to every fix
+//!    while fixes outside the span still land.
 //! 3. Every protected range ([`crate::target::protected_ranges_for`]) is
 //!    byte-identical between the pre- and post-fix texts — a file whose
 //!    managed ranges would change is refused, never written.
 //! 4. Plain markdown keeps exactly one trailing newline: the fix
 //!    pass's EOF normalisation repairs a non-canonical shape, and the
 //!    gate refuses any pass output that still violates it.
-//! 5. A non-converged fix pass is fatal for the file.
+//! 5. A non-converged fix pass or a lost comments span is fatal for the
+//!    file.
 //!
 //! # Freshness
 //!
@@ -54,6 +58,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use crate::edit_batch;
+use crate::edit_ops::SpanOwnership;
 use crate::issue;
 use crate::lint::{self, FixPass, LintInput, UnknownRule};
 use crate::parse::Document;
@@ -152,12 +157,14 @@ pub enum FmtError {
     Rule(#[from] UnknownRule),
 }
 
-/// The fix engine seam: apply one fix pass to a document. Production
-/// runs bind [`lint::fix_markdown`] to the vault's rule set and fix
+/// The fix engine seam: apply one fix pass to a document under the
+/// target's span ownership. Production runs bind
+/// [`lint::fix_markdown_scoped`] to the vault's rule set and fix
 /// configuration; the engine's tests substitute deterministic passes so
 /// the safety gates are exercised without adversarial rule
 /// interactions.
-type Fixer<'a> = dyn Fn(&str, &Path, lint::NativeFixScope) -> Result<FixPass, lint::LintError> + 'a;
+type Fixer<'a> = dyn Fn(&str, &Path, lint::NativeFixScope, SpanOwnership) -> Result<FixPass, lint::LintError>
+    + 'a;
 
 /// Format the vault (or the given paths): fix every file the fix engine
 /// changes, or report what would change in check mode.
@@ -194,8 +201,8 @@ pub fn format_vault(
         links: &links,
         blocks_mode: vault.lint_blocks_mode()?,
     };
-    let fixer = |text: &str, path: &Path, native: lint::NativeFixScope| {
-        lint::fix_markdown(text, &rules, &config, Some(path), native)
+    let fixer = |text: &str, path: &Path, native: lint::NativeFixScope, span: SpanOwnership| {
+        lint::fix_markdown_scoped(text, &rules, &config, Some(path), native, span)
     };
 
     let mut report = FmtReport::default();
@@ -360,7 +367,8 @@ fn format_file(
     }
 
     let native = native_scope(input, options, &target);
-    let pass = fixer(&before, path, native)
+    let span = SpanOwnership::for_context(target.protection_context(vault));
+    let pass = fixer(&before, path, native, span)
         .map_err(|error| conflict(format!("the fix pass failed: {error}")))?;
     if !pass.converged {
         return Err(conflict(non_convergence_reason(&pass)));
@@ -655,14 +663,15 @@ mod tests {
     fn a_non_converged_pass_is_fatal_for_the_file() {
         let text = "# Title\n\nSome text\n- item\n";
         let substituted = "# Title\n\nSome text\n\n- item\n";
-        let fixer = |_text: &str, _path: &Path, _native: lint::NativeFixScope| {
-            Ok(FixPass {
-                converged: false,
-                conflicting_rules: vec!["MD022".to_string(), "MD032".to_string()],
-                conflict_cycle: vec!["MD022".to_string(), "MD032".to_string()],
-                ..pass(substituted)
-            })
-        };
+        let fixer =
+            |_text: &str, _path: &Path, _native: lint::NativeFixScope, _span: SpanOwnership| {
+                Ok(FixPass {
+                    converged: false,
+                    conflicting_rules: vec!["MD022".to_string(), "MD032".to_string()],
+                    conflict_cycle: vec!["MD022".to_string(), "MD032".to_string()],
+                    ..pass(substituted)
+                })
+            };
         let (path, result) = format_with("non-converged", text, &fixer);
         let conflict = result.expect_err("a non-converged pass is refused");
         assert!(conflict.reason.contains("converge"), "{conflict:?}");
@@ -677,8 +686,10 @@ mod tests {
     fn a_pass_that_introduces_markdown_findings_is_refused() {
         let text = "# Title\n\nSome text\n";
         let substituted = "# Title\n\nSome text\n- item\n";
-        let fixer =
-            |_text: &str, _path: &Path, _native: lint::NativeFixScope| Ok(pass(substituted));
+        let fixer = |_text: &str,
+                     _path: &Path,
+                     _native: lint::NativeFixScope,
+                     _span: SpanOwnership| { Ok(pass(substituted)) };
         let (path, result) = format_with("new-markdown-findings", text, &fixer);
         let conflict = result.expect_err("new findings are refused");
         assert!(conflict.reason.contains("not clean"), "{conflict:?}");
@@ -692,8 +703,10 @@ mod tests {
         // (MARKDOWN-LINK) the rumdl rule set does not carry.
         let substituted =
             "---\nid: TEST-seam\ntitle: Seam\ntype: doc\n---\n\n# Seam\n\nBody [lost](lost.md).\n";
-        let fixer =
-            |_text: &str, _path: &Path, _native: lint::NativeFixScope| Ok(pass(substituted));
+        let fixer = |_text: &str,
+                     _path: &Path,
+                     _native: lint::NativeFixScope,
+                     _span: SpanOwnership| { Ok(pass(substituted)) };
         let (path, result) = format_with("new-native-findings", text, &fixer);
         let conflict = result.expect_err("new native findings are refused");
         assert!(conflict.reason.contains("native findings"), "{conflict:?}");
@@ -704,8 +717,10 @@ mod tests {
     fn a_pass_that_leaves_a_non_canonical_eof_is_refused() {
         let text = "# Title\n\nSome text\n";
         let substituted = "# Title\n\nSome text\n\n";
-        let fixer =
-            |_text: &str, _path: &Path, _native: lint::NativeFixScope| Ok(pass(substituted));
+        let fixer = |_text: &str,
+                     _path: &Path,
+                     _native: lint::NativeFixScope,
+                     _span: SpanOwnership| { Ok(pass(substituted)) };
         let (path, result) = format_with("eof-shape", text, &fixer);
         let conflict = result.expect_err("a non-canonical EOF is refused");
         assert!(conflict.reason.contains("trailing newline"), "{conflict:?}");
@@ -731,8 +746,10 @@ mod tests {
         .unwrap();
 
         let substituted = "---\ntitle: Readme\n---\n\n# Readme\n\nBody.\n";
-        let fixer =
-            |_text: &str, _path: &Path, _native: lint::NativeFixScope| Ok(pass(substituted));
+        let fixer = |_text: &str,
+                     _path: &Path,
+                     _native: lint::NativeFixScope,
+                     _span: SpanOwnership| { Ok(pass(substituted)) };
         let result = format_path(&vault, &path, &fixer);
         let conflict = result.expect_err("a byte-0 block on a registered file is refused");
         assert!(conflict.reason.contains("registered file"), "{conflict:?}");

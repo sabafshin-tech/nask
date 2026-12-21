@@ -3117,7 +3117,7 @@ fn element_artifact_warnings(
     before: &str,
     after: &str,
     rules: &crate::lint::MarkdownRules,
-    addressed_titles: &[String],
+    addressing: &crate::edit_batch::ProducedTextAddressing<'_>,
 ) -> Result<Vec<crate::warning::Warning>, UnifiedEditError> {
     let mode = vault.conformance_writes_mode().map_err(|error| {
         UnifiedEditError::Batch(crate::edit_batch::EditBatchError::Persist(
@@ -3132,10 +3132,7 @@ fn element_artifact_warnings(
         after,
         rules,
         mode,
-        &crate::edit_batch::ProducedTextAddressing {
-            spans: &[],
-            titles: addressed_titles,
-        },
+        addressing,
     )
     .map_err(|error| UnifiedEditError::Batch(EditBatchError::InvalidOutput(error.to_string())))?;
     let mut warnings: Vec<crate::warning::Warning> = new_lint
@@ -3148,6 +3145,21 @@ fn element_artifact_warnings(
         )?,
     );
     Ok(warnings)
+}
+
+/// The byte spans an element batch explicitly addresses for replacement:
+/// each `comment_update` op addresses its comment's own body span in the
+/// pre-edit text. The conservation guard exempts headings whose start
+/// lies inside one of these spans.
+fn element_addressed_spans(before: &str, ops: &[ElementOp]) -> Vec<std::ops::Range<usize>> {
+    ops.iter()
+        .filter_map(|op| match op {
+            ElementOp::CommentUpdate(inner) => {
+                crate::comment::comment_body_span(before, &inner.comment_id)
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// The section titles an element batch explicitly addresses for removal
@@ -3495,14 +3507,19 @@ fn edit_elements_pipeline(
     if text != snapshot_text {
         let rules = crate::lint::vault_markdown_rules(vault);
         let candidate = crate::doc::canonicalize_doc_text(vault, &path, &snapshot_text, &text)?;
-        let addressed = element_addressed_titles(&snapshot_text, ops);
+        let addressed_spans = element_addressed_spans(&snapshot_text, ops);
+        let addressed_titles = element_addressed_titles(&snapshot_text, ops);
+        let addressing = crate::edit_batch::ProducedTextAddressing {
+            spans: &addressed_spans,
+            titles: &addressed_titles,
+        };
         warnings = element_artifact_warnings(
             vault,
             &target,
             &snapshot_text,
             &candidate,
             &rules,
-            &addressed,
+            &addressing,
         )?;
     }
 
@@ -4380,14 +4397,19 @@ fn edit_elements_issue(
     let mut warnings: Vec<crate::warning::Warning> = Vec::new();
     if overall_changed && !delegated_ran {
         let rules = crate::lint::vault_markdown_rules(vault);
-        let addressed = element_addressed_titles(&before_text, ops);
+        let addressed_spans = element_addressed_spans(&before_text, ops);
+        let addressed_titles = element_addressed_titles(&before_text, ops);
+        let addressing = crate::edit_batch::ProducedTextAddressing {
+            spans: &addressed_spans,
+            titles: &addressed_titles,
+        };
         warnings = element_artifact_warnings(
             vault,
             target,
             &before_text,
             &after_text,
             &rules,
-            &addressed,
+            &addressing,
         )?;
     }
     // Persistence: the delegated path already wrote both entities; the

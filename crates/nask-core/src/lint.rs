@@ -18,6 +18,12 @@
 //! [`lint_markdown`] / [`lint_markdown_scoped`]: rules are
 //! built via `rumdl::rules::all_rules` + `filter_rules`, and each rule's
 //! `check` runs against a `LintContext` built from the document text.
+//! The fix surface [`fix_markdown`] / [`fix_markdown_scoped`] runs the
+//! same rules plus the selected native normalisations; under managed
+//! span ownership it masks the `## Comments` span (keeping allowed
+//! managed fold wrapper lines visible), applies the fixes to the rest of
+//! the document, and splices the original span bytes back verbatim. A
+//! span that cannot be relocated is a loud [`LintError::Fix`].
 //!
 //! A vault-root `.rumdl.toml` is honored for the `[global]` rule lists
 //! (enable / disable / extend-disable / extend-enable, "all" keyword
@@ -702,6 +708,25 @@ pub fn path_is_excluded(
 /// tool-owned thread, so a user `## Comments` heading there is ordinary
 /// content that stays unmasked.
 fn mask_comments_span(text: &str, span: SpanOwnership) -> Option<String> {
+    masked_comments_span(text, span, false)
+}
+
+/// The masked fix input of one document: the same span mask the lint
+/// surface uses, with the managed fold's own wrapper lines inside the
+/// span left visible so the masked document stays balanced HTML for the
+/// fix engine.
+fn mask_comments_span_for_fix(text: &str, span: SpanOwnership) -> Option<String> {
+    masked_comments_span(text, span, true)
+}
+
+/// The shared comments-span mask. `preserve_wrappers` keeps the owned
+/// fold wrapper lines that fall inside the span visible; every other
+/// non-newline byte below the heading is removed.
+fn masked_comments_span(
+    text: &str,
+    span: SpanOwnership,
+    preserve_wrappers: bool,
+) -> Option<String> {
     if span == SpanOwnership::Unowned {
         return None;
     }
@@ -712,15 +737,48 @@ fn mask_comments_span(text: &str, span: SpanOwnership) -> Option<String> {
     if content_start >= end {
         return None;
     }
+    let mut wrappers: Vec<std::ops::Range<usize>> = if preserve_wrappers {
+        crate::fold::managed_wrapper_ranges(text, (start, end), None)
+            .into_iter()
+            .filter_map(|(lo, hi)| {
+                let lo = lo.max(content_start);
+                let hi = hi.min(end);
+                (lo < hi).then_some(lo..hi)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    wrappers.sort_by_key(|range| range.start);
     let mut masked = String::with_capacity(text.len());
     masked.push_str(&text[..content_start]);
-    for byte in &text.as_bytes()[content_start..end] {
-        if matches!(byte, b'\n' | b'\r') {
-            masked.push(char::from(*byte));
+    let mut cursor = content_start;
+    for wrapper in wrappers {
+        if wrapper.end <= cursor {
+            continue;
         }
+        let keep_start = wrapper.start.max(cursor);
+        if keep_start > cursor {
+            mask_span_bytes(&mut masked, &text[cursor..keep_start]);
+        }
+        let keep_end = wrapper.end.min(end);
+        masked.push_str(&text[keep_start..keep_end]);
+        cursor = keep_end;
+    }
+    if cursor < end {
+        mask_span_bytes(&mut masked, &text[cursor..end]);
     }
     masked.push_str(&text[end..]);
     Some(masked)
+}
+
+/// Append only the newline bytes of a masked span chunk.
+fn mask_span_bytes(out: &mut String, chunk: &str) {
+    for byte in chunk.bytes() {
+        if matches!(byte, b'\n' | b'\r') {
+            out.push(char::from(byte));
+        }
+    }
 }
 
 /// Run the markdown rules over a document's text, with the managed
@@ -845,20 +903,13 @@ pub struct UnknownRule {
 /// the same ceiling, so the loop always terminates.
 const FIX_MAX_ITERATIONS: usize = 100;
 
-/// Apply the fix engine to one document: the rumdl pass (LF-normalized
-/// fixes with the document's line-ending convention restored,
-/// `config_path` set — the per-file configuration identity — and
-/// `source_file` unset so filesystem-aware rules stay inert, the same
-/// no-source-file context [`lint_markdown`] lints under, so lint and fix
-/// scope cannot drift), then the nask-native normalisations the `native`
-/// scope selects. Both halves are deterministic single steps composed
-/// into one pass: the native normalisations are idempotent and cannot
-/// re-arm a rumdl fix, so the pass's convergence is the rumdl loop's. A
-/// document nothing changes in comes back byte-identical.
+/// Apply the fix engine to one managed document: the [`SpanOwnership::Managed`]
+/// delegate of [`fix_markdown_scoped`].
 ///
 /// # Errors
 ///
-/// [`LintError::Fix`] when the engine fails on the document.
+/// [`LintError::Fix`] when the engine fails on the document or the
+/// managed comments span cannot be relocated after the fix passes.
 pub fn fix_markdown(
     text: &str,
     rules: &MarkdownRules,
@@ -866,11 +917,58 @@ pub fn fix_markdown(
     config_path: Option<&Path>,
     native: NativeFixScope,
 ) -> Result<FixPass, LintError> {
-    let (mut fixed, result) = rumdl_lib::document_run::DocumentRun::new(text, &rules.rules, config)
-        .config_path(config_path)
-        .source_file(None)
-        .fix(FIX_MAX_ITERATIONS)
-        .map_err(LintError::Fix)?;
+    fix_markdown_scoped(
+        text,
+        rules,
+        config,
+        config_path,
+        native,
+        SpanOwnership::Managed,
+    )
+}
+
+/// Apply the fix engine to one document under a target's span ownership:
+/// the rumdl pass (LF-normalized fixes with the document's line-ending
+/// convention restored, `config_path` set — the per-file configuration
+/// identity — and `source_file` unset so filesystem-aware rules stay
+/// inert, the same no-source-file context [`lint_markdown_scoped`] lints
+/// under, so lint and fix scope cannot drift), then the nask-native
+/// normalisations the `native` scope selects. Both halves are
+/// deterministic single steps composed into one pass: the native
+/// normalisations are idempotent and cannot re-arm a rumdl fix, so the
+/// pass's convergence is the rumdl loop's. A document nothing changes in
+/// comes back byte-identical.
+///
+/// Under [`SpanOwnership::Managed`] the managed `## Comments` span is
+/// masked before the rumdl loop and native normalisations run (the
+/// allowed managed fold wrapper lines inside the span stay visible so
+/// the masked document remains balanced HTML), then the original span
+/// bytes are spliced back verbatim. The span is opaque to every fix rule;
+/// any fix that only touched the span is discarded, and `changed` and
+/// `fixed_rules` are reported against the original input. Under
+/// [`SpanOwnership::Unowned`] the text runs unmasked (a plain-Markdown
+/// target treats its user `## Comments` region as ordinary content).
+///
+/// # Errors
+///
+/// [`LintError::Fix`] when the engine fails on the document or the span
+/// cannot be relocated in the fixed output.
+pub fn fix_markdown_scoped(
+    text: &str,
+    rules: &MarkdownRules,
+    config: &rumdl_lib::config::Config,
+    config_path: Option<&Path>,
+    native: NativeFixScope,
+    span: SpanOwnership,
+) -> Result<FixPass, LintError> {
+    let masked = mask_comments_span_for_fix(text, span);
+    let engine_input = masked.as_deref().unwrap_or(text);
+    let (mut fixed, result) =
+        rumdl_lib::document_run::DocumentRun::new(engine_input, &rules.rules, config)
+            .config_path(config_path)
+            .source_file(None)
+            .fix(FIX_MAX_ITERATIONS)
+            .map_err(LintError::Fix)?;
     let mut fixed_rules: Vec<String> = result.fixed_rule_names.into_iter().collect();
     if native.table_separator {
         let clamped = crate::edit_ops::normalize_table_delimiters(&fixed);
@@ -879,17 +977,37 @@ pub fn fix_markdown(
             fixed_rules.push("TABLE-SEPARATOR".to_string());
         }
     }
-    if native.eof {
+    if native.eof && span == SpanOwnership::Unowned {
         let canonical = canonical_eof(&fixed);
         if canonical != fixed {
             fixed = canonical;
             fixed_rules.push("EOF".to_string());
         }
     }
+    if masked.is_some() {
+        let (original_start, original_end) =
+            crate::comment::comments_span(text).ok_or_else(|| {
+                LintError::Fix(
+                    "the managed `## Comments` span could not be located in the input".to_string(),
+                )
+            })?;
+        let (fixed_start, fixed_end) = crate::comment::comments_span(&fixed).ok_or_else(|| {
+            LintError::Fix(
+                "the fix pass lost the managed `## Comments` span; refusing to restore \
+                 verbatim bytes"
+                    .to_string(),
+            )
+        })?;
+        fixed.replace_range(fixed_start..fixed_end, &text[original_start..original_end]);
+    }
     fixed_rules.sort();
     fixed_rules.dedup();
+    let changed = fixed != text;
+    if !changed {
+        fixed_rules.clear();
+    }
     Ok(FixPass {
-        changed: fixed != text,
+        changed,
         text: fixed,
         fixed_rules,
         iterations: result.iterations,

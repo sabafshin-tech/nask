@@ -108,13 +108,17 @@ are repository-authored prose.
 `vault_fmt` formats Markdown with the fix-based engine: every available
 fix — the Markdown rules and the rumdl `MD0xx` set — is applied over
 the vault or the named files, and only what a fix changes is rewritten
-(untouched bytes stay byte-identical). A file whose protected ranges
-(managed sections, folded tails, managed frontmatter) would change is
-refused and reported as a conflict, as are non-converged or
-newly-failing fixes. The CLI writes by default and previews with
-`--check`; the tool previews by default (`check: true`; pass
-`check: false` to write), and its `rules` scope names the rule ids to
-apply.
+(untouched bytes stay byte-identical). On managed targets the
+`## Comments` span is masked from the Markdown rules, as lint masks it,
+and restored verbatim after the fix pass: generated element headings and
+verbatim comment bodies never trigger or receive fixes. A user
+`## Comments` region in plain Markdown stays ordinary content. A file
+whose protected ranges (managed sections, folded tails, managed
+frontmatter) would change is refused and reported as a conflict, as are
+non-converged or newly-failing fixes. The CLI writes by default and
+previews with `--check`; the tool previews by default (`check: true`;
+pass `check: false` to write), and its `rules` scope names the rule ids
+to apply.
 
 ## Lint
 

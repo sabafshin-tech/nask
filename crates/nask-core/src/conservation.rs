@@ -330,4 +330,47 @@ mod tests {
         check_produced_text(before, after, &[], &[], SpanOwnership::Managed)
             .expect("the managed span tolerates an unpaired fence");
     }
+
+    #[test]
+    fn a_comment_body_heading_change_inside_its_addressed_span_conserves() {
+        let attribution = "Alice <alice@example.com>, 2026-08-06T18:17:53Z";
+        let before = format!(
+            "## Comments\n\n### comment-c1\n\n{attribution}\n\n## Probe heading\n\nBody.\n"
+        );
+        let after = format!(
+            "## Comments\n\n### comment-c1\n\n{attribution}\n\n### Probe heading\n\nBody.\n"
+        );
+        let span = crate::comment::comment_body_span(&before, "c1").expect("c1 body span");
+        assert!(
+            before[span.clone()].contains("## Probe heading"),
+            "the body heading lies inside the addressed span"
+        );
+        check_produced_text(&before, &after, &[span], &[], SpanOwnership::Managed)
+            .expect("a heading inside its addressed comment body may change level");
+    }
+
+    #[test]
+    fn a_heading_change_outside_the_addressed_comment_body_span_is_refused() {
+        let alice = "Alice <alice@example.com>, 2026-08-06T18:17:53Z";
+        let bob = "Bob <bob@example.com>, 2026-08-06T18:18:00Z";
+        let before = format!(
+            "## Comments\n\n### comment-c1\n\n{alice}\n\nParent body.\n\n\
+             #### comment-c1-r1\n\n{bob}\n\n## Reply heading\n\nReply body.\n"
+        );
+        let after = format!(
+            "## Comments\n\n### comment-c1\n\n{alice}\n\nParent body.\n\n\
+             #### comment-c1-r1\n\n{bob}\n\n### Reply heading\n\nReply body.\n"
+        );
+        let span = crate::comment::comment_body_span(&before, "c1").expect("c1 body span");
+        assert!(
+            !before[span.clone()].contains("Reply heading"),
+            "the reply heading is outside the parent body span"
+        );
+        let error = check_produced_text(&before, &after, &[span], &[], SpanOwnership::Managed)
+            .expect_err("a heading outside the addressed comment body span stays conserved");
+        assert!(
+            error.contains("Reply heading"),
+            "the refusal names the dropped heading: {error}"
+        );
+    }
 }
