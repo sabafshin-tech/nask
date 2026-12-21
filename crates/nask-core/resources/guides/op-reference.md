@@ -61,8 +61,11 @@ Batch rules (shared by every op):
 - `frontmatter_set_json` — `{json}`. A JSON object merged into the
   frontmatter (converted via serde — nested objects become nested
   mappings). Every merged key passes the same reserved-key guard.
-- `frontmatter_remove` — `{field}`. Removing an absent field is a no-op
-  with an unchanged note.
+- `frontmatter_remove` — `{field}`. Reserved keys (`id`, `type`,
+  `title`, auto fields) and fields declared by the target's effective
+  schema (such as `status`) are refused with the reserved-field
+  suggestion; custom fields stay removable, and removing an absent
+  custom field is a no-op with an unchanged note.
 - `category_set` — `{category}`. Relocates a research-note doc into
   `docs/research/<category>/` (frontmatter + directory placement,
   atomic). Delegated: runs alone; not simulated under `dry_run`.

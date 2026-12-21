@@ -1038,6 +1038,97 @@ fn doc_frontmatter_set_reserved_keys_and_bad_ids_rejected() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// The removal guard: `doc frontmatter remove` refuses the tool-managed
+/// keys — the reserved identity/auto/title/type names and schema-declared
+/// fields such as `status` — loudly, leaving the doc byte-identical; a
+/// custom field still removes.
+#[test]
+fn doc_frontmatter_remove_refuses_managed_keys() {
+    let dir = temp_dir("frontmatter-remove-guard");
+    init_ok(&dir);
+    create_doc_with_body(&dir, "doc", "Remove Guard", "# Body\n");
+    let doc_path = docs_file(&dir, "remove-guard");
+    let before = fs::read_to_string(&doc_path).unwrap();
+    let version = read_doc_version(&dir, "remove-guard");
+
+    for key in ["id", "type", "title", "created", "updated", "status"] {
+        let out = nask()
+            .current_dir(&dir)
+            .args([
+                "doc",
+                "frontmatter",
+                "remove",
+                "remove-guard",
+                "--expect-version",
+                &version,
+                key,
+            ])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "removing {key} must be rejected");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains(key) && err.contains("cannot be removed via frontmatter remove"),
+            "the rejection names {key} and the surface: {err}"
+        );
+        assert!(
+            err.contains("choose an unreserved field name"),
+            "the reserved-field suggestion rides the rejection: {err}"
+        );
+        assert_eq!(
+            fs::read_to_string(&doc_path).unwrap(),
+            before,
+            "removing {key} writes zero bytes"
+        );
+    }
+
+    let version = read_doc_version(&dir, "remove-guard");
+    let set = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "frontmatter",
+            "set",
+            "remove-guard",
+            "--expect-version",
+            &version,
+            "owner",
+            "alice",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        set.status.success(),
+        "set custom: {}",
+        String::from_utf8_lossy(&set.stderr)
+    );
+    let version = read_doc_version(&dir, "remove-guard");
+    let removed = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "frontmatter",
+            "remove",
+            "remove-guard",
+            "--expect-version",
+            &version,
+            "owner",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        removed.status.success(),
+        "custom field removal: {}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+    assert!(
+        !fs::read_to_string(&doc_path).unwrap().contains("owner:"),
+        "custom field removed"
+    );
+
+    fs::remove_dir_all(&dir).ok();
+}
+
 /// The `updated:` value from a doc file, or "" when absent.
 fn frontmatter_updated(text: &str) -> String {
     text.split("---")

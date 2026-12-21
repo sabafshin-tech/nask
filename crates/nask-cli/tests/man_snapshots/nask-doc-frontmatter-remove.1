@@ -2,11 +2,11 @@
 .el .ds Aq '
 .TH NASK-DOC-FRONTMATTER-REMOVE 1  "nask 0.0.0" "Nask Manual"
 .SH NAME
-nask\-doc\-frontmatter\-remove \- Remove one frontmatter field; removing the last field drops the whole frontmatter block. A no\-op write (field absent) touches nothing
+nask\-doc\-frontmatter\-remove \- Remove one frontmatter field. Reserved keys (`id`, `type`, `title`, `created`, `updated`) and fields declared by the effective schema (such as `status`) are refused with the reserved\-field suggestion; custom fields stay removable, and removing an absent custom field is a no\-op that touches nothing
 .SH SYNOPSIS
 \fBnask doc frontmatter remove\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-expect\-version\fR> <\fIID\fR> <\fIFIELD\fR>
 .SH DESCRIPTION
-Remove one frontmatter field; removing the last field drops the whole frontmatter block. A no\-op write (field absent) touches nothing
+Remove one frontmatter field. Reserved keys (`id`, `type`, `title`, `created`, `updated`) and fields declared by the effective schema (such as `status`) are refused with the reserved\-field suggestion; custom fields stay removable, and removing an absent custom field is a no\-op that touches nothing
 .SH OPTIONS
 .TP
 \fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR

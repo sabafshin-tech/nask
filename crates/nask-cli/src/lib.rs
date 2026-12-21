@@ -1878,9 +1878,11 @@ pub enum DocFrontmatterCommands {
         #[command(flatten)]
         params: nask_core::params::DocFrontmatterSetJsonParams,
     },
-    /// Remove one frontmatter field; removing the last field drops the
-    /// whole frontmatter block. A no-op write (field absent) touches
-    /// nothing.
+    /// Remove one frontmatter field. Reserved keys (`id`, `type`,
+    /// `title`, `created`, `updated`) and fields declared by the
+    /// effective schema (such as `status`) are refused with the
+    /// reserved-field suggestion; custom fields stay removable, and
+    /// removing an absent custom field is a no-op that touches nothing.
     Remove {
         /// The op parameters (id, version, field).
         #[command(flatten)]
