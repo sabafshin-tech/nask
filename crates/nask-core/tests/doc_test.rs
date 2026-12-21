@@ -477,25 +477,26 @@ fn create_doc_runbook_works_with_bundled_template() {
 }
 
 #[test]
-fn create_doc_bug_report_uses_doc_side_template() {
-    // The doc-side bug-report template is its own doc-format template
-    // (frontmatter + doc conventions), distinct from the issue-side body.
-    let vault = init_vault("bundled-bug");
-    let doc = doc::create_doc(&vault, "bug-report", "Crash on login", None).unwrap();
-    let fm = doc.doc.frontmatter.as_ref().expect("frontmatter");
-    assert_eq!(fm_str(fm, "type"), "bug-report");
-    let text = fs::read_to_string(&doc.path).unwrap();
-    for section in [
-        "## Summary",
-        "## Steps to reproduce",
-        "## Minimal reproduction",
-        "## Expected behavior",
-        "## Actual behavior",
-        "## Frequency and workarounds",
-        "## Related",
-    ] {
-        assert!(text.contains(section), "missing {section:?} in: {text}");
-    }
+fn create_doc_bug_report_is_refused_as_a_retired_doc_type() {
+    // `bug-report` is not a doc type: bug reports are tracker issues only.
+    let vault = init_vault("retired-bug-report-create");
+    let err = doc::create_doc(&vault, "bug-report", "Crash on login", None)
+        .expect_err("bug-report is no longer a doc type");
+    let message = err.to_string();
+    assert!(
+        message.contains("unknown doc type: bug-report"),
+        "{message}"
+    );
+    assert!(message.contains("valid types:"), "{message}");
+    // The list filter refuses the retired name with the doc-type
+    // validation error naming the valid types.
+    let err = doc::validate_doc_type(&vault, "bug-report").expect_err("retired list filter");
+    let message = err.to_string();
+    assert!(
+        message.contains("unknown doc type \"bug-report\""),
+        "{message}"
+    );
+    assert!(message.contains("valid types:"), "{message}");
     fs::remove_dir_all(&vault.root).ok();
 }
 

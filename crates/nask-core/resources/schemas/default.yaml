@@ -146,31 +146,6 @@ doc_types:
         kind: optional
       - name: "Related"
         kind: required
-  bug-report:
-    fields:
-      title:
-        kind: mandatory
-    sections:
-      - name: "Summary"
-        kind: required
-      - name: "Steps to reproduce"
-        kind: required
-      - name: "Minimal reproduction"
-        kind: required
-      - name: "Expected behavior"
-        kind: required
-      - name: "Actual behavior"
-        kind: required
-      - name: "Environment"
-        kind: required
-      - name: "Logs and evidence"
-        kind: optional
-      - name: "Regression assessment"
-        kind: optional
-      - name: "Frequency and workarounds"
-        kind: required
-      - name: "Related"
-        kind: required
   decision-brief:
     fields:
       title:

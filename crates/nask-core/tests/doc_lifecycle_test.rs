@@ -9630,6 +9630,163 @@ fn an_unknown_type_on_the_register_route_is_refused_naming_the_valid_types() {
 }
 
 #[test]
+fn doc_types_bug_report_config_is_refused_with_the_retired_name_remedy() {
+    let vault = init_vault("doc-types-bug-report-retired");
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let original = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!(
+            "{original}doc_types:\n  bug-report:\n    fields:\n      title:\n        \
+             kind: mandatory\n"
+        ),
+    )
+    .unwrap();
+    let expected = "doc_types.bug-report: \"bug-report\" is a retired doc type name — bug \
+                    reports are tracker issues; remove it from .nask/nask.yaml";
+
+    let err = doc::load_schema(&vault).expect_err("the retired override is refused");
+    assert!(
+        err.to_string().contains(expected),
+        "load_schema names the retirement: {err}"
+    );
+    let err = nask_core::validate::validate_run(
+        &vault,
+        &nask_core::validate::ValidateOptions {
+            paths: &[],
+            findings_only: false,
+        },
+    )
+    .expect_err("validate fails while the block is present");
+    assert!(err.to_string().contains(expected), "{err}");
+    let err = doc::create_doc(&vault, "doc", "Blocked", None).expect_err("create fails");
+    assert!(err.to_string().contains(expected), "{err}");
+    let err = doc::list_docs(&vault, None).expect_err("list fails");
+    assert!(err.to_string().contains(expected), "{err}");
+    fs::create_dir_all(vault.docs_dir()).unwrap();
+    let foreign = vault.docs_dir().join("foreign.md");
+    fs::write(&foreign, "# Foreign\n").unwrap();
+    let err = doc::import_doc(&vault, &foreign, false).expect_err("import fails");
+    assert!(err.to_string().contains(expected), "{err}");
+    let err = nask_core::resources::read_resource_uri(&vault, "nask://schema")
+        .expect_err("the schema resource fails");
+    assert!(err.to_string().contains(expected), "{err}");
+    let run = nask_core::doctor::doctor_run(
+        &vault,
+        &nask_core::doctor::DoctorOptions {
+            paths: &[],
+            only: &[],
+            fix: false,
+            dry_run: false,
+            skeleton_only: false,
+            annotations: &[],
+        },
+    )
+    .unwrap();
+    let schema_event = run
+        .events
+        .iter()
+        .find(|event| event.id == "schema")
+        .expect("schema check event");
+    assert!(
+        schema_event
+            .lines
+            .iter()
+            .any(|line| line.starts_with("schema: broken (") && line.contains(expected)),
+        "doctor reports schema: broken: {:?}",
+        schema_event.lines
+    );
+
+    // Recovery: removing the block restores the schema-backed operations.
+    fs::write(&config_path, original).unwrap();
+    assert!(
+        doc::load_schema(&vault)
+            .unwrap()
+            .doc_types
+            .contains_key("doc")
+    );
+    let created = doc::create_doc(&vault, "doc", "Recovered", None).unwrap();
+    assert!(created.path.is_file());
+    let run = nask_core::validate::validate_run(
+        &vault,
+        &nask_core::validate::ValidateOptions {
+            paths: &[],
+            findings_only: true,
+        },
+    )
+    .expect("validate recovers");
+    let recovered = run
+        .findings
+        .iter()
+        .find(|report| report.path.ends_with("recovered.md"));
+    assert!(
+        recovered.is_none_or(|report| report
+            .findings
+            .iter()
+            .all(|finding| finding.rule != "SCHEMA")),
+        "the recovered doc has no schema finding: {recovered:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn disabled_templates_bug_report_config_is_refused_with_the_retired_name_remedy() {
+    let vault = init_vault("disabled-templates-bug-report-retired");
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let original = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{original}disabled_templates:\n  - bug-report\n"),
+    )
+    .unwrap();
+    let expected = "disabled_templates: \"bug-report\" is a retired doc type name — bug reports \
+                    are tracker issues; remove it from .nask/nask.yaml";
+
+    let parsed = nask_core::template::disabled_templates_from_config(
+        &fs::read_to_string(&config_path).unwrap(),
+    )
+    .expect_err("the retired name is refused");
+    assert!(parsed.to_string().contains(expected), "{parsed}");
+
+    // Blast radius: template-backed doc create without a body override,
+    // template-backed issue create, and the resource listing all fail.
+    let err = doc::create_doc(&vault, "doc", "Blocked", None).expect_err("create fails");
+    assert!(err.to_string().contains(expected), "{err}");
+    let err = nask_core::template::resolve_issue_template(&vault, "task")
+        .expect_err("issue template resolution fails");
+    assert!(err.to_string().contains(expected), "{err}");
+    let err = nask_core::resources::resource_listing(&vault).expect_err("listing fails");
+    assert!(err.to_string().contains(expected), "{err}");
+    let err =
+        nask_core::resources::template_resource_names(&vault).expect_err("template names fail");
+    assert!(err.to_string().contains(expected), "{err}");
+
+    // A body override resolves no template and is unaffected.
+    let created = doc::create_doc_with(
+        &vault,
+        "doc",
+        "Body override",
+        Some("# Body override\n"),
+        None,
+    )
+    .expect("the body override bypasses template resolution");
+    assert!(created.path.is_file());
+
+    // Recovery: removing the entry restores listing and template-backed create.
+    fs::write(&config_path, original).unwrap();
+    let listing = nask_core::resources::resource_listing(&vault).expect("listing recovers");
+    assert!(
+        listing
+            .iter()
+            .any(|entry| entry.uri == "nask://template/doc"),
+        "the doc template is listed again"
+    );
+    let created = doc::create_doc(&vault, "doc", "Recovered", None).expect("create recovers");
+    assert!(created.path.is_file());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
 fn a_type_change_to_a_type_with_a_mandatory_field_succeeds_and_validation_reports_it() {
     let vault = init_vault("entry-type-change-mandatory");
     let config_path = vault.root.join(".nask/nask.yaml");

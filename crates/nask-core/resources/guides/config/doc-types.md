@@ -60,9 +60,9 @@ root. By default, placed types follow their built-in family — knowledge
 base → `knowledge/`, architecture and engineering → `engineering/`,
 research → `research/`, planning → `planning/` — except `adr`, which
 keeps `adr/`, and `research-note`, which keeps `research/<category>/`.
-`dir` overrides that base directory for any placed type; the seven
+`dir` overrides that base directory for any placed type; the six
 register types (`changelog`, `contributing-guide`, `code-of-conduct`,
-`security-policy`, `vulnerability-advisory`, `bug-report`, `agents`)
+`security-policy`, `vulnerability-advisory`, `agents`)
 carry no placement and a `dir` declared for one is refused.
 `research-note` may declare only `research`, because its category is its
 subdirectory.

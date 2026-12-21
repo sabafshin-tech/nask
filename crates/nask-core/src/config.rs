@@ -2168,7 +2168,7 @@ pub(crate) const DOC_TYPE_DIR_KEY: &str = "doc_types.<name>.dir";
 
 /// The built-in placement table: the four subject families plus the two
 /// ruled exceptions. A type absent from the table carries no placement
-/// constraint, and the seven register types are absent by decision.
+/// constraint, and the six register types are absent by decision.
 const BUILTIN_DOC_TYPE_DIRS: &[(&str, &str)] = &[
     // Knowledge base
     ("doc", "knowledge"),
@@ -2227,7 +2227,7 @@ fn builtin_doc_type_dir(doc_type: &str) -> Option<&'static str> {
         .map(|(_, directory)| *directory)
 }
 
-/// The seven register types: their paths are read by the program that
+/// The six register types: their paths are read by the program that
 /// consumes them (GitHub, an agent), so they carry no placement and a
 /// declared `dir` for one is refused at check and use.
 const REGISTER_DOC_TYPES: &[&str] = &[
@@ -2236,7 +2236,6 @@ const REGISTER_DOC_TYPES: &[&str] = &[
     "code-of-conduct",
     "security-policy",
     "vulnerability-advisory",
-    "bug-report",
     "agents",
 ];
 
@@ -2280,7 +2279,6 @@ const REGISTER_DOC_TYPE_LOCATIONS: &[(&str, &[RegisterLocation])] = &[
         ],
     ),
     ("vulnerability-advisory", &[]),
-    ("bug-report", &[]),
     ("agents", &[RegisterLocation::Fixed("AGENTS.md")]),
 ];
 
@@ -3311,9 +3309,12 @@ fn loader_doc_sections(vault: &Vault, text: &str, _annotations: &[ToolAnnotation
 fn loader_schema(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {
     // The placement key is validated by its own loader and is not part of
     // the manifest struct.
-    loader_finding(crate::schema::SchemaConfig::load_from_config(
-        &without_doc_type_dirs(text),
-    ))
+    let outcome = crate::schema::SchemaConfig::load_from_config(&without_doc_type_dirs(text))
+        .and_then(|config| {
+            let mut schema = crate::schema::builtin_schema();
+            crate::schema::apply_doc_type_overrides(&mut schema, &config)
+        });
+    loader_finding(outcome)
 }
 
 fn loader_doc_type_dirs(
@@ -3802,7 +3803,6 @@ mod tests {
             "code-of-conduct",
             "security-policy",
             "vulnerability-advisory",
-            "bug-report",
             "agents",
             "raw",
             "issue",
@@ -3814,7 +3814,7 @@ mod tests {
         fs::remove_dir_all(&vault.root).ok();
     }
 
-    /// The consumer-fixed legal-location table covers exactly the seven
+    /// The consumer-fixed legal-location table covers exactly the six
     /// register types `REGISTER_DOC_TYPES` names, and a register type still
     /// carries no placement directory.
     #[test]
@@ -3854,7 +3854,6 @@ mod tests {
             ),
             ("agents", vec!["AGENTS.md"]),
             ("changelog", vec!["CHANGELOG.md"]),
-            ("bug-report", Vec::new()),
             ("vulnerability-advisory", Vec::new()),
         ] {
             let (doc_type, locations) = expected;
@@ -4190,7 +4189,6 @@ mod tests {
             "code-of-conduct",
             "security-policy",
             "vulnerability-advisory",
-            "bug-report",
             "agents",
         ] {
             let checked = check(&vault, &block(&[("README.md", doc_type)]));

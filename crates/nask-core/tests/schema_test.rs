@@ -298,7 +298,6 @@ fn builtin_schema_parses_all_default_doc_types() {
         "journal",
         "adr",
         "api-reference",
-        "bug-report",
         "decision-brief",
     ] {
         assert!(
@@ -306,6 +305,10 @@ fn builtin_schema_parses_all_default_doc_types() {
             "built-in schema missing doc type: {doc_type}"
         );
     }
+    assert!(
+        !schema.doc_types.contains_key("bug-report"),
+        "bug-report is retired as a doc type; bug reports are tracker issues"
+    );
     // Auto fields are present on every type.
     let adr = &schema.doc_types["adr"];
     for name in ["id", "created", "updated"] {
@@ -662,6 +665,42 @@ fn doc_types_issue_reports_not_overridable() {
     assert!(!msg.contains("valid types"), "{msg}");
     // And nothing may be applied (all-or-nothing holds here too).
     assert!(!schema.doc_types.contains_key("issue"), "no partial apply");
+}
+
+#[test]
+fn doc_types_bug_report_is_refused_as_a_retired_name() {
+    // The retired doc type cannot be re-registered through a nask.yaml
+    // override: the refusal names the retirement and the single-edit
+    // remedy, and the apply stays all-or-nothing.
+    let config = SchemaConfig::load_from_config(
+        "doc_types:\n  doc:\n    fields:\n      title:\n        kind: mandatory\n    \
+         sections:\n      - name: \"Override-Marker\"\n        kind: required\n  \
+         bug-report:\n    fields:\n      title:\n        kind: mandatory\n",
+    )
+    .unwrap();
+    let mut schema = builtin_schema();
+    let builtin_doc = schema.doc_types["doc"].clone();
+    let err = apply_doc_type_overrides(&mut schema, &config).expect_err("retired name");
+    assert_eq!(
+        err.to_string(),
+        "doc_types.bug-report: \"bug-report\" is a retired doc type name — bug reports are \
+         tracker issues; remove it from .nask/nask.yaml"
+    );
+    assert!(
+        !schema.doc_types.contains_key("bug-report"),
+        "the retired type is never inserted"
+    );
+    assert!(
+        !schema.doc_types["doc"]
+            .sections
+            .iter()
+            .any(|section| section.name == "Override-Marker"),
+        "a valid sibling override is not applied"
+    );
+    assert_eq!(
+        schema.doc_types["doc"], builtin_doc,
+        "the override stays all-or-nothing"
+    );
 }
 
 #[test]

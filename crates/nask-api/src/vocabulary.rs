@@ -50,8 +50,8 @@ pub struct VocabularyClass {
 /// `[P0]`-`[P3]` bracket form, the `**Severity**:` body line, the four
 /// retired template scales (`<critical / high / medium / low>`,
 /// `<Critical/Major/Minor>`, `<Critical/High/Med/Low>`, and the
-/// doc-side bug-report `severity: "<P0 | P1 | P2 | P3>"` sequence), and
-/// the numeric-priority prose shapes (`priority (0-4)`, a numeric
+/// doc-side `severity: "<P0 | P1 | P2 | P3>"` sequence), and the
+/// numeric-priority prose shapes (`priority (0-4)`, a numeric
 /// `priority:2` value, a malformed-numeric-value claim about
 /// `priority`).
 ///

@@ -6541,10 +6541,6 @@ fn doctor_layout_accepts_every_legal_register_location() {
     );
     // A type with no consumer-imposed location is never a row at any path.
     write_text_file(
-        &vault.docs_dir().join("notes/report.md"),
-        "---\nid: NASK-reg003\ntype: bug-report\ntitle: Report\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n# Report\n",
-    );
-    write_text_file(
         &vault.docs_dir().join("notes/advisory.md"),
         "---\nid: NASK-reg004\ntype: vulnerability-advisory\ntitle: Advisory\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n# Advisory\n",
     );
@@ -6570,6 +6566,79 @@ fn doctor_layout_accepts_every_legal_register_location() {
         fs::read(&nask_yaml).unwrap(),
         config_before,
         "a legal register file is never touched"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_reports_retired_bug_report_document_as_report_only_schema_finding() {
+    let vault = init_vault("retired-bug-report-doctor");
+    let path = vault.docs_dir().join("knowledge/crash.md");
+    write_text_file(
+        &path,
+        "---\nid: NASK-bugr01\ntype: bug-report\ntitle: Crash\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n# Crash\n",
+    );
+    let bytes_before = fs::read(&path).unwrap();
+
+    let run = doctor_run(&vault, &area_options(&[], false, false)).unwrap();
+    assert!(!run.healthy, "the retired type stays unhealthy");
+    let schema_docs = check_event(&run, "schema-docs");
+    assert_eq!(
+        schema_docs.kind,
+        DoctorEventKind::Check {
+            healthy: false,
+            fixable: false
+        },
+        "{schema_docs:?}"
+    );
+    let row = schema_docs
+        .lines
+        .iter()
+        .find(|line| line.contains("crash.md"))
+        .unwrap_or_else(|| panic!("schema-docs row naming the file: {:?}", schema_docs.lines));
+    assert!(
+        row.starts_with(&format!(
+            "[SCHEMA] {}: not-a-nask-doc (schema error: ",
+            path.display()
+        )),
+        "{row}"
+    );
+    assert!(
+        row.contains("unknown doc type: bug-report (valid types:"),
+        "{row}"
+    );
+    assert!(
+        row.ends_with("; repair the frontmatter to satisfy the schema)"),
+        "{row}"
+    );
+    let conformance = check_event(&run, "conformance");
+    assert!(
+        conformance
+            .lines
+            .iter()
+            .all(|line| !line.contains("crash.md")),
+        "the sections pass skips the unknown type: {:?}",
+        conformance.lines
+    );
+
+    let fixed = doctor_run(&vault, &area_options(&[], true, false)).unwrap();
+    assert!(
+        !fixed.healthy,
+        "doctor fix does not repair the retired type"
+    );
+    let schema_docs_after = check_event(&fixed, "schema-docs");
+    assert_eq!(
+        schema_docs_after.kind,
+        DoctorEventKind::Check {
+            healthy: false,
+            fixable: false
+        },
+        "{schema_docs_after:?}"
+    );
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        bytes_before,
+        "the file bytes stay unchanged after doctor fix"
     );
     fs::remove_dir_all(&vault.root).ok();
 }

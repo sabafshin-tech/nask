@@ -3084,10 +3084,7 @@ fn fixed_location_types_report_their_one_repository_root_location() {
 #[test]
 fn unplaced_register_types_never_report_a_placement_finding() {
     let vault = init_vault("register-unplaced");
-    let types = [
-        ("bug-report", "report.md"),
-        ("vulnerability-advisory", "advisory.md"),
-    ];
+    let types = [("vulnerability-advisory", "advisory.md")];
     for (doc_type, file_name) in types {
         write_typed_doc(
             &vault,
@@ -3117,22 +3114,64 @@ fn unplaced_register_types_never_report_a_placement_finding() {
     for (_, file_name) in types {
         fs::write(vault.root.join(file_name), "# Probe\n").unwrap();
     }
-    append_managed_paths(
-        &vault,
-        &[
-            ("report.md", "bug-report"),
-            ("advisory.md", "vulnerability-advisory"),
-        ],
+    append_managed_paths(&vault, &[("advisory.md", "vulnerability-advisory")]);
+    let path = vault.root.join("advisory.md");
+    let report = lint_one_file(&vault, &path);
+    assert!(
+        placement_findings(std::slice::from_ref(&report)).is_empty(),
+        "no placement finding for a registered entry at {}: {:?}",
+        path.display(),
+        report.findings
     );
-    for path in [vault.root.join("report.md"), vault.root.join("advisory.md")] {
-        let report = lint_one_file(&vault, &path);
-        assert!(
-            placement_findings(std::slice::from_ref(&report)).is_empty(),
-            "no placement finding for a registered entry at {}: {:?}",
-            path.display(),
-            report.findings
-        );
-    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn bug_report_documents_report_the_retired_type_without_section_or_placement_finding() {
+    let vault = init_vault("bug-report-retired");
+    let path = vault.docs_dir().join("knowledge/crash.md");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        &path,
+        "---\nid: \"TEST-bugr-01\"\ntype: \"bug-report\"\ntitle: \"Crash\"\n---\n\n# Crash\n\n## Summary\n\nCrash.\n",
+    )
+    .unwrap();
+    let report = lint_one_file(&vault, &path);
+    let schema_findings: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|finding| finding.rule == "SCHEMA")
+        .collect();
+    assert_eq!(schema_findings.len(), 1, "{:?}", report.findings);
+    assert_eq!(schema_findings[0].severity, Severity::Error);
+    assert!(
+        schema_findings[0]
+            .message
+            .contains("unknown doc type: bug-report"),
+        "{:?}",
+        schema_findings[0]
+    );
+    assert!(
+        schema_findings[0].message.contains("valid types:"),
+        "{:?}",
+        schema_findings[0]
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|finding| finding.rule != "SECTIONS"),
+        "no section check runs without a spec: {:?}",
+        report.findings
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|finding| finding.rule != "PLACEMENT"),
+        "an unknown type has no placement: {:?}",
+        report.findings
+    );
     fs::remove_dir_all(&vault.root).ok();
 }
 
