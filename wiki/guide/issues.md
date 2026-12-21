@@ -169,3 +169,10 @@ The built-in default issue type map; every type inherits the machine above unles
 | `feature` | `open` | no | no |
 | `sub-issue` | `open` | yes | no |
 | `task` | `open` | no | no |
+
+## See also
+
+- [Configuring workflows](../config/workflows.md) — the `status_*` machine keys.
+- [Configuring issue types and fields](../config/issue-types.md) — the `types:` and `issue_fields:` maps.
+- [Configuring templates](../config/templates.md) — template layout, user shadows, and the `disabled_templates:` filter.
+- [Scenarios: end-to-end walks](./scenarios.md) — runnable walks, starting with the issue lifecycle.

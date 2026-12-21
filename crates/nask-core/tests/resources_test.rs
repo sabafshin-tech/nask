@@ -48,7 +48,10 @@ fn served_page(uri: &str) -> String {
     let page = nask_core::guide::page_by_uri(uri).unwrap_or_else(|| panic!("{uri} is registered"));
     match &page.source {
         nask_core::guide::PageSource::Authored { body, .. } => (*body).to_string(),
-        nask_core::guide::PageSource::Runtime { bytes } => bytes.render(),
+        nask_core::guide::PageSource::Runtime { bytes } => {
+            nask_core::guide::render_resource_page(page.wiki_path, &bytes.render())
+                .unwrap_or_else(|error| panic!("{uri}: {error}"))
+        }
     }
 }
 
@@ -631,7 +634,10 @@ fn read_resource_uri_serves_every_uri_family_from_one_source() {
         let (body, caching) = resources::read_resource_uri(&vault, page.uri).expect(page.uri);
         let expected = match &page.source {
             nask_core::guide::PageSource::Authored { body: embedded, .. } => embedded.to_string(),
-            nask_core::guide::PageSource::Runtime { bytes } => bytes.render(),
+            nask_core::guide::PageSource::Runtime { bytes } => {
+                nask_core::guide::render_resource_page(page.wiki_path, &bytes.render())
+                    .unwrap_or_else(|error| panic!("{}: {error}", page.uri))
+            }
         };
         assert_eq!(body, expected, "{} must serve its registry bytes", page.uri);
         assert_eq!(

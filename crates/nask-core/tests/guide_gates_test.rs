@@ -79,11 +79,16 @@ fn wiki_page(wiki_path: &str) -> String {
         .unwrap_or_else(|error| panic!("wiki/{wiki_path}: {error}"))
 }
 
-/// The served bytes of one registry page.
+/// The served bytes of one registry page: the embedded resource body for
+/// authored pages, and the registry-link form of the mirror render for
+/// runtime-rendered pages.
 fn served_body(page: &guide::Page) -> String {
     match &page.source {
         PageSource::Authored { body, .. } => (*body).to_string(),
-        PageSource::Runtime { bytes } => bytes.render(),
+        PageSource::Runtime { bytes } => {
+            guide::render_resource_page(page.wiki_path, &bytes.render())
+                .unwrap_or_else(|error| panic!("{}: {error}", page.uri))
+        }
     }
 }
 

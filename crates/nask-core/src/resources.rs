@@ -406,6 +406,14 @@ pub enum ResourceReadError {
         #[source]
         source: TemplateError,
     },
+    /// A runtime-rendered guide page failed to render to its served
+    /// form: one of its relative page links could not be rewritten
+    /// through the registry.
+    #[error(transparent)]
+    GuideRender {
+        /// The underlying wiki-to-resource render failure.
+        source: guide::GuideError,
+    },
     /// The effective schema could not be loaded (malformed built-in
     /// schema or loud nask.yaml `doc_types:`/`issue_fields:` config
     /// error).
@@ -428,10 +436,11 @@ pub enum ResourceReadError {
 /// the MCP `resources/read` handler, the MCP `resource_get`
 /// tool, and the CLI `nask resource get` command all compose this
 /// function, so a URI serves byte-identical content through every
-/// channel. Static bundled references serve their embedded bytes
-/// verbatim; the effective schema is the built-in manifest with the
-/// nask.yaml `doc_types:` overrides applied, as YAML; a template URI
-/// renders that template with an empty context.
+/// channel. Authored bundled references serve their embedded bytes
+/// verbatim; runtime-rendered guide pages serve their mirror render
+/// transformed to registry links; the effective schema is the built-in
+/// manifest with the nask.yaml `doc_types:` overrides applied, as YAML;
+/// a template URI renders that template with an empty context.
 ///
 /// Returns the body plus the resource's [`ResourceCaching`] class so
 /// callers can attach the caching hints without re-deriving
@@ -442,7 +451,9 @@ pub enum ResourceReadError {
 /// [`ResourceReadError::Unknown`] when the URI matches no served
 /// family; [`ResourceReadError::EmptyTemplateName`] for a bare
 /// `nask://template/`; [`ResourceReadError::Template`] when a template
-/// cannot be resolved or rendered; [`ResourceReadError::Schema`] /
+/// cannot be resolved or rendered; [`ResourceReadError::GuideRender`]
+/// when a runtime-rendered guide page's relative links fail to resolve
+/// through the registry; [`ResourceReadError::Schema`] /
 /// [`ResourceReadError::SchemaYaml`] when the effective schema cannot
 /// be loaded or serialized.
 pub fn read_resource_uri(
@@ -452,11 +463,14 @@ pub fn read_resource_uri(
     // The guide pages come from the page registry — one entry per page,
     // so the dispatch, the listing, and the gates cannot disagree about
     // what is served. Authored pages serve their embedded resource
-    // bytes; the runtime-rendered page renders at read time.
+    // bytes; runtime-rendered pages render at read time in the
+    // registry-link form.
     if let Some(page) = crate::guide::page_by_uri(uri) {
         let body = match &page.source {
             crate::guide::PageSource::Authored { body, .. } => (*body).to_string(),
-            crate::guide::PageSource::Runtime { bytes } => bytes.render(),
+            crate::guide::PageSource::Runtime { bytes } => {
+                render_runtime_resource(page.wiki_path, bytes)?
+            }
         };
         return Ok((body, page.caching));
     }
@@ -493,5 +507,59 @@ pub fn read_resource_uri(
             uri: uri.to_string(),
             valid: crate::guide::valid_uris_message(),
         }),
+    }
+}
+
+fn render_runtime_resource(
+    wiki_path: &str,
+    bytes: &guide::RuntimeBytes,
+) -> Result<String, ResourceReadError> {
+    guide::render_resource_page(wiki_path, &bytes.render())
+        .map_err(|source| ResourceReadError::GuideRender { source })
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(
+        clippy::expect_used,
+        reason = "tests exercise failure paths and expect freely"
+    )]
+
+    use super::{ResourceReadError, render_runtime_resource};
+    use crate::guide::{RuntimeBytes, SeeAlsoEntry};
+
+    #[test]
+    fn runtime_render_failure_maps_to_the_caller_facing_guide_render_error() {
+        const SEE_ALSO: &[SeeAlsoEntry] = &[
+            SeeAlsoEntry {
+                label: "One",
+                target: "./one.md",
+                description: "the first page.",
+            },
+            SeeAlsoEntry {
+                label: "Two",
+                target: "./two.md",
+                description: "the second page.",
+            },
+        ];
+        let bytes = RuntimeBytes::Generated {
+            render: || "# Broken\n\nSee [missing](./missing.md).\n".to_string(),
+            see_also: SEE_ALSO,
+        };
+        let error = render_runtime_resource("guide/broken.md", &bytes)
+            .expect_err("the unresolved relative link fails the render");
+        assert!(
+            matches!(error, ResourceReadError::GuideRender { .. }),
+            "the failure must map to the GuideRender variant: {error:?}"
+        );
+        let message = error.to_string();
+        assert!(
+            message.contains("wiki page guide/broken.md"),
+            "the caller-facing message names the page: {message}"
+        );
+        assert!(
+            message.contains("does not resolve to a served page"),
+            "the caller-facing message carries the render failure: {message}"
+        );
     }
 }

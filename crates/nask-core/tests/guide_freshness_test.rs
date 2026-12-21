@@ -3,7 +3,9 @@
 
 //! Guide-output freshness gates: every checked-in generated file is
 //! regenerated in memory from its source and byte-compared, and every
-//! runtime-rendered page's served bytes equal its wiki mirror.
+//! runtime-rendered page pins both of its forms — the checked-in wiki
+//! mirror equals the mirror render and the served bytes equal the
+//! registry-link form of that render.
 //!
 //! The wiki tree is the single authored source; `cargo xtask guides` is
 //! its only writer. This test is the CI half of the freshness gate; the
@@ -17,7 +19,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use nask_core::guide::{self, PageSource, RuntimeBytes};
+use nask_core::guide::{self, PageSource, RuntimeBytes, SeeAlsoEntry};
 use nask_core::resources;
 use nask_core::vault::Vault;
 
@@ -78,11 +80,11 @@ fn every_checked_in_output_is_current() {
     }
 }
 
-/// Bytes equality through the serving path: every runtime-rendered page
-/// serves exactly the wiki mirror's bytes, so the mirror a contributor
-/// browses is what a client receives.
+/// Two-form freshness through the serving path: for every runtime page
+/// the checked-in wiki mirror equals the mirror render, and the served
+/// bytes equal the registry-link form of that render.
 #[test]
-fn runtime_pages_serve_their_wiki_mirror_bytes() {
+fn runtime_pages_pin_mirror_and_served_forms() {
     let dir =
         nask_core::test_support::scratch_path(format!("nask-guide-fresh-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -92,21 +94,35 @@ fn runtime_pages_serve_their_wiki_mirror_bytes() {
     for page in guide::PAGES {
         if let PageSource::Runtime { bytes } = &page.source {
             runtime_pages += 1;
-            let (served, _) = resources::read_resource_uri(&vault, page.uri)
-                .unwrap_or_else(|error| panic!("{} must be served: {error}", page.uri));
+            let rendered = bytes.render();
             let mirror = fs::read_to_string(root.join("wiki").join(page.wiki_path))
                 .unwrap_or_else(|error| panic!("wiki/{}: {error}", page.wiki_path));
             assert!(
-                served == mirror,
-                "{} must serve its wiki mirror bytes (first difference at byte {})",
-                page.uri,
-                first_difference(&served, &mirror)
+                rendered == mirror,
+                "wiki/{} is stale (first difference at byte {}) — \
+                 run `cargo xtask guides` to regenerate the mirror",
+                page.wiki_path,
+                first_difference(&rendered, &mirror)
             );
+            let expected_served = guide::render_resource_page(page.wiki_path, &rendered)
+                .unwrap_or_else(|error| panic!("{}: {error}", page.uri));
+            let (served, _) = resources::read_resource_uri(&vault, page.uri)
+                .unwrap_or_else(|error| panic!("{} must be served: {error}", page.uri));
             assert!(
-                bytes.render() == served,
-                "{}: the renderer and the read dispatch must agree",
-                page.uri
+                served == expected_served,
+                "{} served bytes differ from the resource form of its wiki mirror \
+                 (first difference at byte {}) — run `cargo xtask guides` and keep the \
+                 serving path on the registry-link transform",
+                page.uri,
+                first_difference(&served, &expected_served)
             );
+            for target in guide::link_targets(&served) {
+                assert!(
+                    !target.starts_with("./") && !target.starts_with("../"),
+                    "{} served bytes carry a relative page link {target:?}",
+                    page.uri
+                );
+            }
         }
     }
     assert!(
@@ -117,25 +133,46 @@ fn runtime_pages_serve_their_wiki_mirror_bytes() {
 }
 
 /// The hybrid class composes an authored half with a generated
-/// catalogue — the shape of a runtime page that renders a catalogue.
+/// catalogue — the shape of a runtime page that renders a catalogue —
+/// and both classes append the bound See-also tail in the mirror form.
 /// The authored prose, one blank line, then the catalogue (its leading
-/// blank lines trimmed).
+/// blank lines trimmed), then `## See also` with relative Markdown links.
 #[test]
 fn the_hybrid_class_composes_authored_prose_with_a_catalogue() {
     fn catalogue() -> String {
         "\n\n## Catalogue\n\n| Key | Meaning |\n| --- | --- |\n".to_string()
     }
+    const SEE_ALSO: &[SeeAlsoEntry] = &[
+        SeeAlsoEntry {
+            label: "Target",
+            target: "./target.md",
+            description: "a target page.",
+        },
+        SeeAlsoEntry {
+            label: "Other",
+            target: "../other.md",
+            description: "another page.",
+        },
+    ];
     let hybrid = RuntimeBytes::Hybrid {
         authored: "# Title\n\nProse.\n",
         catalogue,
+        see_also: SEE_ALSO,
     };
     assert_eq!(
         hybrid.render(),
-        "# Title\n\nProse.\n\n## Catalogue\n\n| Key | Meaning |\n| --- | --- |\n"
+        "# Title\n\nProse.\n\n## Catalogue\n\n| Key | Meaning |\n| --- | --- |\n\n\
+         ## See also\n\n- [Target](./target.md) — a target page.\n\
+         - [Other](../other.md) — another page.\n"
     );
-    let generated = RuntimeBytes::Generated(catalogue);
+    let generated = RuntimeBytes::Generated {
+        render: catalogue,
+        see_also: SEE_ALSO,
+    };
     assert_eq!(
         generated.render(),
-        "\n\n## Catalogue\n\n| Key | Meaning |\n| --- | --- |\n"
+        "\n\n## Catalogue\n\n| Key | Meaning |\n| --- | --- |\n\n\
+         ## See also\n\n- [Target](./target.md) — a target page.\n\
+         - [Other](../other.md) — another page.\n"
     );
 }
