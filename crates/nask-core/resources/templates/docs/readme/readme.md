@@ -20,7 +20,7 @@ tags:
 
 <One paragraph: what this project does, who it is for, and why it exists. The reader decides in 30 seconds whether this project is relevant to them.>
 
-> The YAML frontmatter above drives search indexing and Foam graph display. GitHub renders it as a metadata table at the top of the rendered document; GitLab strips it. Remove it if you do not need it.
+> The YAML frontmatter above is required for a nask-managed `readme` document: it carries the document's type and identity and drives search indexing and Foam graph display. GitHub renders it as a metadata table at the top of the rendered document; GitLab strips it. For a frontmatter-free repository README, use the `raw` caliber or a managed-path import instead.
 
 ## What {{ title }} is
 
