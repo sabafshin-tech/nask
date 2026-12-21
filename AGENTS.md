@@ -61,20 +61,18 @@ prek install
 
 `mise install` provisions the Rust toolchain and the project tools declared in `mise.toml` (`prek`, `addlicense`, `yamlfmt`, `shellcheck`, `rumdl`, `gitleaks`, `cargo-deny`, `cargo-audit`, `cargo-dist`, `git-cliff`, `parse-changelog`, `node`, and `release-plz`). The Rust toolchain and every project tool are version-pinned in `mise.toml` and recorded in `mise.lock`. `cargo install --path crates/nask-cli` builds and installs the `nask` binary from the checkout. `prek install` enables the pre-commit hooks listed in the pre-commit section. `scripts/gate.sh` and `cargo xtask placement` need `node` on `PATH`; the `audit` and `deny` steps need `cargo-audit` and `cargo-deny`.
 
-Standing checks, run before claiming a change is done:
+Final-tree checks, run with `scripts/gate.sh` once on the final tree, after the change is complete and reviewed and before opening a pull request:
 
 ```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+scripts/gate.sh
 ```
 
-`cargo doc` is the only step that catches a broken documentation link; a change that edits doc comments runs it.
+`scripts/gate.sh` runs every gate in order — `fmt`, `clippy`, `test` (the full workspace suite), `doc`, `placement`, `audit`, and `deny` — and its exit status is the verdict (see Gate runner and CI below). `doc` is the only step that catches a broken documentation link; a change that edits doc comments runs it. While a change is in progress, verify with the targeted tests below and the cheap standing checks (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`).
 
 ### Test scope
 
 - While a change is in progress, test with targeted binaries only: `cargo test -p <crate> --test <name>` for integration tests in `crates/<crate>/tests/<name>.rs`, and `cargo test -p <crate> --lib` for unit tests under `src/` when the change touches that crate's `src/`. A list that names only `--test` binaries leaves every unit test unrun, so include `--lib` whenever `src/` changes.
-- Run the full workspace suite once, on the final tree, after the change is complete and reviewed and before opening a pull request: `cargo test --workspace --no-fail-fast`. CI runs the workspace suite again on the pull request.
+- The full workspace suite runs as the `test` step of `scripts/gate.sh`, once on the final tree after the change is complete and reviewed and before opening a pull request. CI runs the workspace suite again on the pull request.
 - Never run the workspace suite mid-development or as a fix loop. On a failure, fix the cause and verify with the targeted tests covering the fix.
 - Let cargo choose the job count. Pass an explicit lower `-j` only as a retry after a linker out-of-memory kill: `ld terminated with signal 9` is the OOM killer, not a compile error.
 - New scratch paths in tests go through `nask_core::test_support` (`scratch_root`, `scratch_path`, `scratch_dir`), not `std::env::temp_dir()` directly.
@@ -181,10 +179,6 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 Before claiming a change is done:
 
 - [ ] Targeted tests for the changed crates while developing (`--test <name>`, plus `--lib` when `src/` changes).
-- [ ] `cargo fmt --all -- --check`
-- [ ] `cargo clippy --workspace --all-targets -- -D warnings`
-- [ ] `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`
-- [ ] Full workspace suite once on the final tree: `cargo test --workspace --no-fail-fast`, or `scripts/gate.sh` once on the final tree.
-- [ ] `cargo audit` and `cargo deny check` clean (part of `scripts/gate.sh`).
+- [ ] `scripts/gate.sh` passes once on the final tree: `fmt`, `clippy`, `test` (full workspace suite), `doc`, `placement`, `audit`, and `deny`.
 - [ ] MCP changes smoke-tested over stdio; stdout carries only JSON-RPC frames.
 - [ ] Generated surfaces regenerated where the change touches them; no forbidden hygiene class introduced; no secrets committed.
