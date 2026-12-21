@@ -744,7 +744,7 @@ doc_types:
     sections:
       - name: "Decisions"
         kind: required
-      - name: "How this index is generated"
+      - name: "How this index is maintained"
         kind: required
       - name: "Related"
         kind: required

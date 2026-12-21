@@ -1629,7 +1629,7 @@ fn new_type_templates_render_researched_sections() {
         ),
         (
             "decision-log",
-            &["## Decisions", "## How this index is generated"],
+            &["## Decisions", "## How this index is maintained"],
         ),
         (
             "tutorial",
