@@ -627,6 +627,53 @@ fn create_doc_honors_doc_sections_history_disabled() {
 }
 
 #[test]
+fn doc_sections_sparse_override_inherits_configured_default_on_create() {
+    let vault = init_vault("sections-sparse-inherit");
+    write_doc_sections_config(
+        &vault,
+        "doc_sections:\n  default:\n    history: false\n  doc:\n    toc: true\n",
+    );
+    let doc = doc::create_doc(&vault, "doc", "Inherited toggles", None).unwrap();
+    let text = fs::read_to_string(&doc.path).unwrap();
+    assert!(
+        !text.contains("## History"),
+        "doc history must inherit configured default false: {text}"
+    );
+    assert!(
+        text.contains("## Table of Contents"),
+        "doc toc override must apply: {text}"
+    );
+    // An unlisted type inherits `default` too.
+    let runbook = doc::create_doc(&vault, "runbook", "Recovery", None).unwrap();
+    let runbook_text = fs::read_to_string(&runbook.path).unwrap();
+    assert!(
+        !runbook_text.contains("## History"),
+        "runbook history must inherit configured default false: {runbook_text}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn unknown_doc_sections_type_makes_doc_operations_fail_loudly() {
+    let vault = init_vault("sections-unknown-type");
+    write_doc_sections_config(&vault, "doc_sections:\n  dco:\n    history: false\n");
+    let error = doc::create_doc(&vault, "doc", "Must not be created", None).unwrap_err();
+    let message = error.to_string();
+    assert!(message.contains("unknown doc type"), "{message}");
+    assert!(message.contains("dco"), "{message}");
+    let docs_exist = vault.docs_dir().exists()
+        && fs::read_dir(vault.docs_dir()).is_ok_and(|mut entries| entries.next().is_some());
+    assert!(!docs_exist, "a refused create must not write a doc file");
+    let gate_error =
+        doc::ensure_section_enabled(&vault, "doc", nask_core::doc_sections::Section::History)
+            .unwrap_err();
+    let gate_message = gate_error.to_string();
+    assert!(gate_message.contains("unknown doc type"), "{gate_message}");
+    assert!(gate_message.contains("dco"), "{gate_message}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
 fn serialized_writes_never_produce_duplicate_same_second_history_entries() {
     // The auto `## History` `- <ts> updated` entry appended by the
     // canonical write path must be monotonic against the document's own
