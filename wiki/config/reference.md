@@ -119,7 +119,7 @@ compatibility mechanism for a real format change.
 | Key | Kind | Default | Set | Strictness | Effect |
 | --- | --- | --- | --- | --- | --- |
 | `doc_sections.default.<toggle>` | bool | history/comments/related on; toc/numbering off | set | fatal | Auto-section and format toggles for unlisted types |
-| `doc_sections.<type>.<toggle>` | bool | inherits default | set | fatal | Per-type auto-section and format toggle override |
+| `doc_sections.<type>.<toggle>` | bool | inherits default | set | fatal | Per-type override over resolved default (built-in history: false for protocol/research-brief; type must be a known doc type) |
 
 ## templates
 

@@ -450,22 +450,31 @@ impl Vault {
 
     /// The built-in doc-section configuration from `nask.yaml` (the
     /// `doc_sections:` block: per doc type, which auto sections —
-    /// `history`, `comments`, `related` — are enabled). Loading is
-    /// per-call — the vault carries no cached config state. A missing
-    /// `doc_sections:` key yields the defaults (all sections enabled).
+    /// `history`, `comments`, `related` — and doc-format toggles — `toc`,
+    /// `numbering` — are enabled). Loading is per-call — the vault
+    /// carries no cached config state. A missing `doc_sections:` key
+    /// yields the built-in defaults (`history` / `comments` / `related`
+    /// on, `toc` / `numbering` off, `protocol` / `research-brief`
+    /// history off). A per-type block is a sparse override over the
+    /// resolved `default`.
     ///
     /// # Errors
     ///
     /// [`VaultError::Config`] when the `doc_sections:` mapping is
-    /// malformed or carries an unknown section key or a non-boolean
-    /// toggle (the config strictness convention).
+    /// malformed, carries an unknown section key or a non-boolean
+    /// toggle, or names a doc type that is not in the effective doc
+    /// schema (a built-in type or one declared under `doc_types:`).
     pub fn doc_sections_config(
         &self,
     ) -> Result<crate::doc_sections::DocSectionsConfig, VaultError> {
         let nask_yaml = self.root.join(".nask").join("nask.yaml");
         let text = fs::read_to_string(&nask_yaml).unwrap_or_default();
-        crate::doc_sections::DocSectionsConfig::load_from_config(&text)
-            .map_err(|error| VaultError::Config(error.to_string()))
+        let known_types = crate::config::vault_doc_type_names(self, &text);
+        crate::doc_sections::DocSectionsConfig::load_from_config_with_known_types(
+            &text,
+            known_types.as_ref(),
+        )
+        .map_err(|error| VaultError::Config(error.to_string()))
     }
     /// The auto-indexing toggle from `nask.yaml` (the `index:` block:
     /// `auto: bool`). Loading is per-call — the vault carries no cached

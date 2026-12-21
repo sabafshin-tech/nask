@@ -406,7 +406,7 @@ pub const REGISTRY: &[ConfigEntry] = &[
     dynamic("issue_fields.<name>.enum_values", ConfigDomain::IssueFields, ConfigKind::List, None, ConfigStrictness::Fatal, ConfigSetAbility::File, "Issue field closed value set (implies a string field)"),
     entry("disabled_templates", ConfigDomain::Templates, ConfigKind::List, None, ConfigStrictness::Fatal, ConfigSetAbility::SetList, "Disables built-in doc/issue templates (shadows still win)"),
     dynamic("doc_sections.default.<toggle>", ConfigDomain::Sections, ConfigKind::Bool, Some("history/comments/related on; toc/numbering off"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Auto-section and format toggles for unlisted types"),
-    dynamic("doc_sections.<type>.<toggle>", ConfigDomain::Sections, ConfigKind::Bool, Some("inherits default"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Per-type auto-section and format toggle override"),
+    dynamic("doc_sections.<type>.<toggle>", ConfigDomain::Sections, ConfigKind::Bool, Some("inherits default"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Per-type override over resolved default (built-in history: false for protocol/research-brief; type must be a known doc type)"),
     // ── conformance ─────────────────────────────────────────────────
     entry("conformance.sections", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("error"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Missing required section / strict extra severity"),
     entry("conformance.frontmatter", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("error"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Field-type / out-of-set mismatch severity"),
@@ -2448,17 +2448,56 @@ fn declaration_refusal(name: &str, value: &str) -> Option<String> {
     None
 }
 
+/// The doc type names a candidate config may address: the base schema's
+/// types with the candidate's own `doc_types:` manifests applied (a
+/// placement-only `.dir` entry registers no type; the tracker-owned
+/// `issue` type is never a doc type). `None` when the schema side does
+/// not parse — the name check is suppressed so the schema loader reports
+/// that error instead of a duplicate finding.
+fn candidate_doc_type_names(
+    mut schema: crate::schema::DocSchema,
+    text: &str,
+) -> Option<BTreeSet<String>> {
+    let config =
+        crate::schema::SchemaConfig::load_from_config(&without_doc_type_dirs(text)).ok()?;
+    crate::schema::apply_doc_type_overrides(&mut schema, &config).ok()?;
+    schema.doc_types.remove("issue");
+    Some(schema.doc_types.into_keys().collect())
+}
+
+/// The base schema a vault resolves doc types against: a legacy
+/// `.nask/schema.yaml` when present, else the built-in default schema.
+/// `None` when the legacy file cannot be read or parsed.
+fn base_doc_schema(vault: &Vault) -> Option<crate::schema::DocSchema> {
+    let path = vault.schema_path();
+    if path.exists() {
+        let text = fs::read_to_string(&path).ok()?;
+        return crate::schema::parse_schema(&text).ok();
+    }
+    Some(crate::schema::builtin_schema())
+}
+
+/// The doc type names a standalone nask.yaml text may address in
+/// `doc_sections:`: the built-in schema's types plus any types its own
+/// `doc_types:` manifests declare.
+pub(crate) fn standalone_doc_type_names(text: &str) -> Option<BTreeSet<String>> {
+    candidate_doc_type_names(crate::schema::builtin_schema(), text)
+}
+
+/// The doc type names a vault's config may address in `doc_sections:`:
+/// the vault's base schema types (legacy schema when present, else
+/// built-in) plus any types the candidate text's own `doc_types:`
+/// manifests declare.
+pub(crate) fn vault_doc_type_names(vault: &Vault, text: &str) -> Option<BTreeSet<String>> {
+    candidate_doc_type_names(base_doc_schema(vault)?, text)
+}
+
 /// The names a placement declaration may address: every built-in type plus
 /// every type the candidate config's own manifest declares; `None` when the
 /// manifest does not parse (the name check is suppressed, matching the
 /// loader, which leaves that error to the manifest loader).
-fn placement_known_names(text: &str) -> Option<std::collections::BTreeSet<String>> {
-    let declared = crate::schema::SchemaConfig::load_from_config(&without_doc_type_dirs(text))
-        .ok()?
-        .doc_types
-        .into_keys();
-    let builtin = crate::schema::builtin_schema();
-    Some(builtin.doc_types.into_keys().chain(declared).collect())
+fn placement_known_names(text: &str) -> Option<BTreeSet<String>> {
+    candidate_doc_type_names(crate::schema::builtin_schema(), text)
 }
 
 /// The per-type placement table one operation resolves from: the declared
@@ -3259,10 +3298,14 @@ fn loader_archive(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -
     loader_finding(crate::archive::ArchiveConfig::load_from_config(text))
 }
 
-fn loader_doc_sections(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {
-    loader_finding(crate::doc_sections::DocSectionsConfig::load_from_config(
-        text,
-    ))
+fn loader_doc_sections(vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {
+    let known_types = vault_doc_type_names(vault, text);
+    loader_finding(
+        crate::doc_sections::DocSectionsConfig::load_from_config_with_known_types(
+            text,
+            known_types.as_ref(),
+        ),
+    )
 }
 
 fn loader_schema(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> Vec<String> {

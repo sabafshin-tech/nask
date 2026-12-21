@@ -2208,3 +2208,74 @@ fn the_placement_table_drops_a_directory_no_declared_type_names() {
     );
     fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn doc_sections_unknown_type_is_reported_and_declared_types_are_accepted() {
+    let root = temp_vault("doc-sections-types");
+    let vault = Vault::discover(&root).unwrap();
+    let typo = "doc_sections:\n  dco:\n    history: false\n";
+    let findings = config::validate_text(&vault, typo, &annotations());
+    assert!(
+        findings.iter().any(|finding| {
+            finding.starts_with("doc_sections: ")
+                && finding.contains("unknown doc type")
+                && finding.contains("dco")
+        }),
+        "candidate validation reports the unknown doc type: {findings:?}"
+    );
+
+    let declared = "doc_sections:\n  dco:\n    history: false\ndoc_types:\n  dco:\n    fields:\n      title:\n        kind: mandatory\n";
+    let findings = config::validate_text(&vault, declared, &annotations());
+    assert!(
+        !findings
+            .iter()
+            .any(|finding| finding.starts_with("doc_sections: ")),
+        "a type declared under doc_types: in the same candidate is accepted: {findings:?}"
+    );
+
+    let placement_only =
+        "doc_sections:\n  dco:\n    history: false\ndoc_types:\n  dco:\n    dir: knowledge\n";
+    let findings = config::validate_text(&vault, placement_only, &annotations());
+    assert!(
+        findings.iter().any(|finding| {
+            finding.starts_with("doc_sections: ")
+                && finding.contains("unknown doc type")
+                && finding.contains("dco")
+        }),
+        "a placement-only dir registers no doc type: {findings:?}"
+    );
+
+    append_config(&root, typo);
+    let check = config::check(&vault, &annotations()).unwrap();
+    assert!(
+        check.findings.iter().any(|finding| {
+            finding.starts_with("doc_sections: ")
+                && finding.contains("unknown doc type")
+                && finding.contains("dco")
+        }),
+        "config check on the current file reports the unknown type: {:?}",
+        check.findings
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn doc_sections_accepts_types_from_a_legacy_vault_schema() {
+    let root = temp_vault("doc-sections-legacy-schema");
+    fs::write(
+        root.join(".nask/schema.yaml"),
+        "doc_types:\n  legacy-type:\n    fields:\n      title:\n        kind: mandatory\n",
+    )
+    .unwrap();
+    append_config(&root, "doc_sections:\n  legacy-type:\n    history: false\n");
+    let vault = Vault::discover(&root).unwrap();
+    let check = config::check(&vault, &annotations()).unwrap();
+    assert!(
+        check.findings.is_empty(),
+        "a type declared by the legacy schema is known: {:?}",
+        check.findings
+    );
+    let sections = vault.doc_sections_config().unwrap();
+    assert!(!sections.enabled("legacy-type", nask_core::doc_sections::Section::History));
+    fs::remove_dir_all(&root).ok();
+}

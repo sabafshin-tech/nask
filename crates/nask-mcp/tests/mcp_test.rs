@@ -21993,6 +21993,72 @@ async fn config_tools_read_and_write_with_the_shared_core_seam() -> anyhow::Resu
     Ok(())
 }
 
+/// A `doc_sections:` type key outside the effective doc schema is loud over
+/// MCP: `config check` reports it and `config_set` refuses the candidate
+/// without writing.
+#[tokio::test]
+async fn config_check_and_set_reject_unknown_doc_sections_type() -> anyhow::Result<()> {
+    let root = temp_vault("doc-sections-unknown-type-mcp");
+    let vault = Vault::init(&root, "TEST")?;
+    let nask_yaml = root.join(".nask/nask.yaml");
+    let valid = fs::read_to_string(&nask_yaml)?;
+    fs::write(
+        &nask_yaml,
+        format!("{valid}doc_sections:\n  dco:\n    history: false\n"),
+    )?;
+    let (server_handle, client) = spawn_server(vault).await;
+
+    let check = bounded_call(
+        "config check unknown doc type",
+        &client,
+        CallToolRequestParams::new("config").with_arguments(args(&json!({"action": "check"}))),
+    )
+    .await?;
+    let checked = first_text(&check);
+    assert!(
+        checked.contains("unknown doc type") && checked.contains("dco"),
+        "config check names the unknown type: {checked}"
+    );
+
+    fs::write(&nask_yaml, &valid)?;
+    let list = bounded_call(
+        "config list",
+        &client,
+        CallToolRequestParams::new("config").with_arguments(args(&json!({"action": "list"}))),
+    )
+    .await?;
+    let token = list.structured_content.expect("list")["version"]
+        .as_str()
+        .expect("version token")
+        .to_string();
+    let set = bounded_call(
+        "config_set unknown doc type",
+        &client,
+        CallToolRequestParams::new("config_set").with_arguments(args(&json!({
+            "key": "doc_sections.dco.history",
+            "value": "false",
+            "expect_version": token,
+        }))),
+    )
+    .await?;
+    assert!(
+        set.is_error.unwrap_or(false),
+        "unknown doc type must refuse"
+    );
+    let message = first_text(&set);
+    assert!(
+        message.contains("unknown doc type") && message.contains("dco"),
+        "the refusal names the unknown type: {message}"
+    );
+    assert_eq!(
+        fs::read_to_string(&nask_yaml)?,
+        valid,
+        "a refused set writes zero bytes"
+    );
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
 /// `config` read is on the always-enabled floor —
 /// a blanket deny cannot remove the inspection route — while `config_set`
 /// is a normal deniable mutation, and the CLI tree enforces the same gate.
