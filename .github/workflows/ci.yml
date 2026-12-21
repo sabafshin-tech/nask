@@ -28,6 +28,13 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+      - name: Reject cargo profile debug overrides in workflows
+        run: |
+          set -euo pipefail
+          if grep -RInE 'CARGO_PROFILE_[A-Z0-9_]*DEBUG[A-Z0-9_]*[[:space:]]*[:=]' .github/workflows/; then
+            echo "cargo profile debug override found under .github/workflows/" >&2
+            exit 1
+          fi
       - name: Dependency review
         uses: actions/dependency-review-action@v5.0.1
         with:
