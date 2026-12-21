@@ -654,191 +654,191 @@
   "resources": {
     "captured_from": "nask_mcp::resource_listing(&vault) + nask_core::resources::read_resource_uri",
     "listing_note": "listing_bytes = UTF-8 bytes of the compact [{uri, name, description_bytes}] projection (the wire listing carries the same entries plus caching hints); served_bytes per entry is the read dispatch's text length",
-    "entry_count": 87,
+    "entry_count": 86,
     "static_count": 30,
-    "template_count": 57,
-    "listing_bytes": 7959,
-    "served_total_bytes": 378672,
+    "template_count": 56,
+    "listing_bytes": 7870,
+    "served_total_bytes": 389475,
     "entries": [
       {
         "uri": "nask://schema",
         "name": "Effective vault schema",
         "description_bytes": 126,
-        "served_bytes": 37257
+        "served_bytes": 36492
       },
       {
         "uri": "nask://guide",
         "name": "Nask vault guide",
         "description_bytes": 63,
-        "served_bytes": 6961
+        "served_bytes": 6951
       },
       {
         "uri": "nask://guide/overview",
         "name": "Overview: the vault, docs, and issues",
         "description_bytes": 129,
-        "served_bytes": 2354
+        "served_bytes": 2343
       },
       {
         "uri": "nask://guide/getting-started",
         "name": "Getting started",
         "description_bytes": 96,
-        "served_bytes": 2442
+        "served_bytes": 3165
       },
       {
         "uri": "nask://guide/issues",
         "name": "Issues: statuses, transitions, and types",
         "description_bytes": 182,
-        "served_bytes": 7901
+        "served_bytes": 8405
       },
       {
         "uri": "nask://guide/docs",
         "name": "Docs: types, templates, and conformance",
         "description_bytes": 106,
-        "served_bytes": 16605
+        "served_bytes": 17720
       },
       {
         "uri": "nask://guide/editing",
         "name": "Editing: batches, line surgery, and tokens",
         "description_bytes": 80,
-        "served_bytes": 13037
+        "served_bytes": 13877
       },
       {
         "uri": "nask://guide/links",
         "name": "Links and references",
         "description_bytes": 107,
-        "served_bytes": 4535
+        "served_bytes": 4593
       },
       {
         "uri": "nask://guide/search",
         "name": "Search and listing",
         "description_bytes": 75,
-        "served_bytes": 2780
+        "served_bytes": 3020
       },
       {
         "uri": "nask://guide/validation",
         "name": "Validation, lint, and doctor",
         "description_bytes": 81,
-        "served_bytes": 6819
+        "served_bytes": 6975
       },
       {
         "uri": "nask://guide/troubleshooting",
         "name": "Troubleshooting and recovery",
         "description_bytes": 75,
-        "served_bytes": 2681
+        "served_bytes": 2812
       },
       {
         "uri": "nask://guide/scenarios",
         "name": "Scenarios: end-to-end walks",
         "description_bytes": 116,
-        "served_bytes": 2364
+        "served_bytes": 2732
       },
       {
         "uri": "nask://guide/agents",
         "name": "Notes for agents",
         "description_bytes": 103,
-        "served_bytes": 3285
+        "served_bytes": 3385
       },
       {
         "uri": "nask://guide/mcp",
         "name": "Using nask as an MCP server",
         "description_bytes": 120,
-        "served_bytes": 5513
+        "served_bytes": 5533
       },
       {
         "uri": "nask://reference/op",
         "name": "Unified edit — element-op reference",
         "description_bytes": 126,
-        "served_bytes": 16390
+        "served_bytes": 17647
       },
       {
         "uri": "nask://reference/read",
         "name": "The read surface: views and parameters",
-        "description_bytes": 90,
-        "served_bytes": 7858
+        "description_bytes": 83,
+        "served_bytes": 8151
       },
       {
         "uri": "nask://reference/query-dsl",
         "name": "Query DSL reference",
         "description_bytes": 107,
-        "served_bytes": 7103
+        "served_bytes": 7479
       },
       {
         "uri": "nask://reference/doc-types",
         "name": "Nask doc types",
         "description_bytes": 193,
-        "served_bytes": 9595
+        "served_bytes": 10760
       },
       {
         "uri": "nask://reference/cli",
         "name": "CLI command index",
         "description_bytes": 67,
-        "served_bytes": 2611
+        "served_bytes": 2634
       },
       {
         "uri": "nask://reference/lint",
         "name": "Lint rules: nask policy and the rumdl catalogue",
         "description_bytes": 138,
-        "served_bytes": 22862
+        "served_bytes": 23904
       },
       {
         "uri": "nask://config/reference",
         "name": "Configuration reference",
         "description_bytes": 163,
-        "served_bytes": 11402
+        "served_bytes": 11478
       },
       {
         "uri": "nask://config/overview",
         "name": "Configuration overview",
         "description_bytes": 74,
-        "served_bytes": 6180
+        "served_bytes": 6518
       },
       {
         "uri": "nask://config/doc-types",
         "name": "Configuring doc types",
         "description_bytes": 107,
-        "served_bytes": 5874
+        "served_bytes": 6316
       },
       {
         "uri": "nask://config/issue-types",
         "name": "Configuring issue types and fields",
         "description_bytes": 97,
-        "served_bytes": 2997
+        "served_bytes": 3565
       },
       {
         "uri": "nask://config/workflows",
         "name": "Configuring workflows",
         "description_bytes": 79,
-        "served_bytes": 4504
+        "served_bytes": 5909
       },
       {
         "uri": "nask://config/templates",
         "name": "Configuring templates",
         "description_bytes": 66,
-        "served_bytes": 2284
+        "served_bytes": 2696
       },
       {
         "uri": "nask://config/conformance",
         "name": "Configuring conformance, sections, and lint",
         "description_bytes": 72,
-        "served_bytes": 4127
+        "served_bytes": 4459
       },
       {
         "uri": "nask://config/paths",
         "name": "Configuring paths and multi-board layout",
         "description_bytes": 81,
-        "served_bytes": 7639
+        "served_bytes": 8274
       },
       {
         "uri": "nask://config/gating",
         "name": "Configuring tool gating",
         "description_bytes": 75,
-        "served_bytes": 2373
+        "served_bytes": 2385
       },
       {
         "uri": "nask://config/environment",
         "name": "Environment overrides",
         "description_bytes": 139,
-        "served_bytes": 6648
+        "served_bytes": 7024
       },
       {
         "uri": "nask://template/adr",
@@ -869,12 +869,6 @@
         "name": "bug template",
         "description_bytes": 60,
         "served_bytes": 1465
-      },
-      {
-        "uri": "nask://template/bug-report",
-        "name": "bug-report template",
-        "description_bytes": 60,
-        "served_bytes": 1833
       },
       {
         "uri": "nask://template/changelog",
@@ -916,7 +910,7 @@
         "uri": "nask://template/decision-log",
         "name": "decision-log template",
         "description_bytes": 60,
-        "served_bytes": 1203
+        "served_bytes": 1369
       },
       {
         "uri": "nask://template/design",
@@ -1078,7 +1072,7 @@
         "uri": "nask://template/readme",
         "name": "readme template",
         "description_bytes": 60,
-        "served_bytes": 1824
+        "served_bytes": 2073
       },
       {
         "uri": "nask://template/readme-cli",
@@ -1184,8 +1178,8 @@
       }
     ],
     "advisory": {
-      "listing_bytes_min": 6367.0,
-      "listing_bytes_max": 9551.0,
+      "listing_bytes_min": 6296.0,
+      "listing_bytes_max": 9444.0,
       "note": "vault-derived resources listing; advisory +/-20% drift band (findings input, never an auto-trigger)"
     }
   }

@@ -86,7 +86,6 @@ fn builtin_library_includes_docs_writing_types() {
     for required in [
         "adr",
         "api-reference",
-        "bug-report",
         "decision-brief",
         "design-doc",
         "experiment-report",
@@ -1272,7 +1271,6 @@ fn bundled_templates_live_in_per_type_subdirs() {
         "journal",
         "adr",
         "api-reference",
-        "bug-report",
         "design-doc",
         "glossary",
         "plan",
@@ -1376,11 +1374,16 @@ fn bundled_templates_live_in_per_type_subdirs() {
             "docs/{removed}.md must not exist"
         );
     }
+    // The retired bug-report doc type leaves no doc template tree behind.
+    assert!(
+        !root.join("docs").join("bug-report").exists(),
+        "the retired docs/bug-report/ template directory must not exist"
+    );
     // Issue bodies live under issues/ (aliases like backend-story and
     // feature-request are registry-only, remapped onto the hierarchy
     // files).
     let issues: &[&str] = &[
-        "bug-report",
+        "bug",
         "chore",
         "epic",
         "feature",
@@ -1395,6 +1398,10 @@ fn bundled_templates_live_in_per_type_subdirs() {
             "issue template missing: resources/templates/issues/{name}.md"
         );
     }
+    assert!(
+        !root.join("issues").join("bug-report.md").exists(),
+        "the stale issue template filename must be gone"
+    );
     // Type-adjacent names carry no bundled bodies: the default type map
     // never declared the types, so no body ships and no file lingers.
     for dropped in ["story", "subtask"] {
@@ -1421,43 +1428,174 @@ fn bundled_templates_live_in_per_type_subdirs() {
 }
 
 #[test]
-fn doc_side_bug_report_is_dedicated() {
-    let dir = temp_dir("doc-bug-report");
+fn bug_report_doc_type_is_retired() {
+    let dir = temp_dir("bug-report-retired");
     let vault = bare_vault(&dir);
-    let as_doc = template::resolve_template(&vault, "bug-report").unwrap();
-    // The issue-side alias is stripped: `bug-report` resolves only as a
-    // doc template now (loud NotFound on the issue side).
+    assert!(matches!(
+        template::resolve_template(&vault, "bug-report"),
+        Err(TemplateError::NotFound(_))
+    ));
     assert!(matches!(
         template::resolve_issue_template(&vault, "bug-report"),
         Err(TemplateError::NotFound(_))
     ));
-    // Doc side: frontmatter, doc conventions, and the researched
-    // bug-report sections.
-    let (fm_source, body) = template::split_frontmatter(&as_doc)
-        .expect("split should parse")
-        .expect("doc-side bug-report must carry frontmatter");
-    let ctx = template::ctx_for("Crash on save", "NASK-0001", "2026-08-03T00:00:00Z");
-    let rendered_fm = template::render(fm_source, &ctx).unwrap();
-    let fm: Mapping = serde_yaml::from_str(&rendered_fm).unwrap();
-    assert_eq!(
-        fm.get(Value::String("type".into())).and_then(Value::as_str),
-        Some("bug-report")
-    );
+    // The issue template name stays `bug` and resolves to its body.
+    let bug = template::resolve_issue_template(&vault, "bug").expect("bug issue template resolves");
     for section in [
         "## Summary",
-        "## Steps to reproduce",
-        "## Minimal reproduction",
-        "## Expected behavior",
-        "## Actual behavior",
-        "## Environment",
-        "## Frequency and workarounds",
-        "## Related",
+        "### Steps to reproduce",
+        "### Environment",
+        "### Regression assessment",
     ] {
         assert!(
-            body.contains(section),
-            "doc-side bug-report missing {section:?} in:\n{body}"
+            bug.contains(section),
+            "issue template `bug` missing {section:?}: {bug}"
         );
     }
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn retired_bug_report_shadow_stays_user_owned_and_served() {
+    let dir = temp_dir("bug-report-shadow");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    let shadow_dir = dir.join(".nask/templates/docs/bug-report");
+    fs::create_dir_all(&shadow_dir).unwrap();
+    fs::write(shadow_dir.join("bug-report.md"), "User shadow body").unwrap();
+
+    assert_eq!(
+        template::resolve_template(&vault, "bug-report").unwrap(),
+        "User shadow body"
+    );
+    let names = nask_core::resources::template_resource_names(&vault).unwrap();
+    assert!(
+        names.contains(&"bug-report".to_string()),
+        "the shadow is listed: {names:?}"
+    );
+    let listing = nask_core::resources::resource_listing(&vault).unwrap();
+    assert!(
+        listing
+            .iter()
+            .any(|entry| entry.uri == "nask://template/bug-report"),
+        "the shadow is listed as a resource"
+    );
+    let (body, caching) =
+        nask_core::resources::read_resource_uri(&vault, "nask://template/bug-report")
+            .expect("the shadow is served");
+    assert!(body.contains("User shadow body"), "{body}");
+    assert_eq!(caching, nask_core::resources::ResourceCaching::VaultDerived);
+    // The shadow never creates a doc type.
+    let err = doc::create_doc(&vault, "bug-report", "Crash", None)
+        .expect_err("a shadow cannot create the retired doc type");
+    let message = err.to_string();
+    assert!(
+        message.contains("unknown doc type: bug-report"),
+        "{message}"
+    );
+    assert!(message.contains("valid types:"), "{message}");
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn retired_bug_report_resource_is_absent_without_a_shadow() {
+    let dir = temp_dir("bug-report-noshadow");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    assert!(matches!(
+        template::resolve_template(&vault, "bug-report"),
+        Err(TemplateError::NotFound(_))
+    ));
+    let names = nask_core::resources::template_resource_names(&vault).unwrap();
+    assert!(
+        !names.contains(&"bug-report".to_string()),
+        "the retired template is not listed: {names:?}"
+    );
+    assert!(
+        names.contains(&"bug".to_string()),
+        "the issue template `bug` stays listed: {names:?}"
+    );
+    let listing = nask_core::resources::resource_listing(&vault).unwrap();
+    assert!(
+        !listing
+            .iter()
+            .any(|entry| entry.uri == "nask://template/bug-report"),
+        "the retired template resource is absent"
+    );
+    assert!(
+        listing
+            .iter()
+            .any(|entry| entry.uri == "nask://template/bug"),
+        "the unqualified issue template resource remains"
+    );
+    let err = nask_core::resources::read_resource_uri(&vault, "nask://template/bug-report")
+        .expect_err("unknown template");
+    let message = err.to_string();
+    assert!(message.contains("bug-report"), "{message}");
+    assert!(message.contains("template not found"), "{message}");
+    let err = doc::create_doc(&vault, "bug-report", "Crash", None).expect_err("unknown type");
+    let message = err.to_string();
+    assert!(
+        message.contains("unknown doc type: bug-report"),
+        "{message}"
+    );
+    assert!(message.contains("valid types:"), "{message}");
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn retired_bug_report_orphan_warning_states_retirement_and_remedy() {
+    let dir = temp_dir("pairing-retired");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    fs::create_dir_all(dir.join(".nask/templates/docs/bug-report")).unwrap();
+    fs::write(
+        dir.join(".nask/templates/docs/bug-report/bug-report.md"),
+        "# {{ title }}\n",
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join(".nask/templates/docs/indcident")).unwrap();
+    fs::write(
+        dir.join(".nask/templates/docs/indcident/indcident.md"),
+        "# {{ title }}\n",
+    )
+    .unwrap();
+
+    let schema = doc::load_schema(&vault).unwrap();
+    let findings = template::template_pairing_findings(&vault, &schema).unwrap();
+    let messages: Vec<String> = findings
+        .iter()
+        .map(std::string::ToString::to_string)
+        .collect();
+    let expected = "orphan template `bug-report` — `bug-report` is a retired doc type name \
+                    (bug reports are tracker issues); remove or rename the template — do not \
+                    register the type";
+    assert!(
+        messages.iter().any(|message| message == expected),
+        "the retired-name orphan carries the exact warning: {messages:?}"
+    );
+    assert!(
+        !messages.iter().any(|message| message.contains("bug-report")
+            && message.contains("register the type or remove the template")),
+        "the retired name must not carry the generic register-the-type advice: {messages:?}"
+    );
+    let generic = "orphan template `indcident` — no doc_types entry and no built-in type of \
+                   that name (a typo? register the type or remove the template)";
+    assert!(
+        messages.iter().any(|message| message == generic),
+        "other orphan names keep the generic message: {messages:?}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn disabled_templates_bug_report_refusal_names_the_retirement() {
+    let dir = temp_dir("disabled-retired");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    write_nask_yaml(&dir, "disabled_templates:\n  - bug-report\n");
+    let expected = "disabled_templates: \"bug-report\" is a retired doc type name — bug reports \
+                    are tracker issues; remove it from .nask/nask.yaml";
+    let err = template::resolve_template(&vault, "doc").expect_err("retired name");
+    assert!(err.to_string().contains(expected), "{err}");
+    let err = template::resolve_issue_template(&vault, "task").expect_err("retired name");
+    assert!(err.to_string().contains(expected), "{err}");
     fs::remove_dir_all(&dir).ok();
 }
 
@@ -2227,7 +2365,6 @@ fn templates_live_in_per_type_subdirs() {
 /// design; the template's content is still judged clean by every other rule.
 const REGISTER_DOC_TYPES: &[&str] = &[
     "agents",
-    "bug-report",
     "changelog",
     "code-of-conduct",
     "contributing-guide",

@@ -825,7 +825,8 @@ fn validate_section_name(
 /// type without a matching template cannot template-create (loud
 /// error), doctor runs `[TEMPLATE]` pairing checks, and the editor
 /// schema still rejects manifest-shape typos. The tracker-owned `issue`
-/// type gets a dedicated "not overridable" message instead. The apply
+/// type gets a dedicated "not overridable" message and the retired
+/// `bug-report` name a dedicated retirement remedy instead. The apply
 /// is all-or-nothing: every declared name is validated BEFORE any
 /// insertion, so an error leaves the schema unmodified — a valid
 /// sibling never partially applies.
@@ -833,7 +834,7 @@ fn validate_section_name(
 /// # Errors
 ///
 /// [`SchemaError::Config`] when an override names the tracker-owned
-/// `issue` type.
+/// `issue` type or the retired `bug-report` name.
 pub fn apply_doc_type_overrides(
     schema: &mut DocSchema,
     config: &SchemaConfig,
@@ -848,6 +849,13 @@ pub fn apply_doc_type_overrides(
             return Err(SchemaError::Config(
                 "doc_types: issue is not overridable (the tracker owns issue shape; \
                  doc_types only overrides doc types)"
+                    .to_string(),
+            ));
+        }
+        if name == "bug-report" {
+            return Err(SchemaError::Config(
+                "doc_types.bug-report: \"bug-report\" is a retired doc type name — bug reports \
+                 are tracker issues; remove it from .nask/nask.yaml"
                     .to_string(),
             ));
         }

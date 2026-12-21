@@ -733,6 +733,105 @@ fn an_unknown_declared_type_reports_the_unknown_type_without_a_section_check() {
     std::fs::remove_dir_all(&vault.root).ok();
 }
 
+/// A surviving document that declares the retired `bug-report` type is
+/// reported as an unknown doc type with no section check; the file still
+/// renders with its declared type string.
+#[test]
+fn a_bug_report_document_reports_the_retired_type_without_a_section_check() {
+    let vault = init_vault("retired-bug-report-doc");
+    std::fs::create_dir_all(vault.docs_dir().join("knowledge")).unwrap();
+    let path = vault.docs_dir().join("knowledge/crash.md");
+    std::fs::write(
+        &path,
+        "---\ntype: bug-report\ntitle: Crash on login\n---\n\n# Crash on login\n\n## Summary\n\nCrash.\n",
+    )
+    .unwrap();
+
+    let run = validate_one(&vault, "docs/knowledge/crash.md");
+    assert!(
+        run.violations
+            .iter()
+            .any(|violation| violation.contains("unknown doc type: bug-report (valid types:")),
+        "{:?}",
+        run.violations
+    );
+    let report = run
+        .findings
+        .iter()
+        .find(|report| report.path == "docs/knowledge/crash.md")
+        .expect("report for the retired-type file");
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "SCHEMA"
+                && finding.severity == nask_core::lint::Severity::Error
+                && finding
+                    .message
+                    .contains("unknown doc type: bug-report (valid types:")),
+        "{:?}",
+        report.findings
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|finding| finding.rule != "SECTIONS"),
+        "no section check runs without a spec: {:?}",
+        report.findings
+    );
+
+    // The file keeps rendering with its declared type string.
+    let shown = nask_core::doc::read_doc(&vault, "docs/knowledge/crash.md")
+        .expect("the file still renders");
+    assert_eq!(shown.field_str("type").as_deref(), Some("bug-report"));
+    assert!(shown.doc.body.contains("Crash."));
+    std::fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A registered entry declaring the retired type is reported by
+/// validation as an unknown doc type, never retyped.
+#[test]
+fn a_registered_bug_report_entry_reports_the_retired_type_without_retyping() {
+    let vault = init_vault("registered-bug-report-type");
+    std::fs::create_dir_all(vault.docs_dir()).unwrap();
+    append_config(&vault, "managed_paths:\n  README.md: bug-report\n");
+    let path = vault.root.join("README.md");
+    std::fs::write(&path, "# Readme\n\nProse.\n").unwrap();
+    let before = std::fs::read(&path).unwrap();
+
+    let run = validate_one(&vault, "README.md");
+    assert!(
+        run.violations
+            .iter()
+            .any(|violation| violation.contains("unknown doc type: bug-report (valid types:")),
+        "{:?}",
+        run.violations
+    );
+    let report = run
+        .findings
+        .iter()
+        .find(|report| report.path == "README.md")
+        .expect("report for the registered file");
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "SCHEMA"
+                && finding
+                    .message
+                    .contains("unknown doc type: bug-report (valid types:")),
+        "{:?}",
+        report.findings
+    );
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        before,
+        "validation never retypes the file"
+    );
+    std::fs::remove_dir_all(&vault.root).ok();
+}
+
 /// A docs-tree file keeps the frontmatter and required-section contract:
 /// a scoped validate still reports the missing mandatory `title` and the
 /// missing required sections.

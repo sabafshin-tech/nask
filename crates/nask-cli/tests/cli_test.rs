@@ -17400,8 +17400,8 @@ fn doctor_clean_with_valid_overrides() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    // 49 = the bundled doc types + the shape-free `raw` caliber.
-    assert!(all.contains("schema: ok (49 doc types)"), "{all}");
+    // 48 = the built-in doc types (including the shape-free `raw` caliber).
+    assert!(all.contains("schema: ok (48 doc types)"), "{all}");
     assert!(!all.contains("broken"), "{all}");
     fs::remove_dir_all(&dir).ok();
 }

@@ -32,9 +32,7 @@
 //!   `date: "{{ created_date }}"` placeholders, `status:` reduced to its
 //!   first (default) value, and title headings rendered from
 //!   `{{ title }}`. `meeting` is a registry alias of `session-note` (its
-//!   canonical source); `bug-report` has a dedicated doc-side template
-//!   under `docs/bug-report/` (the issue-side template in
-//!   `resources/templates/issues/` serves the tracker).
+//!   canonical source).
 //! - [`BUILTIN_ISSUE_TEMPLATES`] (issue bodies, consumed via
 //!   `nask issue create --template <name>`): the per-default-type set
 //!   (`resources/templates/issues/*.md`), body-only (nask generates its
@@ -51,11 +49,10 @@
 //!   compat shims (see
 //!   [`TYPE_ADJACENT_ISSUE_TEMPLATE_NAMES`]).
 //!
-//! Name collisions across the two sets are resolved by registry:
-//! `bug-report` exists only on the doc side now (frontmatter +
-//! `## Related`) — the issue-side alias was stripped, so
-//! `nask://template/bug-report` serves the doc template and
-//! `issue create --template bug-report` errors with `NotFound`.
+//! Name collisions across the two sets are resolved by registry: the doc
+//! and issue registries are resolved independently, so a name present in
+//! both is two separate templates and `nask://template/{name}` resolves the
+//! doc side first.
 //!
 //! # Hierarchy mapping
 //!
@@ -65,11 +62,10 @@
 //! is superseded by the per-type set — `issue create --type <t>
 //! --template <t>` covers it. Type-adjacent names the default map never
 //! declared (`story`, `subtask`) are dropped, and old alias names
-//! (`bug-report`, `feature-request`, `backend-story`, `frontend-story`)
-//! are stripped: an unknown template name is a loud
-//! [`TemplateError::NotFound`]. A vault that declares a custom type
-//! supplies its body through a user template at
-//! `.nask/templates/issues/<name>.md`.
+//! (`feature-request`, `backend-story`, `frontend-story`) are stripped: an
+//! unknown template name is a loud [`TemplateError::NotFound`]. A vault
+//! that declares a custom type supplies its body through a user template
+//! at `.nask/templates/issues/<name>.md`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -163,10 +159,6 @@ pub const BUILTIN_TEMPLATES: &[(&str, &str)] = &[
     (
         "api-reference",
         include_str!("../resources/templates/docs/api-reference/api-reference.md"),
-    ),
-    (
-        "bug-report",
-        include_str!("../resources/templates/docs/bug-report/bug-report.md"),
     ),
     (
         "decision-brief",
@@ -389,10 +381,7 @@ pub const BUILTIN_ISSUE_TEMPLATES: &[(&str, &str)] = &[
         "task",
         include_str!("../resources/templates/issues/task.md"),
     ),
-    (
-        "bug",
-        include_str!("../resources/templates/issues/bug-report.md"),
-    ),
+    ("bug", include_str!("../resources/templates/issues/bug.md")),
     (
         "feature",
         include_str!("../resources/templates/issues/feature.md"),
@@ -617,6 +606,13 @@ pub fn disabled_templates_from_config(yaml: &str) -> Result<Vec<String>, Templat
         let name = value.as_str().ok_or_else(|| {
             TemplateError::Config("disabled_templates entries must be strings".to_string())
         })?;
+        if name == "bug-report" {
+            return Err(TemplateError::Config(
+                "disabled_templates: \"bug-report\" is a retired doc type name — bug reports \
+                 are tracker issues; remove it from .nask/nask.yaml"
+                    .to_string(),
+            ));
+        }
         let mut valid = builtin_template_names();
         if !valid.contains(&name) {
             valid.sort_unstable();
@@ -965,12 +961,18 @@ pub fn template_pairing_findings(
         if builtin.doc_types.contains_key(&name) || schema.doc_types.contains_key(&name) {
             continue;
         }
-        findings.push(PairingFinding {
-            message: format!(
+        let message = if name == "bug-report" {
+            "orphan template `bug-report` — `bug-report` is a retired doc type name (bug \
+             reports are tracker issues); remove or rename the template — do not register the \
+             type"
+                .to_string()
+        } else {
+            format!(
                 "orphan template `{name}` — no doc_types entry and no built-in type of \
                  that name (a typo? register the type or remove the template)"
-            ),
-        });
+            )
+        };
+        findings.push(PairingFinding { message });
     }
     // Issue-side user templates carrying a frontmatter block: the block
     // is split off and never rendered on the issue path — issue

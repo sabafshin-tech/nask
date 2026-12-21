@@ -1856,7 +1856,7 @@ fn the_builtin_placement_default_is_visible_per_type() {
         assert_eq!(entry.default.as_deref(), Some(directory), "{doc_type}");
     }
 
-    // The seven register types and the shape-free caliber carry no
+    // The six register types and the shape-free caliber carry no
     // placement, so the row has no default at all.
     for doc_type in [
         "changelog",
@@ -1864,7 +1864,6 @@ fn the_builtin_placement_default_is_visible_per_type() {
         "code-of-conduct",
         "security-policy",
         "vulnerability-advisory",
-        "bug-report",
         "agents",
         "raw",
     ] {
@@ -1873,6 +1872,48 @@ fn the_builtin_placement_default_is_visible_per_type() {
             .entry;
         assert_eq!(entry.default, None, "{doc_type} carries no placement");
     }
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn config_check_surfaces_retired_bug_report_entries() {
+    let root = temp_vault("retired-bug-report-config");
+    let vault = Vault::discover(&root).unwrap();
+    let annotations = annotations();
+    let expected_doc_types = "doc_types.bug-report: \"bug-report\" is a retired doc type name \
+                              — bug reports are tracker issues; remove it from .nask/nask.yaml";
+    let expected_disabled = "disabled_templates: \"bug-report\" is a retired doc type name \
+                             — bug reports are tracker issues; remove it from .nask/nask.yaml";
+
+    let doc_types_text =
+        "doc_types:\n  bug-report:\n    fields:\n      title:\n        kind: mandatory\n";
+    let findings = config::validate_text(&vault, doc_types_text, &annotations);
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.contains(expected_doc_types)),
+        "candidate validation reports the retired doc type: {findings:?}"
+    );
+
+    let disabled_text = "disabled_templates: [bug-report]\n";
+    let findings = config::validate_text(&vault, disabled_text, &annotations);
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.contains(expected_disabled)),
+        "candidate validation reports the retired template name: {findings:?}"
+    );
+
+    append_config(&root, doc_types_text);
+    let check = config::check(&vault, &annotations).unwrap();
+    assert!(
+        check
+            .findings
+            .iter()
+            .any(|finding| finding.contains(expected_doc_types)),
+        "config check reports the retired doc type: {:?}",
+        check.findings
+    );
     fs::remove_dir_all(&root).ok();
 }
 

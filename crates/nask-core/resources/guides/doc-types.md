@@ -113,8 +113,7 @@ the subdir — `projects` by default), `experiment-report`,
 ### Community and governance
 
 `changelog`, `contributing-guide`, `code-of-conduct`,
-`security-policy`, `vulnerability-advisory`, `bug-report`,
-`agents`.
+`security-policy`, `vulnerability-advisory`, `agents`.
 
 ### Shape-free caliber
 
@@ -128,7 +127,9 @@ not judged against a body skeleton.
 
 The `issue` type is deliberately NOT a doc type: the tracker owns
 issues, and issue files validate against the built-in issue spec
-(`issue_fields:` extends it; see `nask config schema --print`).
+(`issue_fields:` extends it; see `nask config schema --print`). In a
+nask vault, bug reports are `bug` issues (there is no `bug-report` doc
+type; the bundled issue template is `bug`).
 
 ## Placement
 
@@ -146,7 +147,7 @@ Two types keep their established homes:
   mechanism: the frontmatter `category` matches the subdirectory.
 
 The community and governance types (`changelog`, `contributing-guide`,
-`code-of-conduct`, `security-policy`, `agents`, `bug-report`,
+`code-of-conduct`, `security-policy`, `agents`,
 `vulnerability-advisory`) are register types with no placement
 directory of their own: a consumer fixes the location of `changelog`
 (`CHANGELOG.md`), `contributing-guide` (`.github/CONTRIBUTING.md`,
@@ -154,8 +155,8 @@ directory of their own: a consumer fixes the location of `changelog`
 (`.github/CODE_OF_CONDUCT.md`, `CODE_OF_CONDUCT.md`, or
 `<docs-root>/CODE_OF_CONDUCT.md`), `security-policy`
 (`.github/SECURITY.md`, `SECURITY.md`, or `<docs-root>/SECURITY.md`),
-and `agents` (`AGENTS.md`); `bug-report` and `vulnerability-advisory`
-have no consumer-fixed location.
+and `agents` (`AGENTS.md`); `vulnerability-advisory`
+has no consumer-fixed location.
 
 `doc_types.<type>.dir` overrides the built-in placement directory for
 any placed (non-register) type and is refused for the register types.
