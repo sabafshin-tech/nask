@@ -752,6 +752,16 @@ fn readme_resource_serves_the_declared_section_template_and_schema() {
             "readme resource still carries {old:?}: {template_text}"
         );
     }
+    assert!(
+        template_text.contains("required for a nask-managed `readme` document")
+            && template_text.contains("`raw` caliber")
+            && template_text.contains("managed-path import"),
+        "readme resource must state that frontmatter is required and route frontmatter-free READMEs to the raw caliber or managed-path import: {template_text}"
+    );
+    assert!(
+        !template_text.contains("Remove it if you do not need it"),
+        "readme resource must not tell authors to remove the frontmatter: {template_text}"
+    );
 
     let (schema_yaml, schema_caching) =
         resources::read_resource_uri(&vault, "nask://schema").expect("schema");
