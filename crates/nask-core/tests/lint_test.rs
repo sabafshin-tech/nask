@@ -1141,6 +1141,73 @@ fn the_fix_pass_masks_the_comments_span_by_ownership() {
 }
 
 #[test]
+fn fixed_rules_omit_a_rule_whose_fix_the_span_restore_discarded() {
+    use nask_core::edit_ops::SpanOwnership;
+
+    let rules = MarkdownRules::default();
+    let config = rumdl_lib::config::Config::default();
+
+    // Restored-span-only fix: MD009 fires on the visible `## Comments`
+    // heading line, whose bytes the restore puts back verbatim; MD032
+    // fixes the outside list. MD009 must not be reported as applied.
+    let span_only = "# Probe\n\n## Summary\n\nSome text\n- item\n\n## Comments   \n\n### comment-c1\n\nAlice <alice@example.com>, 2026-08-06T18:17:53Z\n\nBody.\n";
+    let pass = fix_markdown_scoped(
+        span_only,
+        &rules,
+        &config,
+        None,
+        NativeFixScope::default(),
+        SpanOwnership::Managed,
+    )
+    .expect("managed fix pass");
+    assert!(pass.changed, "{pass:?}");
+    assert!(
+        pass.text.contains("## Comments   \n"),
+        "the heading bytes are restored verbatim: {:?}",
+        pass.text
+    );
+    assert!(
+        pass.text.contains("Some text\n\n- item"),
+        "the outside fix landed: {:?}",
+        pass.text
+    );
+    assert_eq!(
+        pass.fixed_rules,
+        vec!["MD032".to_string()],
+        "the discarded MD009 fix is not reported"
+    );
+
+    // Mixed case: MD009 also fixes an outside line whose change survives
+    // the restore, so the rule stays reported.
+    let mixed = "# Probe\n\nTrailing outside   \n\n## Summary\n\nSome text\n- item\n\n## Comments   \n\n### comment-c1\n\nAlice <alice@example.com>, 2026-08-06T18:17:53Z\n\nBody.\n";
+    let pass = fix_markdown_scoped(
+        mixed,
+        &rules,
+        &config,
+        None,
+        NativeFixScope::default(),
+        SpanOwnership::Managed,
+    )
+    .expect("managed fix pass");
+    assert!(pass.changed, "{pass:?}");
+    assert!(
+        pass.text.contains("## Comments   \n"),
+        "the heading bytes are restored verbatim: {:?}",
+        pass.text
+    );
+    assert!(
+        !pass.text.contains("Trailing outside   "),
+        "the outside MD009 fix survived: {:?}",
+        pass.text
+    );
+    assert_eq!(
+        pass.fixed_rules,
+        vec!["MD009".to_string(), "MD032".to_string()],
+        "a rule with a surviving fix stays reported"
+    );
+}
+
+#[test]
 fn the_comments_span_mask_keeps_line_numbers_outside_it() {
     // Masking replaces bytes with spaces, never merging lines: a finding
     // before the span reports its original line.

@@ -944,10 +944,11 @@ pub fn fix_markdown(
 /// allowed managed fold wrapper lines inside the span stay visible so
 /// the masked document remains balanced HTML), then the original span
 /// bytes are spliced back verbatim. The span is opaque to every fix rule;
-/// any fix that only touched the span is discarded, and `changed` and
-/// `fixed_rules` are reported against the original input. Under
-/// [`SpanOwnership::Unowned`] the text runs unmasked (a plain-Markdown
-/// target treats its user `## Comments` region as ordinary content).
+/// `changed` and `fixed_rules` are reported against the original input,
+/// and a rule whose fixes were all discarded by the restore is not
+/// reported. Under [`SpanOwnership::Unowned`] the text runs unmasked (a
+/// plain-Markdown target treats its user `## Comments` region as ordinary
+/// content).
 ///
 /// # Errors
 ///
@@ -963,13 +964,83 @@ pub fn fix_markdown_scoped(
 ) -> Result<FixPass, LintError> {
     let masked = mask_comments_span_for_fix(text, span);
     let engine_input = masked.as_deref().unwrap_or(text);
+    let (fixed, mut fixed_rules, result) = run_fix_pipeline(
+        text,
+        engine_input,
+        masked.is_some(),
+        rules,
+        config,
+        config_path,
+        native,
+        span,
+    )?;
+    let changed = fixed != text;
+    if !changed {
+        fixed_rules.clear();
+    } else if let Some(masked_input) = masked.as_deref() {
+        // A rule whose fixes were all inside the restored span leaves no
+        // trace in the final bytes; re-run the pass with the rule disabled
+        // and keep it only when the restored output changes.
+        fixed_rules.retain(|rule| {
+            let mut probe_config = config.clone();
+            let mut probe_native = native;
+            match rule.as_str() {
+                "TABLE-SEPARATOR" => probe_native.table_separator = false,
+                "EOF" => probe_native.eof = false,
+                _ => probe_config.global.unfixable.push(rule.clone()),
+            }
+            run_fix_pipeline(
+                text,
+                masked_input,
+                true,
+                rules,
+                &probe_config,
+                config_path,
+                probe_native,
+                span,
+            )
+            .map_or(true, |(candidate, _, _)| candidate != fixed)
+        });
+    }
+    fixed_rules.sort();
+    fixed_rules.dedup();
+    Ok(FixPass {
+        changed,
+        text: fixed,
+        fixed_rules,
+        iterations: result.iterations,
+        converged: result.converged,
+        conflicting_rules: result.conflicting_rules,
+        conflict_cycle: result.conflict_cycle,
+    })
+}
+
+/// Apply one complete fix pass over `masked_input`: the rumdl fix loop,
+/// then the native normalisations `native` selects, then — when
+/// `restore_span` is set — the verbatim splice of `original`'s managed
+/// comments span. Returns the final text, the applied rule names, and the
+/// rumdl loop's result.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the fix pipeline threads the caller's rule set, config, native scope, and span ownership; a wrapper struct would only rename them"
+)]
+fn run_fix_pipeline(
+    original: &str,
+    masked_input: &str,
+    restore_span: bool,
+    rules: &MarkdownRules,
+    config: &rumdl_lib::config::Config,
+    config_path: Option<&Path>,
+    native: NativeFixScope,
+    span: SpanOwnership,
+) -> Result<(String, Vec<String>, rumdl_lib::fix_coordinator::FixResult), LintError> {
     let (mut fixed, result) =
-        rumdl_lib::document_run::DocumentRun::new(engine_input, &rules.rules, config)
+        rumdl_lib::document_run::DocumentRun::new(masked_input, &rules.rules, config)
             .config_path(config_path)
             .source_file(None)
             .fix(FIX_MAX_ITERATIONS)
             .map_err(LintError::Fix)?;
-    let mut fixed_rules: Vec<String> = result.fixed_rule_names.into_iter().collect();
+    let mut fixed_rules: Vec<String> = result.fixed_rule_names.iter().cloned().collect();
     if native.table_separator {
         let clamped = crate::edit_ops::normalize_table_delimiters(&fixed);
         if clamped != fixed {
@@ -984,37 +1055,34 @@ pub fn fix_markdown_scoped(
             fixed_rules.push("EOF".to_string());
         }
     }
-    if masked.is_some() {
-        let (original_start, original_end) =
-            crate::comment::comments_span(text).ok_or_else(|| {
-                LintError::Fix(
-                    "the managed `## Comments` span could not be located in the input".to_string(),
-                )
-            })?;
-        let (fixed_start, fixed_end) = crate::comment::comments_span(&fixed).ok_or_else(|| {
+    if restore_span {
+        restore_comments_span(original, &mut fixed)?;
+    }
+    Ok((fixed, fixed_rules, result))
+}
+
+/// Splice the managed `## Comments` span of `original` into `candidate`
+/// verbatim, locating the span independently in each text.
+fn restore_comments_span(original: &str, candidate: &mut String) -> Result<(), LintError> {
+    let (original_start, original_end) =
+        crate::comment::comments_span(original).ok_or_else(|| {
             LintError::Fix(
-                "the fix pass lost the managed `## Comments` span; refusing to restore \
-                 verbatim bytes"
+                "the managed `## Comments` span could not be located in the input".to_string(),
+            )
+        })?;
+    let (candidate_start, candidate_end) =
+        crate::comment::comments_span(candidate).ok_or_else(|| {
+            LintError::Fix(
+                "the fix pass lost the managed `## Comments` span; refusing to restore verbatim \
+             bytes"
                     .to_string(),
             )
         })?;
-        fixed.replace_range(fixed_start..fixed_end, &text[original_start..original_end]);
-    }
-    fixed_rules.sort();
-    fixed_rules.dedup();
-    let changed = fixed != text;
-    if !changed {
-        fixed_rules.clear();
-    }
-    Ok(FixPass {
-        changed,
-        text: fixed,
-        fixed_rules,
-        iterations: result.iterations,
-        converged: result.converged,
-        conflicting_rules: result.conflicting_rules,
-        conflict_cycle: result.conflict_cycle,
-    })
+    candidate.replace_range(
+        candidate_start..candidate_end,
+        &original[original_start..original_end],
+    );
+    Ok(())
 }
 
 /// The canonical EOF shape for the fix pass: exactly one trailing

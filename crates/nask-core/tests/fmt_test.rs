@@ -728,6 +728,25 @@ fn fixes_before_the_comments_span_restore_it_at_its_shifted_offset() {
 }
 
 #[test]
+fn a_restored_span_only_fix_is_not_reported_as_applied() {
+    let vault = init_vault("restored-span-fixed-rules");
+    let text = "---\nid: TEST-fmt-span-rules\ntitle: Span rules\ntype: raw\n---\n\n# Span rules\n\nSome text\n- one\n- two\n\n## Comments   \n\n### comment-c1\n\nAlice <alice@example.com>, 2026-08-06T18:17:53Z\n\nBody.\n";
+    let path = write(&vault, "docs/probe.md", text);
+
+    let report = format_vault(&vault, &[], &FmtOptions::default()).expect("fmt run");
+    assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
+    assert_eq!(report.written, 1, "{report:?}");
+    assert_eq!(
+        report.files[0].fixed_rules,
+        vec!["MD032".to_string()],
+        "a fix discarded by the span restore is not reported"
+    );
+    let fixed = fs::read_to_string(&path).unwrap();
+    assert!(fixed.contains("## Comments   \n"), "{fixed:?}");
+    assert!(fixed.contains("Some text\n\n- one\n- two"), "{fixed:?}");
+}
+
+#[test]
 fn a_plain_markdown_user_comments_section_is_still_fixed() {
     let vault = init_vault("plain-comments-unowned");
     let before = "# Notes\n\n## Comments\n\n### comment-c1\n\nAlice <alice@example.com>, 2026-08-06T18:17:53Z\n\nSome text\n- one\n- two\n";
