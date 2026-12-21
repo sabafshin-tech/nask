@@ -34,12 +34,15 @@ Batch rules (shared by every op):
 - One output lint gate for every seam: the edit output is
   lint-checked against the INPUT's pre-existing findings — pre-existing
   rumdl findings pass through (a lint-dirty doc is not a locked door),
-  and only findings the batch INTRODUCES are rejected, loudly, naming
-  the rule. Element ops enforce the same rule as coordinate splices
-  (equal footing), and the block/link transforms self-canonicalize the
-  seams they write (blank lines around inserted sections and lists).
-  Creates have no lint gate, so the tool can never mint bytes that its
-  own editors refuse to touch.
+  and only findings the batch INTRODUCES are reported, naming the rule.
+  Under the default `conformance.writes: report`, newly introduced
+  markdown and conformance findings are demoted to structured `warnings`
+  on the successful result (the write lands); under
+  `conformance.writes: block`, they reject the whole batch, loudly,
+  naming the rule, with zero bytes written. Element ops enforce the same
+  rule as coordinate splices (equal footing), and the block/link
+  transforms self-canonicalize the seams they write (blank lines around
+  inserted sections and lists). Creates run no lint gate.
 - Solo ops — `category_set`, `supersedes_add`, `supersedes_remove`,
   `deps_add`, `deps_remove`, `line_insert`, `line_replace`,
   `line_remove`, and `search_replace` — must be the sole op of their
