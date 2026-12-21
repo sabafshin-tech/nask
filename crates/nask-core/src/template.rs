@@ -88,6 +88,16 @@ pub enum TemplateError {
     /// No user template and no built-in template with this name.
     #[error("template not found: {0}")]
     NotFound(String),
+    /// The template name is not a single normal path segment: empty,
+    /// `.`, `..`, or containing `/`, `\`, `:`, or NUL.
+    #[error(
+        "invalid template name {name:?}: template names must be a single path segment \
+         without '/', '\\', ':', or NUL"
+    )]
+    InvalidName {
+        /// The rejected template name.
+        name: String,
+    },
     /// The template source is invalid or the context cannot be rendered.
     #[error("template render error: {0}")]
     Render(#[from] minijinja::Error),
@@ -410,6 +420,29 @@ pub const BUILTIN_ISSUE_TEMPLATES: &[(&str, &str)] = &[
     ),
 ];
 
+/// Validate a template name for filesystem and resource-URI use.
+///
+/// A valid name is one non-empty normal path segment: empty, `.`, `..`,
+/// and names containing `/`, `\`, `:`, or NUL are rejected. Dotted names
+/// such as `v1.2` are valid.
+///
+/// # Errors
+///
+/// [`TemplateError::InvalidName`] when `name` is not one normal path
+/// segment.
+pub fn validate_template_name(name: &str) -> Result<(), TemplateError> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.chars().any(|c| matches!(c, '/' | '\\' | ':' | '\0'))
+    {
+        return Err(TemplateError::InvalidName {
+            name: name.to_string(),
+        });
+    }
+    Ok(())
+}
+
 /// Resolve the template source for `template_name`: a user doc template
 /// under `.nask/templates/docs/<name>/<name>.md` wins; otherwise the
 /// built-in with that name — unless it is disabled via
@@ -418,9 +451,10 @@ pub const BUILTIN_ISSUE_TEMPLATES: &[(&str, &str)] = &[
 ///
 /// # Errors
 ///
-/// [`TemplateError::NotFound`] when neither a user template nor an
-/// enabled built-in exists; [`TemplateError::Io`] when the user template
-/// cannot be read; [`TemplateError::Config`] when the
+/// [`TemplateError::InvalidName`] when the name is not one normal path
+/// segment; [`TemplateError::NotFound`] when neither a user template nor
+/// an enabled built-in exists; [`TemplateError::Io`] when the user
+/// template cannot be read; [`TemplateError::Config`] when the
 /// `disabled_templates:` block is malformed or names an unknown template
 /// (validated eagerly, shadow or not).
 pub fn resolve_template(vault: &Vault, template_name: &str) -> Result<String, TemplateError> {
@@ -440,8 +474,9 @@ pub fn resolve_template(vault: &Vault, template_name: &str) -> Result<String, Te
 ///
 /// # Errors
 ///
-/// [`TemplateError::NotFound`] when neither a user template nor an
-/// enabled built-in issue template exists; [`TemplateError::Io`] when
+/// [`TemplateError::InvalidName`] when the name is not one normal path
+/// segment; [`TemplateError::NotFound`] when neither a user template nor
+/// an enabled built-in issue template exists; [`TemplateError::Io`] when
 /// the user template cannot be read; [`TemplateError::Config`] when the
 /// `disabled_templates:` block is malformed or names an unknown template
 /// (validated eagerly, shadow or not).
@@ -466,13 +501,14 @@ pub fn resolve_issue_template(vault: &Vault, template_name: &str) -> Result<Stri
 fn resolve_from(
     vault: &Vault,
     template_name: &str,
-    user_path: fn(&Vault, &str) -> PathBuf,
+    user_path: fn(&Vault, &str) -> Result<PathBuf, TemplateError>,
     builtins: &[(&str, &str)],
 ) -> Result<String, TemplateError> {
+    validate_template_name(template_name)?;
     // Eager config validation: parsed and checked before the shadow —
     // the shadow must never mask a malformed or unknown-name list.
     let disabled = vault_disabled_templates(vault)?;
-    let user_path = user_path(vault, template_name);
+    let user_path = user_path(vault, template_name)?;
     if user_path.is_file() {
         return fs::read_to_string(user_path).map_err(TemplateError::Io);
     }
@@ -489,28 +525,44 @@ fn resolve_from(
 /// The user doc-template path for `template_name`
 /// (`.nask/templates/docs/<name>/<name>.md`, mirroring the built-in
 /// per-type subdir layout).
-#[must_use]
-pub fn user_doc_template_path(vault: &Vault, template_name: &str) -> PathBuf {
-    vault
+///
+/// # Errors
+///
+/// [`TemplateError::InvalidName`] when `template_name` is not one normal
+/// path segment.
+pub fn user_doc_template_path(
+    vault: &Vault,
+    template_name: &str,
+) -> Result<PathBuf, TemplateError> {
+    validate_template_name(template_name)?;
+    Ok(vault
         .root
         .join(".nask")
         .join("templates")
         .join("docs")
         .join(template_name)
-        .join(format!("{template_name}.md"))
+        .join(format!("{template_name}.md")))
 }
 
 /// The user issue-template path for `template_name`
 /// (`.nask/templates/issues/<name>.md`, mirroring the flat built-in
 /// issue layout).
-#[must_use]
-pub fn user_issue_template_path(vault: &Vault, template_name: &str) -> PathBuf {
-    vault
+///
+/// # Errors
+///
+/// [`TemplateError::InvalidName`] when `template_name` is not one normal
+/// path segment.
+pub fn user_issue_template_path(
+    vault: &Vault,
+    template_name: &str,
+) -> Result<PathBuf, TemplateError> {
+    validate_template_name(template_name)?;
+    Ok(vault
         .root
         .join(".nask")
         .join("templates")
         .join("issues")
-        .join(format!("{template_name}.md"))
+        .join(format!("{template_name}.md")))
 }
 
 /// The names of every built-in doc template — the doc-side half of the
@@ -777,11 +829,11 @@ pub fn fix_legacy_flat_templates(vault: &Vault) -> Result<Vec<(PathBuf, PathBuf)
     for finding in legacy_flat_template_findings(vault)? {
         match finding.kind {
             LegacyFlatTemplateKind::DocShadow => {
-                let to = user_doc_template_path(vault, &finding.stem);
+                let to = user_doc_template_path(vault, &finding.stem)?;
                 move_template(&finding.path, &to, &mut moved)?;
             }
             LegacyFlatTemplateKind::IssueTemplate => {
-                let to = user_issue_template_path(vault, &finding.stem);
+                let to = user_issue_template_path(vault, &finding.stem)?;
                 move_template(&finding.path, &to, &mut moved)?;
             }
             LegacyFlatTemplateKind::Ambiguous => {
@@ -883,7 +935,7 @@ pub fn template_pairing_findings(
         if builtin.doc_types.contains_key(name) || name == "issue" {
             continue;
         }
-        if !user_doc_template_path(vault, name).is_file() {
+        if !user_doc_template_path(vault, name)?.is_file() {
             findings.push(PairingFinding {
                 message: format!(
                     "doc type {name:?} has no template — create \

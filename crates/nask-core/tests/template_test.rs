@@ -2513,3 +2513,180 @@ fn disabled_templates_missing_key_means_all_enabled() {
     );
     fs::remove_dir_all(&dir).ok();
 }
+
+// ---------------------------------------------------------------------------
+// Template-name validation
+// ---------------------------------------------------------------------------
+
+#[test]
+fn template_resolvers_reject_path_forms_before_reading_files() {
+    let base = nask_core::test_support::scratch_dir(format!(
+        "nask-template-traversal-{}",
+        std::process::id()
+    ));
+    let vault = Vault::init(&base.join("vault"), "NASK").unwrap();
+    let outside = nask_core::test_support::scratch_dir(format!(
+        "nask-template-outside-{}",
+        std::process::id()
+    ));
+    fs::write(outside.join("secret.md"), "SECRET-MARKER\n").unwrap();
+    fs::write(base.join("probe.md"), "TRAVERSAL-MARKER\n").unwrap();
+
+    let absolute = outside.join("secret");
+    let absolute = absolute.to_str().unwrap();
+    let invalid = [
+        absolute.to_string(),
+        "../../../../probe".to_string(),
+        "..".to_string(),
+        ".".to_string(),
+        "a/b".to_string(),
+        "a\\b".to_string(),
+        "C:secret".to_string(),
+        "nul\0name".to_string(),
+        String::new(),
+    ];
+
+    for name in &invalid {
+        match template::resolve_template(&vault, name) {
+            Err(TemplateError::InvalidName { name: rejected }) => assert_eq!(&rejected, name),
+            other => panic!("resolve_template must reject {name:?} as invalid, got {other:?}"),
+        }
+        match template::resolve_issue_template(&vault, name) {
+            Err(TemplateError::InvalidName { name: rejected }) => assert_eq!(&rejected, name),
+            other => {
+                panic!("resolve_issue_template must reject {name:?} as invalid, got {other:?}")
+            }
+        }
+    }
+    fs::remove_dir_all(&vault.root).ok();
+    fs::remove_dir_all(&outside).ok();
+    fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn read_resource_uri_rejects_invalid_template_names() {
+    let dir = temp_dir("resource-traversal");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    let outside = nask_core::test_support::scratch_dir(format!(
+        "nask-resource-outside-{}",
+        std::process::id()
+    ));
+    fs::write(outside.join("secret.md"), "SECRET-MARKER\n").unwrap();
+    let absolute = outside.join("secret");
+    let absolute = absolute.to_str().unwrap();
+    let uris = [
+        format!("nask://template/{absolute}"),
+        "nask://template/..".to_string(),
+        "nask://template/.".to_string(),
+        "nask://template/a/b".to_string(),
+        "nask://template/a\\b".to_string(),
+        "nask://template/C:secret".to_string(),
+        "nask://template/nul\0name".to_string(),
+    ];
+    for uri in &uris {
+        let expected_name = &uri["nask://template/".len()..];
+        match nask_core::resources::read_resource_uri(&vault, uri) {
+            Err(nask_core::resources::ResourceReadError::Template {
+                source: TemplateError::InvalidName { name },
+                ..
+            }) => assert_eq!(name, expected_name),
+            other => panic!("{uri:?} must be rejected as an invalid template name, got {other:?}"),
+        }
+    }
+    fs::remove_dir_all(&dir).ok();
+    fs::remove_dir_all(&outside).ok();
+}
+
+#[test]
+fn validate_template_name_enforces_single_normal_segment() {
+    for invalid in [
+        "",
+        ".",
+        "..",
+        "/tmp/escape",
+        "a/b",
+        "a\\b",
+        "C:\\drive",
+        "C:name",
+        "a\0b",
+    ] {
+        let err = template::validate_template_name(invalid).expect_err(invalid);
+        match &err {
+            TemplateError::InvalidName { name } => assert_eq!(name, invalid),
+            other => panic!("expected InvalidName for {invalid:?}, got {other:?}"),
+        }
+        assert!(err.to_string().contains("invalid template name"), "{err}");
+    }
+    for valid in ["task", "v1.2", "a..b", ".hidden"] {
+        template::validate_template_name(valid).expect(valid);
+    }
+}
+
+#[test]
+fn template_path_builders_reject_invalid_names_and_accept_dotted() {
+    let dir = temp_dir("path-builder");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    for invalid in ["", ".", "..", "/abs", "a/b", "a\\b", "C:name", "a\0b"] {
+        for result in [
+            template::user_doc_template_path(&vault, invalid),
+            template::user_issue_template_path(&vault, invalid),
+        ] {
+            match result {
+                Err(TemplateError::InvalidName { name }) => assert_eq!(name, invalid),
+                other => panic!("expected InvalidName for {invalid:?}, got {other:?}"),
+            }
+        }
+    }
+    assert_eq!(
+        template::user_doc_template_path(&vault, "v1.2").unwrap(),
+        vault.root.join(".nask/templates/docs/v1.2/v1.2.md")
+    );
+    assert_eq!(
+        template::user_issue_template_path(&vault, "v1.2").unwrap(),
+        vault.root.join(".nask/templates/issues/v1.2.md")
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn dotted_template_names_resolve_from_both_registries() {
+    let dir = temp_dir("dotted-names");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    fs::create_dir_all(dir.join(".nask/templates/docs/v1.2")).unwrap();
+    fs::write(
+        dir.join(".nask/templates/docs/v1.2/v1.2.md"),
+        "DOTTED-DOC-TEMPLATE\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join(".nask/templates/issues/v1.2.md"),
+        "DOTTED-ISSUE-TEMPLATE\n",
+    )
+    .unwrap();
+    assert_eq!(
+        template::resolve_template(&vault, "v1.2").unwrap(),
+        "DOTTED-DOC-TEMPLATE\n"
+    );
+    assert_eq!(
+        template::resolve_issue_template(&vault, "v1.2").unwrap(),
+        "DOTTED-ISSUE-TEMPLATE\n"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn invalid_template_name_is_rejected_before_config_validation() {
+    let dir = temp_dir("invalid-before-config");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    write_nask_yaml(&dir, "disabled_templates: not-a-list\n");
+    for resolver in [
+        template::resolve_template as fn(&Vault, &str) -> Result<String, TemplateError>,
+        template::resolve_issue_template as fn(&Vault, &str) -> Result<String, TemplateError>,
+    ] {
+        match resolver(&vault, "../evil") {
+            Err(TemplateError::InvalidName { name }) => assert_eq!(name, "../evil"),
+            other => panic!("expected InvalidName before config validation, got {other:?}"),
+        }
+    }
+    fs::remove_dir_all(&dir).ok();
+}

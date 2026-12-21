@@ -7368,3 +7368,55 @@ fn doctor_layout_refusal_row_keeps_an_external_docs_root_config_error_verbatim()
     fs::remove_dir_all(&vault.root).ok();
     fs::remove_dir_all(&outside).ok();
 }
+
+#[test]
+fn doctor_frontmatter_type_rejects_path_traversal_names() {
+    let vault = init_vault("traversal-frontmatter-type");
+    let doc = doc::create_doc(
+        &vault,
+        "doc",
+        "Probe",
+        Some("# Probe\n\n## Details\n\nTEMPLATE-PROSE-MARKER\n"),
+    )
+    .unwrap();
+    let outside =
+        nask_core::test_support::scratch_dir(format!("nask-doctor-outside-{}", std::process::id()));
+    fs::write(
+        outside.join("secret.md"),
+        "# {{ title }}\n\n## Details\n\nTEMPLATE-PROSE-MARKER\n",
+    )
+    .unwrap();
+    let secret_type = outside.join("secret").to_str().unwrap().to_string();
+    let config_path = vault.root.join(".nask/nask.yaml");
+    let mut config: serde_yaml::Mapping =
+        serde_yaml::from_str(&fs::read_to_string(&config_path).unwrap()).unwrap();
+    let manifest: serde_yaml::Value = serde_yaml::from_str(
+        "fields: {}\nsections:\n  - name: Details\n    level: 2\n    kind: required\n",
+    )
+    .unwrap();
+    let mut doc_types = serde_yaml::Mapping::new();
+    doc_types.insert(Value::String(secret_type.clone()), manifest);
+    config.insert(
+        Value::String("doc_types".to_string()),
+        Value::Mapping(doc_types),
+    );
+    fs::write(&config_path, serde_yaml::to_string(&config).unwrap()).unwrap();
+
+    let text = fs::read_to_string(&doc.path).unwrap();
+    let retyped = parse::set_frontmatter_key(&text, "type", secret_type).unwrap();
+    fs::write(&doc.path, retyped).unwrap();
+    let before = fs::read_to_string(&doc.path).unwrap();
+
+    let outcome = normalize_doc_skeleton(&vault, &doc.path).unwrap();
+    assert!(
+        outcome.is_none(),
+        "a path-like frontmatter type must not resolve a template: {outcome:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&doc.path).unwrap(),
+        before,
+        "the document must stay byte-identical"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+    fs::remove_dir_all(&outside).ok();
+}

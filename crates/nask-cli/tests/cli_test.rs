@@ -32668,3 +32668,133 @@ fn vault_doctor_fix_dry_run_and_fix_agree_on_the_composed_managed_defect() {
         "{planned_managed}"
     );
 }
+
+#[test]
+fn issue_create_template_rejects_invalid_names() {
+    let dir = temp_dir("issue-template-invalid");
+    init_ok(&dir);
+    let outside = nask_core::test_support::scratch_dir(format!(
+        "nask-cli-template-outside-{}",
+        std::process::id()
+    ));
+    fs::write(outside.join("secret.md"), "SECRET-MARKER\n").unwrap();
+    let absolute = outside.join("secret");
+    let absolute = absolute.to_str().unwrap();
+    let names = [absolute, "..", ".", "a/b", "a\\b", "C:secret", ""];
+    for name in names {
+        let out = nask()
+            .current_dir(&dir)
+            .args(["issue", "create", "--title", "X", "--template", name])
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "issue create --template {name:?} must fail; stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("invalid template name"),
+            "template {name:?} must fail with a loud validation error: {stderr}"
+        );
+        assert!(
+            !stderr.contains("SECRET-MARKER"),
+            "template {name:?} leaked outside content: {stderr}"
+        );
+    }
+    fs::create_dir_all(dir.join(".nask/templates/issues")).unwrap();
+    fs::write(
+        dir.join(".nask/templates/issues/v1.2.md"),
+        "# {{ title }}\n\nDOTTED-ISSUE-BODY\n",
+    )
+    .unwrap();
+    let dotted = nask()
+        .current_dir(&dir)
+        .args(["issue", "create", "--title", "Dotted", "--template", "v1.2"])
+        .output()
+        .unwrap();
+    assert!(
+        dotted.status.success(),
+        "dotted template must stay valid: {}",
+        String::from_utf8_lossy(&dotted.stderr)
+    );
+    let id = String::from_utf8_lossy(&dotted.stdout)
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_string();
+    let created = fs::read_to_string(issue_file(&dir, &id)).unwrap();
+    assert!(created.contains("DOTTED-ISSUE-BODY"), "{created}");
+    fs::remove_dir_all(&dir).ok();
+    fs::remove_dir_all(&outside).ok();
+}
+
+#[test]
+fn resource_get_rejects_invalid_template_names() {
+    let dir = temp_dir("resource-template-invalid");
+    init_ok(&dir);
+    let outside = nask_core::test_support::scratch_dir(format!(
+        "nask-cli-resource-outside-{}",
+        std::process::id()
+    ));
+    fs::write(outside.join("secret.md"), "SECRET-MARKER\n").unwrap();
+    let absolute = outside.join("secret");
+    let absolute = absolute.to_str().unwrap();
+    let uris = [
+        format!("nask://template/{absolute}"),
+        "nask://template/..".to_string(),
+        "nask://template/.".to_string(),
+        "nask://template/a/b".to_string(),
+        "nask://template/a\\b".to_string(),
+        "nask://template/C:secret".to_string(),
+    ];
+    for uri in &uris {
+        let out = nask()
+            .current_dir(&dir)
+            .args(["resource", "get", uri])
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "resource get {uri:?} must fail; stdout={}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("invalid template name"),
+            "resource {uri:?} must fail with a loud validation error: {combined}"
+        );
+        assert!(
+            !combined.contains("SECRET-MARKER"),
+            "resource {uri:?} leaked outside content: {combined}"
+        );
+    }
+    fs::create_dir_all(dir.join(".nask/templates/docs/v1.2")).unwrap();
+    fs::write(
+        dir.join(".nask/templates/docs/v1.2/v1.2.md"),
+        "DOTTED-DOC-RESOURCE\n",
+    )
+    .unwrap();
+    let dotted = nask()
+        .current_dir(&dir)
+        .args(["resource", "get", "nask://template/v1.2"])
+        .output()
+        .unwrap();
+    assert!(
+        dotted.status.success(),
+        "dotted template resource must stay valid: {}",
+        String::from_utf8_lossy(&dotted.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&dotted.stdout).contains("DOTTED-DOC-RESOURCE"),
+        "{}",
+        String::from_utf8_lossy(&dotted.stdout)
+    );
+    fs::remove_dir_all(&dir).ok();
+    fs::remove_dir_all(&outside).ok();
+}
