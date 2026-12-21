@@ -423,34 +423,264 @@ fn render_folded(
     )
 }
 
-/// Unwrap one folded managed-section block in place, returning the body
-/// with the block replaced by its raw inner content (heading + content,
-/// exactly as an unwrapped body would carry it).
-fn unfold_block(body: &str, block: &details::DetailsBlock) -> String {
-    let line_ending = line_ending(body);
-    let raw = &body[block.content_start..block.content_end];
+/// One provenance piece of the unfolded logical text: a byte range copied
+/// verbatim from the original input, or an inserted line ending that maps
+/// to an original boundary offset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OffsetPiece {
+    /// Bytes copied verbatim from `original`.
+    Copied {
+        logical: std::ops::Range<usize>,
+        original: std::ops::Range<usize>,
+    },
+    /// Inserted line-ending bytes mapped to an original boundary offset.
+    Inserted {
+        logical: std::ops::Range<usize>,
+        boundary: usize,
+    },
+}
+
+impl OffsetPiece {
+    const fn logical(&self) -> &std::ops::Range<usize> {
+        match self {
+            Self::Copied { logical, .. } | Self::Inserted { logical, .. } => logical,
+        }
+    }
+}
+
+/// The original-body offset map of an unfolded logical text: copied
+/// segments translate by their original start; inserted line endings map
+/// to their boundary offset.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct UnfoldOffsetMap {
+    pieces: Vec<OffsetPiece>,
+}
+
+impl UnfoldOffsetMap {
+    fn logical_len(&self) -> usize {
+        self.pieces.last().map_or(0, |piece| piece.logical().end)
+    }
+
+    /// Map a logical byte offset to the corresponding original-body byte
+    /// offset; `None` when `offset` is past the logical text.
+    pub(crate) fn original_offset(&self, offset: usize) -> Option<usize> {
+        let total = self.logical_len();
+        if offset > total {
+            return None;
+        }
+        if self.pieces.is_empty() {
+            return (offset == 0).then_some(0);
+        }
+        if offset == total {
+            return Some(match self.pieces.last()? {
+                OffsetPiece::Copied { original, .. } => original.end,
+                OffsetPiece::Inserted { boundary, .. } => *boundary,
+            });
+        }
+        let piece = self
+            .pieces
+            .iter()
+            .find(|piece| piece.logical().contains(&offset))?;
+        Some(match piece {
+            OffsetPiece::Copied { logical, original } => original.start + (offset - logical.start),
+            OffsetPiece::Inserted { boundary, .. } => *boundary,
+        })
+    }
+
+    /// Map a boundary at the END of a copied range (the preceding piece)
+    /// to its original offset.
+    fn boundary_after(&self, offset: usize) -> Option<usize> {
+        let total = self.logical_len();
+        if offset > total {
+            return None;
+        }
+        if offset == 0 {
+            return self.original_offset(0);
+        }
+        let piece = self
+            .pieces
+            .iter()
+            .find(|piece| piece.logical().start < offset && offset <= piece.logical().end)?;
+        Some(match piece {
+            OffsetPiece::Copied { logical, original } => original.start + (offset - logical.start),
+            OffsetPiece::Inserted { boundary, .. } => *boundary,
+        })
+    }
+}
+
+/// One unfolded logical text and its map back to the caller's original
+/// bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MappedUnfold {
+    /// The logical body, byte-identical to [`unfold_managed_tail`].
+    pub(crate) text: String,
+    offsets: UnfoldOffsetMap,
+}
+
+impl MappedUnfold {
+    /// Map a logical byte offset to the original-body byte offset.
+    pub(crate) fn original_offset(&self, offset: usize) -> Option<usize> {
+        self.offsets.original_offset(offset)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct MappedText {
+    text: String,
+    map: UnfoldOffsetMap,
+}
+
+impl MappedText {
+    fn from_original(body: &str) -> Self {
+        let pieces = if body.is_empty() {
+            Vec::new()
+        } else {
+            vec![OffsetPiece::Copied {
+                logical: 0..body.len(),
+                original: 0..body.len(),
+            }]
+        };
+        Self {
+            text: body.to_string(),
+            map: UnfoldOffsetMap { pieces },
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct MapBuilder {
+    text: String,
+    pieces: Vec<OffsetPiece>,
+}
+
+impl MapBuilder {
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            text: String::with_capacity(capacity),
+            pieces: Vec::new(),
+        }
+    }
+
+    fn copy_from(&mut self, source: &MappedText, range: std::ops::Range<usize>) {
+        if range.start >= range.end {
+            return;
+        }
+        for piece in &source.map.pieces {
+            let logical = piece.logical();
+            let lo = logical.start.max(range.start);
+            let hi = logical.end.min(range.end);
+            if lo >= hi {
+                continue;
+            }
+            let new_start = self.text.len();
+            self.text.push_str(&source.text[lo..hi]);
+            let new_logical = new_start..new_start + (hi - lo);
+            match piece {
+                OffsetPiece::Copied {
+                    logical: source_logical,
+                    original,
+                } => {
+                    let shift = lo - source_logical.start;
+                    let length = hi - lo;
+                    self.pieces.push(OffsetPiece::Copied {
+                        logical: new_logical,
+                        original: (original.start + shift)..(original.start + shift + length),
+                    });
+                }
+                OffsetPiece::Inserted { boundary, .. } => {
+                    self.pieces.push(OffsetPiece::Inserted {
+                        logical: new_logical,
+                        boundary: *boundary,
+                    });
+                }
+            }
+        }
+    }
+
+    fn insert(&mut self, text: &str, boundary: usize) {
+        if text.is_empty() {
+            return;
+        }
+        let start = self.text.len();
+        self.text.push_str(text);
+        self.pieces.push(OffsetPiece::Inserted {
+            logical: start..self.text.len(),
+            boundary,
+        });
+    }
+
+    fn finish(self) -> MappedText {
+        MappedText {
+            text: self.text,
+            map: UnfoldOffsetMap {
+                pieces: self.pieces,
+            },
+        }
+    }
+}
+
+/// Unwrap one folded managed-section block in place, carrying the original
+/// offset map through the copied segments.
+fn unfold_block_mapped(body: &MappedText, block: &details::DetailsBlock) -> MappedText {
+    let text = &body.text;
+    let line_ending = line_ending(text);
+    let raw = &text[block.content_start..block.content_end];
     // The block's leading blank separator line (a property of the
     // `<details>` shape, not of the logical content).
-    let inner = raw.strip_prefix(line_ending).unwrap_or(raw);
-    let inner = inner.trim_end_matches(['\r', '\n']);
-    let suffix = body[block.end..]
-        .strip_prefix(line_ending)
-        .unwrap_or(&body[block.end..]);
+    let without_prefix = raw.strip_prefix(line_ending).unwrap_or(raw);
+    let prefix_len = raw.len() - without_prefix.len();
+    let inner = without_prefix.trim_end_matches(['\r', '\n']);
+    let inner_start = block.content_start + prefix_len;
+    let inner_end = inner_start + inner.len();
+    let after_end = &text[block.end..];
+    let suffix = after_end.strip_prefix(line_ending).unwrap_or(after_end);
+    let suffix_drop = after_end.len() - suffix.len();
+    let suffix_start = block.end + suffix_drop;
     let has_suffix = !suffix.is_empty();
-    let has_trailing_line_ending = body[..block.end].ends_with('\n');
-    let mut out = String::with_capacity(body.len());
-    out.push_str(&body[..block.start]);
+    let has_trailing_line_ending = text[..block.end].ends_with('\n');
+
+    let mut out = MapBuilder::with_capacity(text.len());
+    out.copy_from(body, 0..block.start);
     if !inner.is_empty() {
-        out.push_str(inner);
+        out.copy_from(body, inner_start..inner_end);
         if has_suffix || has_trailing_line_ending {
-            out.push_str(line_ending);
+            let boundary = body.map.boundary_after(inner_end).unwrap_or(inner_end);
+            out.insert(line_ending, boundary);
         }
     }
     if has_suffix {
-        out.push_str(line_ending);
-        out.push_str(suffix);
+        let boundary = body
+            .map
+            .original_offset(suffix_start)
+            .unwrap_or(suffix_start);
+        out.insert(line_ending, boundary);
+        out.copy_from(body, suffix_start..text.len());
     }
-    out
+    out.finish()
+}
+
+/// Unwrap every folded managed-section block of a body, returning the
+/// logical body (raw `## History` / `## Comments` headings + content)
+/// plus the map from logical offsets back to the original bytes.
+/// Byte-identical logical output to [`unfold_managed_tail`].
+#[must_use]
+pub(crate) fn unfold_managed_tail_mapped(body: &str) -> MappedUnfold {
+    let mut out = MappedText::from_original(body);
+    loop {
+        let scan = details::details_blocks(&out.text);
+        let Some(block) = scan
+            .blocks
+            .iter()
+            .find(|block| is_managed_summary(&block.summary))
+            .cloned()
+        else {
+            return MappedUnfold {
+                text: out.text,
+                offsets: out.map,
+            };
+        };
+        out = unfold_block_mapped(&out, &block);
+    }
 }
 
 /// Unwrap every folded managed-section block of a body, returning the
@@ -460,19 +690,7 @@ fn unfold_block(body: &str, block: &details::DetailsBlock) -> String {
 /// documented on [`fold_managed_tail`].
 #[must_use]
 pub fn unfold_managed_tail(body: &str) -> String {
-    let mut out = body.to_string();
-    loop {
-        let scan = details::details_blocks(&out);
-        let Some(block) = scan
-            .blocks
-            .iter()
-            .find(|block| is_managed_summary(&block.summary))
-            .cloned()
-        else {
-            return out;
-        };
-        out = unfold_block(&out, &block);
-    }
+    unfold_managed_tail_mapped(body).text
 }
 
 /// Whether a managed section's content carries a `</details>` closer that
@@ -961,4 +1179,36 @@ pub fn compact_read_body(body: &str, context: ProtectionContext) -> String {
 /// present so generated wrapper bytes match the surrounding document.
 fn line_ending(text: &str) -> &'static str {
     if text.contains("\r\n") { "\r\n" } else { "\n" }
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(
+        clippy::expect_used,
+        reason = "tests exercise failure paths and expect freely"
+    )]
+
+    use super::{fold_managed_tail, unfold_managed_tail, unfold_managed_tail_mapped};
+
+    #[test]
+    fn unfolded_offset_map_tracks_copied_bytes_and_inserted_line_endings() {
+        let logical = "# Doc\n\n## Comments\n\n### comment-c1\n\nAlice <alice@example.com>, 2026-08-06T18:17:53Z\n\nBody.\n";
+        let folded = fold_managed_tail(logical);
+        assert!(folded.contains("<details>"), "{folded}");
+        let mapped = unfold_managed_tail_mapped(&folded);
+        assert_eq!(mapped.text, unfold_managed_tail(&folded));
+        let body = mapped.text.find("Body.").expect("logical body");
+        let original_body = folded.find("Body.").expect("folded body");
+        assert_eq!(
+            mapped.original_offset(body),
+            Some(original_body),
+            "copied bytes map to their original offset"
+        );
+        assert_eq!(
+            mapped.original_offset(mapped.text.len()),
+            Some(original_body + "Body.".len()),
+            "the inserted unfolding newline maps to the body end boundary"
+        );
+        assert_eq!(mapped.original_offset(mapped.text.len() + 1), None);
+    }
 }

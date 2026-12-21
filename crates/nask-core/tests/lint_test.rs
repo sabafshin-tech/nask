@@ -13,8 +13,9 @@
 )]
 
 use nask_core::lint::{
-    Finding, MarkdownRules, Severity, lint_markdown, lint_markdown_scoped, parse_rumdl_config,
-    parse_rumdl_global, validate_blocks, validate_blocks_in_mode,
+    Finding, MarkdownRules, NativeFixScope, Severity, fix_markdown_scoped, lint_markdown,
+    lint_markdown_scoped, parse_rumdl_config, parse_rumdl_global, validate_blocks,
+    validate_blocks_in_mode,
 };
 use nask_core::lint_block::{BlockError, BlockFinding, BlockParserMode, parse_blocks_mode};
 
@@ -1095,6 +1096,114 @@ fn the_comments_span_mask_is_scoped_to_span_ownership() {
     assert!(
         masked.iter().all(|finding| finding.rule != "MD022"),
         "the managed mask still suppresses the span content: {masked:?}"
+    );
+}
+
+#[test]
+fn the_fix_pass_masks_the_comments_span_by_ownership() {
+    use nask_core::edit_ops::SpanOwnership;
+
+    let rules = MarkdownRules::default();
+    let config = rumdl_lib::config::Config::default();
+    let text = "# Probe\n\n## Summary\n\nbody\n\n## Comments\n\n### comment-c1\n\nAlice <alice@example.com>, 2026-08-06T18:17:53Z\n\n## Body heading   \n\nBody line\n- item\n\n#### comment-c1-r1\n\nBob <bob@example.com>, 2026-08-06T18:18:00Z\n\nReply.\n";
+
+    let managed = fix_markdown_scoped(
+        text,
+        &rules,
+        &config,
+        None,
+        NativeFixScope::default(),
+        SpanOwnership::Managed,
+    )
+    .expect("managed fix pass");
+    assert!(
+        !managed.changed,
+        "the masked span has nothing to fix: {managed:?}"
+    );
+    assert_eq!(managed.text, text);
+    assert!(managed.fixed_rules.is_empty(), "{managed:?}");
+
+    let unowned = fix_markdown_scoped(
+        text,
+        &rules,
+        &config,
+        None,
+        NativeFixScope::default(),
+        SpanOwnership::Unowned,
+    )
+    .expect("unowned fix pass");
+    assert!(
+        unowned.changed,
+        "plain Markdown fixes its user Comments region: {unowned:?}"
+    );
+    assert_ne!(unowned.text, text);
+    assert!(!unowned.fixed_rules.is_empty(), "{unowned:?}");
+}
+
+#[test]
+fn fixed_rules_omit_a_rule_whose_fix_the_span_restore_discarded() {
+    use nask_core::edit_ops::SpanOwnership;
+
+    let rules = MarkdownRules::default();
+    let config = rumdl_lib::config::Config::default();
+
+    // Restored-span-only fix: MD009 fires on the visible `## Comments`
+    // heading line, whose bytes the restore puts back verbatim; MD032
+    // fixes the outside list. MD009 must not be reported as applied.
+    let span_only = "# Probe\n\n## Summary\n\nSome text\n- item\n\n## Comments   \n\n### comment-c1\n\nAlice <alice@example.com>, 2026-08-06T18:17:53Z\n\nBody.\n";
+    let pass = fix_markdown_scoped(
+        span_only,
+        &rules,
+        &config,
+        None,
+        NativeFixScope::default(),
+        SpanOwnership::Managed,
+    )
+    .expect("managed fix pass");
+    assert!(pass.changed, "{pass:?}");
+    assert!(
+        pass.text.contains("## Comments   \n"),
+        "the heading bytes are restored verbatim: {:?}",
+        pass.text
+    );
+    assert!(
+        pass.text.contains("Some text\n\n- item"),
+        "the outside fix landed: {:?}",
+        pass.text
+    );
+    assert_eq!(
+        pass.fixed_rules,
+        vec!["MD032".to_string()],
+        "the discarded MD009 fix is not reported"
+    );
+
+    // Mixed case: MD009 also fixes an outside line whose change survives
+    // the restore, so the rule stays reported.
+    let mixed = "# Probe\n\nTrailing outside   \n\n## Summary\n\nSome text\n- item\n\n## Comments   \n\n### comment-c1\n\nAlice <alice@example.com>, 2026-08-06T18:17:53Z\n\nBody.\n";
+    let pass = fix_markdown_scoped(
+        mixed,
+        &rules,
+        &config,
+        None,
+        NativeFixScope::default(),
+        SpanOwnership::Managed,
+    )
+    .expect("managed fix pass");
+    assert!(pass.changed, "{pass:?}");
+    assert!(
+        pass.text.contains("## Comments   \n"),
+        "the heading bytes are restored verbatim: {:?}",
+        pass.text
+    );
+    assert!(
+        !pass.text.contains("Trailing outside   "),
+        "the outside MD009 fix survived: {:?}",
+        pass.text
+    );
+    assert_eq!(
+        pass.fixed_rules,
+        vec!["MD009".to_string(), "MD032".to_string()],
+        "a rule with a surviving fix stays reported"
     );
 }
 
