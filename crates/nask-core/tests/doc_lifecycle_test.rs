@@ -14835,7 +14835,7 @@ fn import_skeleton_only_does_not_use_display_title_for_templated_sections() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn readme_create_renders_the_seven_section_skeleton_and_validates_clean() {
+fn readme_create_renders_the_declared_section_skeleton_and_validates_clean() {
     let vault = init_vault("readme-default");
     write_nask_yaml(&vault, "conformance:\n  strict: true\n");
 
@@ -14871,6 +14871,7 @@ fn readme_create_renders_the_seven_section_skeleton_and_validates_clean() {
                 "Documentation".to_string(),
                 "Feedback and participation".to_string(),
                 "Status".to_string(),
+                "Support".to_string(),
                 "Licence".to_string(),
             ],
             "created readme headings: {text}"

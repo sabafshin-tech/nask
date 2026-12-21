@@ -51,6 +51,10 @@ tags:
 
 <Release posture and compatibility promise: what is stable, what may change, and where releases are announced.>
 
+## Support
+
+<Where readers can support the project, such as sponsorship or funding.>
+
 ## Licence
 
 <Licence name (SPDX identifier) and links to the LICENSE file.>

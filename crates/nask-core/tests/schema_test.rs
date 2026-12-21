@@ -326,7 +326,7 @@ fn builtin_schema_validates_docs() {
 }
 
 #[test]
-fn builtin_readme_manifest_declares_the_seven_section_skeleton() {
+fn builtin_readme_manifest_declares_seven_required_sections_and_optional_support() {
     let schema = builtin_schema();
     let readme = &schema.doc_types["readme"];
     let names: Vec<&str> = readme.sections.iter().map(|s| s.name.as_str()).collect();
@@ -339,16 +339,22 @@ fn builtin_readme_manifest_declares_the_seven_section_skeleton() {
             "Documentation",
             "Feedback and participation",
             "Status",
+            "Support",
             "Licence",
         ]
     );
     for section in &readme.sections {
         assert_eq!(section.level, 2, "{}", section.name);
-        assert_eq!(section.kind, SectionKind::Required, "{}", section.name);
+        let expected = if section.name == "Support" {
+            SectionKind::Optional
+        } else {
+            SectionKind::Required
+        };
+        assert_eq!(section.kind, expected, "{}", section.name);
     }
-    assert_eq!(readme.sections[6].pattern.as_deref(), Some("^Licen[cs]e$"));
+    assert_eq!(readme.sections[7].pattern.as_deref(), Some("^Licen[cs]e$"));
     assert!(
-        readme.sections[..6]
+        readme.sections[..7]
             .iter()
             .all(|section| section.pattern.is_none()),
         "only Licence carries a pattern"

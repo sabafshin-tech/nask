@@ -1142,6 +1142,7 @@ const README_DECLARED_SECTIONS: &[&str] = &[
     "Documentation",
     "Feedback and participation",
     "Status",
+    "Support",
     "Licence",
 ];
 
@@ -1159,17 +1160,22 @@ fn readme_body(title: &str, licence_heading: &str) -> String {
 }
 
 #[test]
-fn builtin_readme_manifest_declares_the_seven_section_skeleton() {
+fn builtin_readme_manifest_declares_seven_required_sections_and_optional_support() {
     let schema = parse_schema(nask_core::resources::DEFAULT_SCHEMA_YAML).unwrap();
     let readme = &schema.doc_types["readme"];
     let names: Vec<&str> = readme.sections.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, README_DECLARED_SECTIONS);
     for section in &readme.sections {
         assert_eq!(section.level, 2, "{}", section.name);
-        assert_eq!(section.kind, SectionKind::Required, "{}", section.name);
+        let expected = if section.name == "Support" {
+            SectionKind::Optional
+        } else {
+            SectionKind::Required
+        };
+        assert_eq!(section.kind, expected, "{}", section.name);
     }
-    assert_eq!(readme.sections[6].pattern.as_deref(), Some("^Licen[cs]e$"));
-    for section in &readme.sections[..6] {
+    assert_eq!(readme.sections[7].pattern.as_deref(), Some("^Licen[cs]e$"));
+    for section in &readme.sections[..7] {
         assert_eq!(section.pattern, None, "{}", section.name);
     }
     assert!(
@@ -1179,7 +1185,7 @@ fn builtin_readme_manifest_declares_the_seven_section_skeleton() {
 }
 
 #[test]
-fn readme_template_renders_h1_and_seven_sections_in_order() {
+fn readme_template_renders_h1_and_declared_sections_in_order() {
     let schema = parse_schema(nask_core::resources::DEFAULT_SCHEMA_YAML).unwrap();
     let config = ConformanceConfig::default();
     let (_, source) = nask_core::template::BUILTIN_TEMPLATES
@@ -1211,6 +1217,7 @@ fn readme_template_renders_h1_and_seven_sections_in_order() {
             "Documentation".to_string(),
             "Feedback and participation".to_string(),
             "Status".to_string(),
+            "Support".to_string(),
             "Licence".to_string(),
         ];
         assert_eq!(h2s, expected, "rendered readme headings: {rendered}");
