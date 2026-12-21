@@ -10,10 +10,11 @@ tags:
 
 # {{ title }}
 
-> **What this type is for**: the index of decision records. The tool
-> generates this doc from the `adr` and `decision` frontmatter of the
-> vault's docs — one row per record. Do not maintain the table by hand;
-> regenerate it whenever records change.
+> **What this type is for**: the index of decision records. Maintain
+> the table by hand; nask does not generate or update it. The linked
+> `adr` and `decision` docs are the source of truth for each row, so
+> add or update a row whenever a record is created, accepted,
+> superseded, or revisited.
 
 ## Decisions
 
@@ -22,12 +23,13 @@ tags:
 | <ADR-0001> | <title> | <proposed/accepted/superseded> | <owner> | YYYY-MM-DD | <trigger> | <!-- [[<slug>]] --> |
 | <decision-id> | <title> | <proposed/decided/superseded> | <owner> | YYYY-MM-DD | <trigger> | <!-- [[<slug>]] --> |
 
-## How this index is generated
+## How this index is maintained
 
-<Generated from the `adr`/`decision` frontmatter fields of all docs of
-those types: `status`, `owner`/`decider`, `date`, and
-`trigger_to_revisit`. Records without a status or owner appear with
-blanks so gaps are visible.>
+Maintain the table by hand from the linked `adr` and `decision` docs,
+which are the source of truth. Each row summarises one record — status,
+owner, date, revisit trigger — and links to the record. If a row and
+its record disagree, correct the row to match the record. Leave cells
+blank when a record has no value yet so gaps stay visible.
 
 ## Related
 

@@ -794,3 +794,69 @@ fn readme_resource_serves_the_declared_section_template_and_schema() {
     assert_eq!(readme.sections[7].pattern.as_deref(), Some("^Licen[cs]e$"));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn decision_log_resource_describes_a_manual_index_with_a_source_of_truth() {
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-decision-log-resource-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let vault = nask_core::vault::Vault::init(&dir, "TEST").expect("vault init");
+
+    let (template_text, template_caching) =
+        resources::read_resource_uri(&vault, "nask://template/decision-log")
+            .expect("template/decision-log");
+    assert_eq!(template_caching, resources::ResourceCaching::VaultDerived);
+    for heading in [
+        "## Decisions",
+        "## How this index is maintained",
+        "## Related",
+    ] {
+        assert!(
+            template_text.contains(heading),
+            "decision-log resource missing {heading:?}: {template_text}"
+        );
+    }
+    assert!(
+        template_text.contains("Maintain the table by hand"),
+        "decision-log resource must state that the index is maintained by hand: {template_text}"
+    );
+    assert!(
+        template_text.contains("nask does not generate or update it"),
+        "decision-log resource must not imply tool maintenance: {template_text}"
+    );
+    assert!(
+        template_text.contains("source of truth"),
+        "decision-log resource must state the source of truth for the rows: {template_text}"
+    );
+    for false_promise in [
+        "The tool generates",
+        "Do not maintain the table by hand",
+        "regenerate it whenever records change",
+        "How this index is generated",
+        "Generated from the",
+    ] {
+        assert!(
+            !template_text.contains(false_promise),
+            "decision-log resource must not carry auto-generation promise {false_promise:?}: \
+             {template_text}"
+        );
+    }
+
+    let (schema_yaml, schema_caching) =
+        resources::read_resource_uri(&vault, "nask://schema").expect("schema");
+    assert_eq!(schema_caching, resources::ResourceCaching::VaultDerived);
+    let parsed: nask_core::schema::DocSchema = serde_yaml::from_str(&schema_yaml).unwrap();
+    let decision_log = &parsed.doc_types["decision-log"];
+    let names: Vec<&str> = decision_log
+        .sections
+        .iter()
+        .map(|section| section.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["Decisions", "How this index is maintained", "Related"]
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

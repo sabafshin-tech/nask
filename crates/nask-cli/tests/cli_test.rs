@@ -28163,6 +28163,74 @@ fn config_set_unset_round_trip_with_version_token_cas() {
 }
 
 #[test]
+fn config_check_and_set_reject_unknown_doc_sections_type_on_the_cli() {
+    let dir = temp_dir("config-doc-sections-unknown-cli");
+    init_ok(&dir);
+    let config_path = dir.join(".nask/nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}doc_sections:\n  dco:\n    history: false\n"),
+    )
+    .unwrap();
+
+    let check = nask()
+        .current_dir(&dir)
+        .args(["config", "check"])
+        .output()
+        .unwrap();
+    assert_eq!(check.status.code(), Some(1), "a finding fails config check");
+    let stdout = String::from_utf8_lossy(&check.stdout);
+    assert!(
+        stdout.contains("unknown doc type") && stdout.contains("dco"),
+        "config check names the unknown type: {stdout}"
+    );
+
+    let doctor = nask()
+        .current_dir(&dir)
+        .args(["vault", "doctor"])
+        .output()
+        .unwrap();
+    assert!(
+        !doctor.status.success(),
+        "doctor surfaces the broken config"
+    );
+    let stderr = String::from_utf8_lossy(&doctor.stderr);
+    assert!(
+        stderr.contains("unknown doc type") && stderr.contains("dco"),
+        "doctor names the unknown type: {stderr}"
+    );
+
+    fs::write(&config_path, &config).unwrap();
+    let before = fs::read_to_string(&config_path).unwrap();
+    let token = config_token(&dir);
+    let set = nask()
+        .current_dir(&dir)
+        .args([
+            "config",
+            "set",
+            "doc_sections.dco.history",
+            "false",
+            "--expect-version",
+            &token,
+        ])
+        .output()
+        .unwrap();
+    assert!(!set.status.success(), "an unknown doc type is refused");
+    let stderr = String::from_utf8_lossy(&set.stderr);
+    assert!(
+        stderr.contains("unknown doc type") && stderr.contains("dco"),
+        "the refusal names the unknown type: {stderr}"
+    );
+    assert_eq!(
+        fs::read_to_string(&config_path).unwrap(),
+        before,
+        "a refused set writes zero bytes"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn config_edit_is_non_interactive_and_validates_afterwards() {
     let dir = temp_dir("config-edit-cli");
     init_ok(&dir);

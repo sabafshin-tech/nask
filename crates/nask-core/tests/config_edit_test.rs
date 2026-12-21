@@ -576,6 +576,116 @@ fn list_add_candidate_is_value_verified() {
 }
 
 #[test]
+fn unknown_doc_sections_type_is_refused_by_config_set_and_unset() {
+    let root = temp_vault("doc-sections-unknown-write");
+    let vault = Vault::discover(&root).unwrap();
+    let before = read_config(&root);
+    let token = token(&root);
+    let error = config_edit::apply(
+        &vault,
+        ConfigOp::Set,
+        "doc_sections.dco.history",
+        Some("false"),
+        &token,
+        false,
+        &annotations(),
+    )
+    .expect_err("an unknown doc type is refused");
+    match error {
+        config::ConfigError::ValidationFailed { findings } => assert!(
+            findings.iter().any(|finding| {
+                finding.contains("doc_sections")
+                    && finding.contains("unknown doc type")
+                    && finding.contains("dco")
+            }),
+            "the refusal names the unknown type: {findings:?}"
+        ),
+        other => panic!("expected ValidationFailed, got {other:?}"),
+    }
+    assert_eq!(
+        read_config(&root),
+        before,
+        "a refused set writes zero bytes"
+    );
+
+    // A valid built-in type still writes through the same seam.
+    let result = config_edit::apply(
+        &vault,
+        ConfigOp::Set,
+        "doc_sections.doc.history",
+        Some("false"),
+        &token,
+        false,
+        &annotations(),
+    )
+    .unwrap();
+    assert!(result.changed);
+    assert!(read_config(&root).contains("doc_sections"));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn unknown_doc_sections_type_unset_is_refused_without_writing() {
+    let root = temp_vault("doc-sections-unknown-unset");
+    append_config(
+        &root,
+        "doc_sections:\n  dco:\n    history: false\n    comments: false\n",
+    );
+    let vault = Vault::discover(&root).unwrap();
+    let before = read_config(&root);
+    let token = token(&root);
+    let error = config_edit::apply(
+        &vault,
+        ConfigOp::Unset,
+        "doc_sections.dco.history",
+        None,
+        &token,
+        false,
+        &annotations(),
+    )
+    .expect_err("the remaining unknown type still refuses the candidate");
+    match error {
+        config::ConfigError::ValidationFailed { findings } => assert!(
+            findings
+                .iter()
+                .any(|finding| { finding.contains("unknown doc type") && finding.contains("dco") }),
+            "the refusal names the unknown type: {findings:?}"
+        ),
+        other => panic!("expected ValidationFailed, got {other:?}"),
+    }
+    assert_eq!(
+        read_config(&root),
+        before,
+        "a refused unset writes zero bytes"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn declared_doc_sections_type_can_be_set() {
+    let root = temp_vault("doc-sections-declared-set");
+    append_config(
+        &root,
+        "doc_types:\n  dco:\n    fields:\n      title:\n        kind: mandatory\n",
+    );
+    let vault = Vault::discover(&root).unwrap();
+    let result = config_edit::apply(
+        &vault,
+        ConfigOp::Set,
+        "doc_sections.dco.history",
+        Some("false"),
+        &token(&root),
+        false,
+        &annotations(),
+    )
+    .unwrap();
+    assert!(result.changed);
+    let check = config::check(&vault, &annotations()).unwrap();
+    assert!(check.findings.is_empty(), "{:?}", check.findings);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
 fn a_retired_archive_key_is_refused_with_its_retirement_route() {
     let root = temp_vault("retired-route");
     let vault = Vault::discover(&root).unwrap();
