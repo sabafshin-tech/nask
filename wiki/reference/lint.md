@@ -213,3 +213,8 @@ Rendered from the pinned `rumdl` library, version `0.4.2`.
 | [MD098](https://rumdl.dev/md098/) | `blanket-disable` | Disable comments should name explicit rules | other | unfixable | opt-in | - |
 | [MD099](https://rumdl.dev/md099/) | `literal-unicode` | Prefer literal Unicode characters to character references | other | conditionally fixable | opt-in | allow = []; numeric = true |
 | [MD100](https://rumdl.dev/md100/) | `unnecessary-escape` | Avoid likely unnecessary punctuation escapes in prose | other | unfixable | opt-in | - |
+
+## See also
+
+- [Validation, lint, and doctor](../guide/validation.md) — the validate loop, finding classes, and repairs.
+- [Configuring conformance, sections, and lint](../config/conformance.md) — conformance severities, section toggles, and lint modes.

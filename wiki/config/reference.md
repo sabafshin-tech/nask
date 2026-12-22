@@ -168,3 +168,8 @@ compatibility mechanism for a real format change.
 
 Env shadows (`NASK_DOCS_DIR` / `NASK_ISSUES_DIR` / `NASK_ACTOR` / `NASK_VAULT`)
 win over the file; `nask config where` lists the ones in effect.
+
+## See also
+
+- [Configuration overview](./overview.md) — where each configuration area lives and how the config pages fit together.
+- [Environment overrides](./environment.md) — the environment variables that shadow the file, and their precedence.

@@ -2191,7 +2191,7 @@
     "static_count": 30,
     "template_count": 56,
     "listing_bytes": 7870,
-    "served_total_bytes": 389475,
+    "served_total_bytes": 390743,
     "entries": [
       {
         "uri": "nask://schema",
@@ -2221,7 +2221,7 @@
         "uri": "nask://guide/issues",
         "name": "Issues: statuses, transitions, and types",
         "description_bytes": 182,
-        "served_bytes": 8405
+        "served_bytes": 8847
       },
       {
         "uri": "nask://guide/docs",
@@ -2251,7 +2251,7 @@
         "uri": "nask://guide/validation",
         "name": "Validation, lint, and doctor",
         "description_bytes": 81,
-        "served_bytes": 6975
+        "served_bytes": 7269
       },
       {
         "uri": "nask://guide/troubleshooting",
@@ -2311,13 +2311,13 @@
         "uri": "nask://reference/lint",
         "name": "Lint rules: nask policy and the rumdl catalogue",
         "description_bytes": 138,
-        "served_bytes": 23904
+        "served_bytes": 24165
       },
       {
         "uri": "nask://config/reference",
         "name": "Configuration reference",
         "description_bytes": 163,
-        "served_bytes": 11478
+        "served_bytes": 11749
       },
       {
         "uri": "nask://config/overview",

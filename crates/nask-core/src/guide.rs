@@ -34,11 +34,13 @@
 //! path are both registry data, so `wiki/guide/README.md` serves as
 //! `resources/guides/vault-guide.md`, the rewritten guide index; the
 //! file-level 1:1 pairing is registry data and stands. Rule 4's tail:
-//! an authored page closes with `## See also` and two to five
+//! every page closes with `## See also` and two to five
 //! cross-references (the index page is exempt from the count but keeps
-//! the section last); a runtime-rendered page is renderer-owned — it
-//! carries no authored `## See also` tail, and the hybrid
-//! `reference/lint` page closes with the rumdl catalogue rendered last.
+//! the section last). A runtime-rendered page's navigation declaration
+//! is bound inside its [`RuntimeBytes`] variant; [`RuntimeBytes::render`]
+//! composes the mirror form with relative Markdown links, and
+//! [`render_resource_page`] rewrites those links to `nask://` URIs for
+//! the served form.
 
 use std::fmt::Write as _;
 
@@ -82,12 +84,28 @@ pub enum PageSource {
         resource_path: &'static str,
     },
     /// Rendered at read time from code; no checked-in resource file
-    /// exists. The wiki mirror is generated from the same renderer, so
-    /// the served bytes and the mirror cannot drift.
+    /// exists. The wiki mirror is generated from the same renderer, and
+    /// the served bytes are its `nask://`-link form produced by
+    /// [`render_resource_page`].
     Runtime {
         /// How the served bytes are produced.
         bytes: RuntimeBytes,
     },
+}
+
+/// One entry of a runtime page's `## See also` navigation declaration.
+///
+/// The declaration is a mandatory field of each [`RuntimeBytes`] variant,
+/// so a runtime page cannot be constructed without its tail. `target` is
+/// a file-relative wiki path resolved against the page's `wiki_path`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeeAlsoEntry {
+    /// The link label — the target page's title.
+    pub label: &'static str,
+    /// The file-relative wiki path of the target page.
+    pub target: &'static str,
+    /// The short description after the em dash, ending in a period.
+    pub description: &'static str,
 }
 
 /// How a runtime-rendered page's served bytes are produced.
@@ -96,43 +114,67 @@ pub enum PageSource {
 /// ([`Self::Generated`]); a hybrid page composes an authored half — the
 /// policy prose — with a generated half ([`Self::Hybrid`]), so the
 /// registry states the page's real source class instead of hiding the
-/// authored part inside the renderer. Both classes serve at read time
-/// and freshness-gate the same way; neither has a checked-in resource
-/// file.
+/// authored part inside the renderer. Both classes carry their mandatory
+/// [`SeeAlsoEntry`] declaration and render the same `## See also` tail;
+/// neither has a checked-in resource file.
 #[derive(Debug)]
 pub enum RuntimeBytes {
     /// Every byte comes from one code-owned renderer (a registry- or
     /// metadata-driven catalogue).
-    Generated(fn() -> String),
+    Generated {
+        /// The catalogue renderer.
+        render: fn() -> String,
+        /// The page's mandatory See-also navigation declaration.
+        see_also: &'static [SeeAlsoEntry],
+    },
     /// An authored half composed with a generated catalogue half: the
-    /// authored prose, one blank line, then the catalogue. The authored
-    /// half ships as a bundled fragment; the catalogue is a pure
-    /// renderer over code-owned data.
+    /// authored prose, one blank line, then the catalogue, then the
+    /// See-also tail. The authored half ships as a bundled fragment; the
+    /// catalogue is a pure renderer over code-owned data.
     Hybrid {
         /// The authored half — fixed policy prose.
         authored: &'static str,
         /// The generated catalogue half.
         catalogue: fn() -> String,
+        /// The page's mandatory See-also navigation declaration.
+        see_also: &'static [SeeAlsoEntry],
     },
 }
 
 impl RuntimeBytes {
-    /// Render the served bytes.
+    /// Render the wiki-mirror form of the page: the page body followed by
+    /// a `## See also` tail of relative Markdown links composed from the
+    /// declaration bound inside this variant. The served form rewrites
+    /// the relative links to `nask://` URIs through
+    /// [`render_resource_page`].
     #[must_use]
     pub fn render(&self) -> String {
-        match self {
-            Self::Generated(render) => render(),
+        let (body, see_also) = match self {
+            Self::Generated { render, see_also } => (render(), *see_also),
             Self::Hybrid {
                 authored,
                 catalogue,
+                see_also,
             } => {
-                let mut out = String::with_capacity(authored.len() + 2);
-                out.push_str(authored.trim_end_matches('\n'));
-                out.push_str("\n\n");
-                out.push_str(catalogue().trim_start_matches('\n'));
-                out
+                let mut body = String::with_capacity(authored.len() + 2);
+                body.push_str(authored.trim_end_matches('\n'));
+                body.push_str("\n\n");
+                body.push_str(catalogue().trim_start_matches('\n'));
+                (body, *see_also)
             }
+        };
+        let mut out = body;
+        let trimmed_len = out.trim_end_matches('\n').len();
+        out.truncate(trimmed_len);
+        out.push_str("\n\n## See also\n\n");
+        for entry in see_also {
+            let _ = writeln!(
+                out,
+                "- [{}]({}) — {}",
+                entry.label, entry.target, entry.description
+            );
         }
+        out
     }
 }
 
@@ -253,8 +295,8 @@ const REFERENCE_CLI: &str = include_str!("../resources/guides/reference/cli.md")
 /// The index page (`nask://guide`) is the wiki tree's `guide/README.md`;
 /// the runtime-rendered pages (`nask://config/reference`, and the hybrid
 /// reference pages that share its class) have no checked-in resource
-/// file — their served bytes come from a code-owned renderer and their
-/// wiki mirrors are freshness-gated against the same renderer.
+/// file — their wiki mirrors come from a code-owned renderer and their
+/// served bytes are the registry-link form of the same render.
 pub const PAGES: &[Page] = &[
     Page {
         uri: "nask://guide",
@@ -322,6 +364,29 @@ pub const PAGES: &[Page] = &[
             bytes: RuntimeBytes::Hybrid {
                 authored: GUIDE_ISSUES_AUTHORED,
                 catalogue: guide_issues_catalogue,
+                see_also: &[
+                    SeeAlsoEntry {
+                        label: "Configuring workflows",
+                        target: "../config/workflows.md",
+                        description: "the `status_*` machine keys.",
+                    },
+                    SeeAlsoEntry {
+                        label: "Configuring issue types and fields",
+                        target: "../config/issue-types.md",
+                        description: "the `types:` and `issue_fields:` maps.",
+                    },
+                    SeeAlsoEntry {
+                        label: "Configuring templates",
+                        target: "../config/templates.md",
+                        description: "template layout, user shadows, and the \
+                                      `disabled_templates:` filter.",
+                    },
+                    SeeAlsoEntry {
+                        label: "Scenarios: end-to-end walks",
+                        target: "./scenarios.md",
+                        description: "runnable walks, starting with the issue lifecycle.",
+                    },
+                ],
             },
         },
         audience: PageAudience::Both,
@@ -595,6 +660,18 @@ pub const PAGES: &[Page] = &[
             bytes: RuntimeBytes::Hybrid {
                 authored: REFERENCE_LINT_AUTHORED,
                 catalogue: crate::lint::rumdl_catalogue,
+                see_also: &[
+                    SeeAlsoEntry {
+                        label: "Validation, lint, and doctor",
+                        target: "../guide/validation.md",
+                        description: "the validate loop, finding classes, and repairs.",
+                    },
+                    SeeAlsoEntry {
+                        label: "Configuring conformance, sections, and lint",
+                        target: "../config/conformance.md",
+                        description: "conformance severities, section toggles, and lint modes.",
+                    },
+                ],
             },
         },
         audience: PageAudience::Both,
@@ -613,7 +690,23 @@ pub const PAGES: &[Page] = &[
                       drives `nask config list`.",
         family: PageFamily::Config,
         source: PageSource::Runtime {
-            bytes: RuntimeBytes::Generated(crate::config::reference_page),
+            bytes: RuntimeBytes::Generated {
+                render: crate::config::reference_page,
+                see_also: &[
+                    SeeAlsoEntry {
+                        label: "Configuration overview",
+                        target: "./overview.md",
+                        description: "where each configuration area lives and how the \
+                                      config pages fit together.",
+                    },
+                    SeeAlsoEntry {
+                        label: "Environment overrides",
+                        target: "./environment.md",
+                        description: "the environment variables that shadow the file, and \
+                                      their precedence.",
+                    },
+                ],
+            },
         },
         audience: PageAudience::Both,
         priority: 40,

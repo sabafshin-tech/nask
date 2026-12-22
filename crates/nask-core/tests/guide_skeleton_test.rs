@@ -8,7 +8,7 @@
 //! equals the registry title — the stem relation itself is
 //! registry-declared data, see [`nask_core::guide`]'s module docs), the
 //! tail (rule 4: `## See also`, last, two to five cross-references on
-//! authored pages), and absence (no frontmatter, no footer, no bare
+//! every page), and absence (no frontmatter, no footer, no bare
 //! authoring-wrapper tag at the page tail). The lead
 //! and section-menu rows are checked editorially; the editorial bans
 //! belong to the wiki hygiene scans
@@ -16,9 +16,11 @@
 //!
 //! Rule 4's stated treatments: the index page (`wiki/guide/README.md`)
 //! is exempt from the 2–5 reference count at its 1:1 size but keeps the
-//! section last, and a runtime-rendered page is renderer-owned — the
-//! wiki mirror equals the rendered bytes (the freshness gate's
-//! bytes-equality check), so it carries no authored `## See also` tail.
+//! section last; a runtime-rendered page's mirror is renderer-owned (the
+//! freshness gate pins the mirror and served forms), so its tail is the
+//! renderer-generated `## See also` of relative Markdown links resolving
+//! to served pages, and the authored hybrid fragments carry no
+//! `## See also` heading.
 #![expect(
     clippy::expect_used,
     reason = "tests exercise failure paths and expect freely"
@@ -124,23 +126,113 @@ fn authored_pages_end_with_a_ruled_see_also_tail() {
     }
 }
 
-/// Rule 4 on runtime-rendered pages: the tail is renderer-owned. Their
-/// wiki file is the renderer's mirror (pinned byte-identical by the
-/// freshness gate), so an authored `## See also` there would be a hand
-/// edit fighting the renderer.
+/// Rule 4 on runtime-rendered pages: the renderer-generated tail ends
+/// the page with `## See also` and two to five relative Markdown links
+/// resolving to served pages. Duplicate and self-link checks are
+/// tail-local, so a fragment's contextual inline-code pointer may repeat
+/// a tail target; a hybrid fragment carries no authored `## See also`
+/// heading and no Markdown page link.
 #[test]
-fn runtime_pages_are_renderer_owned() {
+fn runtime_pages_end_with_a_resolving_see_also_tail() {
+    let mut runtime_pages = 0usize;
     for page in guide::PAGES {
-        let PageSource::Runtime { .. } = &page.source else {
+        let PageSource::Runtime { bytes } = &page.source else {
             continue;
         };
+        runtime_pages += 1;
         let text = wiki_text(page);
-        assert!(
-            !text.contains("## See also"),
-            "wiki/{}: a runtime-rendered page carries no authored See-also tail",
+        let lines: Vec<&str> = text.lines().collect();
+        let tail = lines
+            .iter()
+            .rfind(|line| line.starts_with("## "))
+            .unwrap_or_else(|| panic!("wiki/{}: the page has no section", page.wiki_path));
+        assert_eq!(
+            *tail, "## See also",
+            "wiki/{}: the last section must be `## See also`",
             page.wiki_path
         );
+        let head = lines
+            .iter()
+            .rposition(|line| *line == *tail)
+            .expect("the tail line is in the page");
+        let entries: Vec<&str> = lines[head + 1..]
+            .iter()
+            .map(|line| line.trim_end())
+            .filter(|line| !line.is_empty())
+            .collect();
+        assert!(
+            (2..=5).contains(&entries.len()),
+            "wiki/{}: `## See also` carries {} entries, the required range is 2–5",
+            page.wiki_path,
+            entries.len()
+        );
+        let mut targets = Vec::new();
+        for entry in &entries {
+            let Some(rest) = entry.strip_prefix("- [") else {
+                panic!(
+                    "wiki/{}: See-also entry {entry:?} is not a Markdown link list item",
+                    page.wiki_path
+                );
+            };
+            let Some((label, rest)) = rest.split_once("](") else {
+                panic!(
+                    "wiki/{}: See-also entry {entry:?} is not a Markdown link list item",
+                    page.wiki_path
+                );
+            };
+            let Some((target, description)) = rest.split_once(") — ") else {
+                panic!(
+                    "wiki/{}: See-also entry {entry:?} is not `- [Label](path) — description.`",
+                    page.wiki_path
+                );
+            };
+            assert!(
+                !label.is_empty() && description.ends_with('.'),
+                "wiki/{}: See-also entry {entry:?} must carry a label and a sentence \
+                 ending in a period",
+                page.wiki_path
+            );
+            let resolved = guide::resolve_link(page.wiki_path, target)
+                .unwrap_or_else(|error| panic!("wiki/{}: {error}", page.wiki_path))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "wiki/{}: See-also target {target:?} is not a relative page link",
+                        page.wiki_path
+                    )
+                });
+            assert_ne!(
+                resolved, page.uri,
+                "wiki/{}: See-also entry {entry:?} links to the page itself",
+                page.wiki_path
+            );
+            assert!(
+                !targets.contains(&resolved),
+                "wiki/{}: See-also target {resolved:?} is duplicated in the tail",
+                page.wiki_path
+            );
+            targets.push(resolved);
+        }
+        if let nask_core::guide::RuntimeBytes::Hybrid { authored, .. } = bytes {
+            assert!(
+                !authored.contains("## See also"),
+                "wiki/{}: the hybrid fragment carries an authored `## See also` heading",
+                page.wiki_path
+            );
+            for target in guide::link_targets(authored) {
+                let resolved = guide::resolve_link(page.wiki_path, &target)
+                    .unwrap_or_else(|error| panic!("wiki/{}: {error}", page.wiki_path));
+                assert!(
+                    resolved.is_none(),
+                    "wiki/{}: the hybrid fragment carries a Markdown page link {target:?}",
+                    page.wiki_path
+                );
+            }
+        }
     }
+    assert!(
+        runtime_pages >= 1,
+        "the registry must keep at least one runtime-rendered page"
+    );
 }
 
 /// Rule 5, the absence rows that are cheaply checkable: no frontmatter
