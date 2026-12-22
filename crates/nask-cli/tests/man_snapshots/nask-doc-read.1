@@ -8,7 +8,7 @@ nask\-doc\-read \- Numbered read surface for the edit loop: 1\-based lines in fu
 .SH DESCRIPTION
 Numbered read surface for the edit loop: 1\-based lines in full\-document coordinates with a `version:` token binding a subsequent edit batch.
 .PP
-Returns byte\-exact text plus its terminator marker, the deepest `section:` path, and the `protected:` flag. The default read mode (`mode:lines`) caps at 2,048 lines; `\-\-range LO HI` slices larger docs; `\-\-all` reveals the hidden managed surface (History/Comments sections and managed frontmatter fields), each flagged `protected`.
+Returns the numbered lines with their terminator marker, the deepest `section:` path, and the `protected:` flag. Text is byte\-exact except where a line is capped: numbered lines are capped at 2,000 characters per line, so a longer line carries `text_truncated: true` in JSON and a `[truncated]` marker in human output while edits still address the original text. The default read mode (`mode:lines`) caps at 2,048 lines; `\-\-range LO HI` lifts the line cap only; `\-\-all` reveals the hidden managed surface (History/Comments sections and managed frontmatter fields), each flagged `protected`. A file over about 1 MiB still reads and carries a size note on stderr; an empty file or a whitespace\-only file carries its own note. `nask read \-\-mode markdown` returns the uncapped canonical text.
 .PP
 This is the doc\-scoped alias of the unified `read` surface: the id, stem or path resolves within the doc family, as `doc show` and every other `doc` command does, so a name a document holds is never served as another kind. The numbered read, version token, protected flags and `\-\-all`/`\-\-range` semantics are shared with `nask read`, which is the kind\-agnostic surface and keeps the full precedence.
 .SH OPTIONS
@@ -17,7 +17,7 @@ This is the doc\-scoped alias of the unified `read` surface: the id, stem or pat
 Numbered line listing — the explicit spelling of the default `mode:lines` read
 .TP
 \fB\-\-range\fR \fI<LO>\fR\fI \fR\fI<HI>\fR
-1\-based inclusive line range in full\-document coordinates (e.g. `\-\-range 1 100`); disables the 2,048\-line cap
+1\-based inclusive line range in full\-document coordinates (e.g. `\-\-range 1 100`); disables the 2,048\-line cap only; the 2,000\-character per\-line cap remains; use `nask read \-\-mode markdown` for the uncapped canonical text
 .TP
 \fB\-\-all\fR
 Include hidden protected lines (managed History/Comments sections and managed frontmatter fields), each flagged `protected`

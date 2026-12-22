@@ -107,27 +107,37 @@ pub enum Commands {
     /// field rides only when it is not LF (absent means `"\n"`), the
     /// deepest `section:` path only when it changes (absent carries the
     /// previous value forward), and the `protected:` flag only when
-    /// true. The default read caps at 2,048 lines; `--range LO HI`
-    /// slices larger targets; `--all` reveals the hidden managed surface
-    /// (History/Comments sections and managed frontmatter fields), each
-    /// flagged `protected`; `--map-free` omits the section map from the
-    /// payload (`full` and `slice` modes); `--mode markdown` prints the
-    /// canonical document text verbatim on stdout (no `target:` /
-    /// `version:` trailers) for file capture; `--mode version` prints
-    /// the bare token line, so `nask read <target> --mode version |
-    /// nask edit <target> --expect-version -` composes. Every
-    /// version-returning
-    /// mode (`full`, `map`, `slice`, `markdown`, `integrity`) serves
-    /// the current version token; `edit`
-    /// compares it against the target's current content, and a stale
-    /// token rejects loudly. `neighbors` and `path` are traversal views
-    /// and serve NO version (their payloads carry the graph shape only).
-    /// The `meta` view serves docs and live issues; `section` and
-    /// `table` serve docs, live and archived issues, and plain
-    /// Markdown; `links` serves the graph's node kinds (doc, live and
-    /// archived issue); `toc` serves doc targets only (a non-doc target
-    /// has no auto-TOC subject). These are MCP-face views of the `read`
-    /// tool (this CLI face covers the file-target modes).
+    /// true. Numbered lines are capped at 2,000 characters per line: a
+    /// capped line carries `text_truncated: true` in JSON and a
+    /// `[truncated]` marker in human output, while edits still address
+    /// the original text. The default read caps at 2,048 lines;
+    /// `--range LO HI` and a section slice lift the line cap only, while
+    /// the 2,000-character per-line cap remains. `--all` reveals the
+    /// hidden managed surface (History/Comments sections and managed
+    /// frontmatter fields), each flagged `protected`; `--map-free` omits
+    /// the section map from the payload (`full` and `slice` modes);
+    /// `--mode markdown` returns the uncapped canonical document text
+    /// verbatim on stdout (no `target:` / `version:` trailers) for file
+    /// capture; `--mode version` prints the bare token line, so `nask
+    /// read <target> --mode version | nask edit <target> --expect-version
+    /// -` composes. JSON reports `text_truncated` per capped line,
+    /// `truncated` when the line cap applies, `lines_shown` for the
+    /// lines served, and full-payload `line_truncations` when nonzero; a
+    /// slice payload carries the per-line flag on each capped line and
+    /// no aggregate count field. A file over about 1 MiB still reads and
+    /// carries a size note on stderr; an empty file or a whitespace-only
+    /// file carries its own note. Every version-returning mode (`full`,
+    /// `map`, `slice`, `markdown`, `version`, `integrity`) serves the
+    /// current version token; `edit` compares it against the target's
+    /// current content, and a stale token rejects loudly. `neighbors`
+    /// and `path` are traversal views and serve NO version (their
+    /// payloads carry the graph shape only). The `meta` view serves docs
+    /// and live issues; `section` and `table` serve docs, live and
+    /// archived issues, and plain Markdown; `links` serves the graph's
+    /// node kinds (doc, live and archived issue); `toc` serves doc
+    /// targets only (a non-doc target has no auto-TOC subject). These
+    /// are MCP-face views of the `read` tool (this CLI face covers the
+    /// file-target modes).
     //
     // Stays CLI-local (see params.rs / mcp ReadArgs) — field help texts
     // differ per frontend by design.
@@ -137,8 +147,8 @@ pub enum Commands {
         /// vault.
         target: String,
         /// 1-based inclusive line range in full-document coordinates
-        /// (e.g. `--range 1 100`); disables the 2,048-line cap. `full`
-        /// and `slice` modes.
+        /// (e.g. `--range 1 100`); disables the 2,048-line cap only; the
+        /// 2,000-character per-line cap remains. `full` and `slice` modes.
         #[arg(long, num_args = 2, value_names = ["LO", "HI"])]
         range: Option<Vec<usize>>,
         /// Include hidden protected lines (managed History/Comments
@@ -1103,12 +1113,19 @@ pub enum DocCommands {
     /// full-document coordinates with a `version:` token binding a
     /// subsequent edit batch.
     ///
-    /// Returns byte-exact text plus its terminator marker, the deepest
-    /// `section:` path, and the `protected:` flag. The default read
-    /// mode (`mode:lines`) caps at 2,048 lines; `--range LO HI` slices
-    /// larger docs; `--all` reveals the hidden managed surface
-    /// (History/Comments sections and managed frontmatter fields), each
-    /// flagged `protected`.
+    /// Returns the numbered lines with their terminator marker, the
+    /// deepest `section:` path, and the `protected:` flag. Text is
+    /// byte-exact except where a line is capped: numbered lines are
+    /// capped at 2,000 characters per line, so a longer line carries
+    /// `text_truncated: true` in JSON and a `[truncated]` marker in
+    /// human output while edits still address the original text. The
+    /// default read mode (`mode:lines`) caps at 2,048 lines; `--range LO
+    /// HI` lifts the line cap only; `--all` reveals the hidden managed
+    /// surface (History/Comments sections and managed frontmatter
+    /// fields), each flagged `protected`. A file over about 1 MiB still
+    /// reads and carries a size note on stderr; an empty file or a
+    /// whitespace-only file carries its own note. `nask read --mode
+    /// markdown` returns the uncapped canonical text.
     ///
     /// This is the doc-scoped alias of the unified `read` surface: the
     /// id, stem or path resolves within the doc family, as `doc show`
@@ -1125,7 +1142,9 @@ pub enum DocCommands {
         #[arg(long)]
         numbered: bool,
         /// 1-based inclusive line range in full-document coordinates
-        /// (e.g. `--range 1 100`); disables the 2,048-line cap
+        /// (e.g. `--range 1 100`); disables the 2,048-line cap only; the
+        /// 2,000-character per-line cap remains; use `nask read --mode
+        /// markdown` for the uncapped canonical text
         #[arg(long, num_args = 2, value_names = ["LO", "HI"])]
         range: Option<Vec<usize>>,
         /// Include hidden protected lines (managed History/Comments
@@ -2059,12 +2078,18 @@ pub enum IssueCommands {
     /// reference that names only a document is refused by name. The
     /// numbered read, version token, protected flags and `--all`/`--range`
     /// semantics are shared with `nask read`, which is the kind-agnostic
-    /// surface and keeps the full precedence.
+    /// surface and keeps the full precedence. The shared limits apply:
+    /// 2,048 lines by default, 2,000 characters per line, and warn-only
+    /// size (over about 1 MiB) and empty/whitespace notes on stderr;
+    /// `--range LO HI` lifts the line cap only, and `nask read --mode
+    /// markdown` returns the uncapped canonical text.
     Read {
         /// Issue id
         id: String,
         /// 1-based inclusive line range in full-document coordinates
-        /// (e.g. `--range 1 100`); disables the 2,048-line cap
+        /// (e.g. `--range 1 100`); disables the 2,048-line cap only; the
+        /// 2,000-character per-line cap remains; use `nask read --mode
+        /// markdown` for the uncapped canonical text
         #[arg(long, num_args = 2, value_names = ["LO", "HI"])]
         range: Option<Vec<usize>>,
         /// Include hidden protected lines (managed History/Comments

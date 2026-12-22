@@ -10399,6 +10399,224 @@ fn read_mode_version_prints_the_bare_token_and_composes_with_expect_version() {
 }
 
 #[test]
+fn slice_long_line_reports_truncation() {
+    // A slice's capped lines carry the same inline marker as the full
+    // view, plus a stderr note naming the markdown mode as the uncapped
+    // recovery. JSON carries the per-line flag without an aggregate
+    // count on the slice payload.
+    let dir = temp_dir("slice-long-line-truncation");
+    init_ok(&dir);
+    let long_line = "x".repeat(2_500);
+    let doc_path = create_doc_via_stdin(
+        &dir,
+        "Long Line Slice",
+        &format!("# Long Line Slice\n\n{long_line}\n"),
+    );
+    let file_text = fs::read_to_string(&doc_path).unwrap();
+    let line_no = file_text
+        .lines()
+        .position(|line| line == long_line)
+        .expect("the long line is in the created doc")
+        + 1;
+    let range = line_no.to_string();
+
+    let slice = nask()
+        .current_dir(&dir)
+        .args([
+            "read",
+            "long-line-slice",
+            "--mode",
+            "slice",
+            "--range",
+            range.as_str(),
+            range.as_str(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        slice.status.success(),
+        "slice long line: {}",
+        String::from_utf8_lossy(&slice.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&slice.stdout);
+    assert!(
+        stdout.contains(&format!("|{} [truncated]", "x".repeat(2_000))),
+        "the capped line carries the marker after the 2,000-character text: {stdout}"
+    );
+    assert!(
+        !stdout.contains(&"x".repeat(2_001)),
+        "the slice never serves more than 2,000 characters of the line: {stdout}"
+    );
+    let stderr = String::from_utf8_lossy(&slice.stderr);
+    assert!(
+        stderr.contains(
+            "note: 1 line(s) capped at 2000 chars ([truncated] marks each); \
+             use nask read --mode markdown for the uncapped canonical text"
+        ),
+        "the slice stderr note names the cap and the markdown recovery: {stderr}"
+    );
+
+    let json = nask()
+        .current_dir(&dir)
+        .args([
+            "read",
+            "long-line-slice",
+            "--mode",
+            "slice",
+            "--range",
+            range.as_str(),
+            range.as_str(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        json.status.success(),
+        "slice --json: {}",
+        String::from_utf8_lossy(&json.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(parsed["view"], "slice");
+    let capped = parsed["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|line| line["text_truncated"] == true)
+        .expect("the capped line carries text_truncated");
+    assert_eq!(
+        capped["text"].as_str().unwrap().chars().count(),
+        2_000,
+        "the JSON text is capped at 2,000 characters"
+    );
+    assert!(
+        parsed.get("line_truncations").is_none() && parsed.get("lines_shown").is_none(),
+        "the slice payload carries the per-line flag, not an aggregate count: {parsed}"
+    );
+
+    let markdown = nask()
+        .current_dir(&dir)
+        .args(["read", "long-line-slice", "--mode", "markdown"])
+        .output()
+        .unwrap();
+    assert!(
+        markdown.status.success(),
+        "markdown: {}",
+        String::from_utf8_lossy(&markdown.stderr)
+    );
+    let markdown_text = String::from_utf8_lossy(&markdown.stdout);
+    assert_eq!(
+        markdown_text.as_ref(),
+        file_text.as_str(),
+        "markdown returns the canonical text verbatim"
+    );
+    assert!(
+        markdown_text.contains(&long_line) && !markdown_text.contains("[truncated]"),
+        "markdown serves the whole line with no marker"
+    );
+
+    create_doc_via_stdin(&dir, "Short Line Doc", "# Short Line Doc\n\nshort body\n");
+    for args in [
+        vec![
+            "read",
+            "short-line-doc",
+            "--mode",
+            "slice",
+            "--range",
+            "1",
+            "2",
+        ],
+        vec!["read", "short-line-doc"],
+    ] {
+        let out = nask().current_dir(&dir).args(&args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "short read {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!stdout.contains("[truncated]"), "no marker: {stdout}");
+        assert!(
+            !stderr.contains("line(s) capped"),
+            "no capped note: {stderr}"
+        );
+    }
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn full_long_line_note_points_at_markdown() {
+    // The full view's per-line cap note points at the markdown mode for
+    // the uncapped text, never at `--range` paging, and the full JSON
+    // carries both the aggregate counters and the per-line flag.
+    let dir = temp_dir("full-long-line-note");
+    init_ok(&dir);
+    let long_line = "y".repeat(2_500);
+    create_doc_via_stdin(
+        &dir,
+        "Long Line Full",
+        &format!("# Long Line Full\n\n{long_line}\n"),
+    );
+
+    let full = nask()
+        .current_dir(&dir)
+        .args(["read", "long-line-full"])
+        .output()
+        .unwrap();
+    assert!(
+        full.status.success(),
+        "full long line: {}",
+        String::from_utf8_lossy(&full.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&full.stdout);
+    assert!(
+        stdout.contains(&format!("|{} [truncated]", "y".repeat(2_000))),
+        "the full view marks the capped line: {stdout}"
+    );
+    let stderr = String::from_utf8_lossy(&full.stderr);
+    assert!(
+        stderr.contains(
+            "note: 1 line(s) capped at 2000 chars ([truncated] marks each); \
+             use nask read --mode markdown for the uncapped canonical text"
+        ),
+        "the full note points at the markdown mode: {stderr}"
+    );
+    assert!(
+        !stderr.contains("narrower window") && !stderr.contains("use --range LO HI"),
+        "the per-line recovery never suggests paging with --range: {stderr}"
+    );
+
+    let json = nask()
+        .current_dir(&dir)
+        .args(["read", "long-line-full", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        json.status.success(),
+        "full --json: {}",
+        String::from_utf8_lossy(&json.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(parsed["line_truncations"], 1);
+    assert_eq!(
+        parsed["lines_shown"],
+        parsed["lines"].as_array().unwrap().len()
+    );
+    assert_eq!(parsed["truncated"], false);
+    assert!(
+        parsed["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| line["text_truncated"] == true),
+        "the full JSON marks the capped line: {parsed}"
+    );
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn unified_slice_section_addresses_slash_bearing_heading_titles() {
     // A heading whose TITLE contains a slash
     // (`## Design/Details`) has map path ["Design/Details"] — one
