@@ -17,7 +17,7 @@ Usage: nask vault info
        nask vault validate [OPTIONS] [PATH]...
        nask vault doctor [OPTIONS] [COMMAND]
        nask vault resources <COMMAND>
-       nask vault help [COMMAND]
+       nask vault help [COMMAND]...
 
 Options:
   -h, --help
@@ -150,6 +150,8 @@ List the served MCP resources — the CLI-only porcelain over the same listing t
 
 nask vault help:
 Print this message or the help of the given subcommand(s)
+  [COMMAND]...
+          Print help for the subcommand(s)
 
 ===== nask vault info =====
 Show vault facts: root path, doc/issue counts (with the `managed_paths:` register breakdown),
@@ -159,11 +161,8 @@ issue type map) — the CLI counterpart of the MCP `vault_info` tool (1:1 parity
 Usage: nask vault info
 
 Options:
-  -h, --help
-          Print help
-
-  -V, --version
-          Print version
+  -h, --help     Print help
+  -V, --version  Print version
 
 ===== nask vault overview =====
 Show the deterministic vault overview: doc-type and source counts, issue-status distribution,
@@ -193,11 +192,8 @@ Commands:
   help     Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help
-          Print help
-
-  -V, --version
-          Print version
+  -h, --help     Print help
+  -V, --version  Print version
 
 ===== nask vault index status =====
 Report the derived index state: built (with the document count), or the shared staleness hint naming
@@ -206,11 +202,8 @@ the rebuild command
 Usage: nask vault index status
 
 Options:
-  -h, --help
-          Print help
-
-  -V, --version
-          Print version
+  -h, --help     Print help
+  -V, --version  Print version
 
 ===== nask vault index rebuild =====
 Rebuild the full-text search index on demand.

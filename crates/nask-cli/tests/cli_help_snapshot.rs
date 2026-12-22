@@ -195,21 +195,32 @@ const VAULT_PATHS: &[&[&str]] = &[
     &["vault", "doctor", "fix"],
 ];
 
-/// Render the long help of one subtree into deterministic text.
+/// Render one subtree the way the live binary renders `nask <path> --help`.
 fn render_help(path: &[&str]) -> String {
-    let mut command = nask::cli_command();
-    // Pin wrapping so terminal size can never leak into the golden.
-    command = command.max_term_width(100);
-    command.build();
-    let mut node = command.clone();
+    let mut node = nask::cli_command().max_term_width(100);
+    let mut bin_name = String::from("nask");
     for segment in path {
+        // Build this level lazily as the parser does before descending, so
+        // command width and settings propagate without pre-expanding the
+        // auto `help` subcommand tree the way `Command::build()` does.
+        let _ = node.render_help();
         node = node
             .find_subcommand_mut(*segment)
             .unwrap_or_else(|| panic!("subtree {segment:?} must exist in the clap tree"))
             .clone();
+        write!(bin_name, " {segment}").expect("write to String cannot fail");
+        node = node.bin_name(bin_name.clone());
     }
-    node.build();
-    node.render_long_help().to_string()
+    let short_help = node.render_help();
+    let has_long_help = node
+        .get_arguments()
+        .find(|arg| arg.get_id() == "help")
+        .is_some_and(|arg| arg.get_long_help().is_some());
+    if has_long_help {
+        node.render_long_help().to_string()
+    } else {
+        short_help.to_string()
+    }
 }
 
 fn compose(label: &str, paths: &[&[&str]]) -> String {
@@ -229,12 +240,42 @@ fn compose(label: &str, paths: &[&[&str]]) -> String {
     // blank lines inside
     // wrapped arg help plus one final blank line; both are render
     // noise, not grammar.
-    let trimmed: String = out
+    normalize_help(&out)
+}
+
+/// Strip trailing whitespace per line and collapse the EOF to exactly one
+/// newline — the hook-clean shape every golden section is stored in.
+fn normalize_help(text: &str) -> String {
+    let trimmed: String = text
         .lines()
         .map(str::trim_end)
         .collect::<Vec<_>>()
         .join("\n");
     trimmed.trim_end().to_string() + "\n"
+}
+
+/// One `nask <path>` section body, normalised the way the golden stores it.
+fn golden_section(golden: &str, path: &[&str]) -> String {
+    let header = format!("===== nask {} =====", path.join(" "));
+    let mut found = false;
+    let mut body = String::new();
+    for line in golden.lines() {
+        if found {
+            if line.starts_with("===== nask ") && line.ends_with(" =====") {
+                break;
+            }
+            body.push_str(line);
+            body.push('\n');
+        } else if line == header {
+            found = true;
+        }
+    }
+    assert!(
+        found,
+        "golden must carry a section for `nask {}`",
+        path.join(" ")
+    );
+    normalize_help(&body)
 }
 
 #[test]
@@ -410,4 +451,56 @@ fn root_help_first_page_is_user_facing_only() {
             "first page leaks dev-surface text {fragment:?}:\n{help}"
         );
     }
+}
+
+/// The golden sections must match what the built binary prints for
+/// `nask <path> --help` — the live parsing and help-selection path, not
+/// the test renderer.
+#[test]
+fn live_help_matches_every_frozen_path() {
+    const GOLDENS: [(&str, &str, &[&[&str]]); 6] = [
+        ("frontmatter family", SLICE1_GOLDEN, SLICE1_PATHS),
+        ("link family", SLICE2_GOLDEN, SLICE2_PATHS),
+        ("block-elements families", SLICE3_GOLDEN, SLICE3_PATHS),
+        ("relationships families", SLICE4_GOLDEN, SLICE4_PATHS),
+        ("root and restructured commands", ROOT_GOLDEN, ROOT_PATHS),
+        ("vault umbrella family", VAULT_GOLDEN, VAULT_PATHS),
+    ];
+    // Regeneration rewrites the goldens while tests run in parallel; the
+    // parity check runs on the regenerated files in the clean re-run.
+    if std::env::var(REGEN_ENV).is_ok_and(|v| v == "1") {
+        return;
+    }
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOTS_DIR);
+    let mut seen = std::collections::BTreeSet::new();
+
+    for (label, golden_file, paths) in GOLDENS {
+        let golden = std::fs::read_to_string(dir.join(golden_file))
+            .unwrap_or_else(|error| panic!("read {golden_file}: {error}"));
+        for path in paths {
+            let key = path.join(" ");
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            let expected = golden_section(&golden, path);
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_nask"))
+                .current_dir(std::env::temp_dir())
+                .env_remove("NASK_VAULT")
+                .args(*path)
+                .arg("--help")
+                .output()
+                .unwrap_or_else(|error| panic!("spawn nask {key} --help: {error}"));
+            assert!(
+                output.status.success(),
+                "`nask {key} --help` failed ({label}): {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let live = normalize_help(&String::from_utf8_lossy(&output.stdout));
+            assert_eq!(
+                expected, live,
+                "live `nask {key} --help` diverged from {golden_file} ({label})"
+            );
+        }
+    }
+    assert_eq!(seen.len(), 103, "every unique frozen path is compared");
 }

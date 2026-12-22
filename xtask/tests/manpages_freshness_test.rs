@@ -36,10 +36,47 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
+/// Count every command node that renders a man page: the node itself plus
+/// its non-hidden, non-help subcommands.
+fn command_node_count(command: &clap::Command) -> usize {
+    1 + command
+        .get_subcommands()
+        .filter(|subcommand| !subcommand.is_hide_set() && subcommand.get_name() != "help")
+        .map(command_node_count)
+        .sum::<usize>()
+}
+
 #[test]
 fn man_pages_match_the_live_cli_render() {
     if let Err(report) = xtask::manpages::check_outputs(&repo_root()) {
         panic!("{report}");
+    }
+}
+
+#[test]
+fn no_man_page_references_the_help_pseudo_command() {
+    let pages = xtask::manpages::outputs();
+    let mut tree = nask::cli_command();
+    tree.build();
+    assert_eq!(
+        pages.len(),
+        command_node_count(&tree),
+        "one page per non-help command node"
+    );
+
+    for page in &pages {
+        assert!(
+            !page.path.ends_with("-help.1"),
+            "the auto help subcommand must not get a page: {}",
+            page.path
+        );
+        let text = std::str::from_utf8(&page.bytes)
+            .unwrap_or_else(|error| panic!("{} is not UTF-8: {error}", page.path));
+        assert!(
+            !text.contains("-help(1)"),
+            "{} references the auto help subcommand",
+            page.path
+        );
     }
 }
 

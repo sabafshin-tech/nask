@@ -9056,6 +9056,11 @@ fn doc_codeblock_add_requires_language_on_the_surface() {
         help_text.contains("makefile"),
         "help must list the valid languages: {help_text}"
     );
+    let unwrapped_help = help_text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        unwrapped_help.contains("after parsing") && unwrapped_help.contains("parse time"),
+        "help must distinguish the runtime MD040 requirement from the parse-time value check: {help_text}"
+    );
 
     // Without --lang: loud error naming MD040 + the curated list. Pass
     // a valid --version (the same one a caller would have from a prior
@@ -33180,4 +33185,455 @@ fn resource_get_rejects_invalid_template_names() {
     );
     fs::remove_dir_all(&dir).ok();
     fs::remove_dir_all(&outside).ok();
+}
+
+// ---------------------------------------------------------------------------
+// CLI grammar: section-path argument requiredness
+// ---------------------------------------------------------------------------
+
+#[test]
+fn strict_doc_element_leaves_require_a_section_path_at_parse_time() {
+    // Other required arguments are supplied so `<PATH>...` is the only
+    // missing argument on every leaf.
+    let cases: &[(&str, &[&str])] = &[
+        (
+            "doc section delete",
+            &[
+                "doc",
+                "section",
+                "delete",
+                "some-doc",
+                "--expect-version",
+                "sha256:x",
+            ],
+        ),
+        ("doc table rows", &["doc", "table", "rows", "some-doc"]),
+        (
+            "doc table insert-row",
+            &["doc", "table", "insert-row", "some-doc", "--row", "cell"],
+        ),
+        (
+            "doc table insert-column",
+            &[
+                "doc",
+                "table",
+                "insert-column",
+                "some-doc",
+                "--expect-version",
+                "sha256:x",
+                "--header",
+                "H",
+                "--value",
+                "cell",
+            ],
+        ),
+        (
+            "doc item add",
+            &["doc", "item", "add", "some-doc", "--item", "line"],
+        ),
+        (
+            "doc callout add",
+            &[
+                "doc", "callout", "add", "some-doc", "--kind", "NOTE", "--text", "hi",
+            ],
+        ),
+        (
+            "doc link edit",
+            &[
+                "doc",
+                "link",
+                "edit",
+                "some-doc",
+                "--expect-version",
+                "sha256:x",
+                "--index",
+                "1",
+            ],
+        ),
+        (
+            "doc link remove",
+            &[
+                "doc",
+                "link",
+                "remove",
+                "some-doc",
+                "--expect-version",
+                "sha256:x",
+                "--index",
+                "1",
+            ],
+        ),
+        ("doc link list", &["doc", "link", "list", "some-doc"]),
+        (
+            "doc wikilink add",
+            &["doc", "wikilink", "add", "some-doc", "--target", "Other"],
+        ),
+        (
+            "doc wikilink edit",
+            &[
+                "doc",
+                "wikilink",
+                "edit",
+                "some-doc",
+                "--expect-version",
+                "sha256:x",
+                "--index",
+                "1",
+            ],
+        ),
+        (
+            "doc wikilink remove",
+            &[
+                "doc",
+                "wikilink",
+                "remove",
+                "some-doc",
+                "--expect-version",
+                "sha256:x",
+                "--index",
+                "1",
+            ],
+        ),
+        (
+            "doc wikilink list",
+            &["doc", "wikilink", "list", "some-doc"],
+        ),
+    ];
+    for (label, args) in cases {
+        let out = nask().args(args.iter().copied()).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{label} without a path must exit 2: {stderr}"
+        );
+        assert!(
+            stderr.contains("Usage:"),
+            "{label} must fail at clap parse time with usage: {stderr}"
+        );
+        assert!(
+            stderr.contains("<PATH>..."),
+            "{label} usage must name the missing <PATH>...: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn doc_link_list_without_path_is_a_clap_usage_error() {
+    let dir = temp_dir("doc-link-list-missing-path");
+    init_ok(&dir);
+    create_doc_with_body(
+        &dir,
+        "doc",
+        "Link list",
+        "# Link list\n\n## Summary\n\ns\n\n## Related\n\nr\n",
+    );
+    let out = nask()
+        .current_dir(&dir)
+        .args(["doc", "link", "list", "link-list"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "doc link list without a path must exit 2: {stderr}"
+    );
+    assert!(
+        stderr.contains("Usage:") && stderr.contains("<PATH>..."),
+        "the clap usage must name the missing path: {stderr}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_link_add_requires_path_unless_related_opt_out() {
+    let dir = temp_dir("doc-link-add-path");
+    init_ok(&dir);
+    create_doc_with_body(
+        &dir,
+        "doc",
+        "Link add",
+        "# Link add\n\n## Summary\n\ns\n\n## Related\n\nr\n",
+    );
+    let version = read_doc_version(&dir, "link-add");
+    let related = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "link",
+            "add",
+            "link-add",
+            "--expect-version",
+            &version,
+            "--label",
+            "Example",
+            "--uri",
+            "https://example.com",
+            "--related",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        related.status.success(),
+        "--related is the documented path opt-out: {}",
+        String::from_utf8_lossy(&related.stderr)
+    );
+
+    let version = read_doc_version(&dir, "link-add");
+    let conflict = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "link",
+            "add",
+            "link-add",
+            "--expect-version",
+            &version,
+            "--label",
+            "Bad",
+            "--uri",
+            "https://example.com",
+            "--related",
+            "Summary",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&conflict.stderr);
+    assert_eq!(
+        conflict.status.code(),
+        Some(2),
+        "--related with a path must be rejected: {stderr}"
+    );
+    assert!(
+        stderr.contains("no heading path allowed"),
+        "the placement guard owns the conflict: {stderr}"
+    );
+
+    let version = read_doc_version(&dir, "link-add");
+    let missing = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "link",
+            "add",
+            "link-add",
+            "--expect-version",
+            &version,
+            "--label",
+            "Missing",
+            "--uri",
+            "https://example.com",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&missing.stderr);
+    assert_eq!(
+        missing.status.code(),
+        Some(2),
+        "a link add without --related needs a path: {stderr}"
+    );
+    assert!(
+        stderr.contains("Usage:") && stderr.contains("<PATH>..."),
+        "the missing path must be a clap usage error: {stderr}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_section_add_path_contract_is_stated_and_keeps_end_opt_out() {
+    let help = nask()
+        .args(["doc", "section", "add", "--help"])
+        .output()
+        .unwrap();
+    assert!(
+        help.status.success(),
+        "section add --help: {}",
+        String::from_utf8_lossy(&help.stderr)
+    );
+    let help_text = String::from_utf8_lossy(&help.stdout);
+    let unwrapped = help_text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        unwrapped.contains("only path-free form"),
+        "help must name the path-free form: {help_text}"
+    );
+    assert!(
+        unwrapped.contains("exit 2"),
+        "help must state the missing-path consequence: {help_text}"
+    );
+
+    let dir = temp_dir("section-add-position-end");
+    init_ok(&dir);
+    create_doc_with_body(
+        &dir,
+        "doc",
+        "Section position",
+        "# Section position\n\nintro\n",
+    );
+    let version = read_doc_version(&dir, "section-position");
+    let end = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "section",
+            "add",
+            "section-position",
+            "--expect-version",
+            &version,
+            "--content",
+            "## Appendix\n\nx\n",
+            "--position",
+            "end",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        end.status.success(),
+        "--position end needs no path: {}",
+        String::from_utf8_lossy(&end.stderr)
+    );
+
+    let version = read_doc_version(&dir, "section-position");
+    for position in [None, Some("after")] {
+        let mut command = nask();
+        command.current_dir(&dir).args([
+            "doc",
+            "section",
+            "add",
+            "section-position",
+            "--expect-version",
+            &version,
+            "--content",
+            "## Missing\n\ny\n",
+        ]);
+        if let Some(position) = position {
+            command.args(["--position", position]);
+        }
+        let out = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "a path-free add outside end must exit 2 ({position:?}): {stderr}"
+        );
+        assert!(
+            stderr.contains("a section path is required"),
+            "the runtime rejection names the empty path ({position:?}): {stderr}"
+        );
+    }
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_section_move_requires_from_and_to_at_parse_time() {
+    let dir = temp_dir("section-move-required");
+    init_ok(&dir);
+    create_doc_with_body(
+        &dir,
+        "doc",
+        "Section move",
+        "# Root\n\n## Alpha\n\na\n\n## Beta\n\nb\n",
+    );
+    let version = read_doc_version(&dir, "section-move");
+
+    let missing_to = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "section",
+            "move",
+            "section-move",
+            "--expect-version",
+            &version,
+            "--from",
+            "Alpha",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&missing_to.stderr);
+    assert_eq!(
+        missing_to.status.code(),
+        Some(2),
+        "section move without --to must exit 2: {stderr}"
+    );
+    assert!(
+        stderr.contains("Usage:") && stderr.contains("--to"),
+        "the clap usage must name the missing --to: {stderr}"
+    );
+
+    let missing_from = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "section",
+            "move",
+            "section-move",
+            "--expect-version",
+            &version,
+            "--to",
+            "Beta",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&missing_from.stderr);
+    assert_eq!(
+        missing_from.status.code(),
+        Some(2),
+        "section move without --from must exit 2: {stderr}"
+    );
+    assert!(
+        stderr.contains("Usage:") && stderr.contains("--from"),
+        "the clap usage must name the missing --from: {stderr}"
+    );
+
+    let moved = nask()
+        .current_dir(&dir)
+        .args([
+            "doc",
+            "section",
+            "move",
+            "section-move",
+            "--expect-version",
+            &version,
+            "--from",
+            "Beta",
+            "--to",
+            "Alpha",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        moved.status.success(),
+        "both repeated options present must parse and run: {}",
+        String::from_utf8_lossy(&moved.stderr)
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn doc_section_read_without_path_still_prints_the_whole_document() {
+    let dir = temp_dir("section-read-root");
+    init_ok(&dir);
+    create_doc_with_body(
+        &dir,
+        "doc",
+        "Section read root",
+        "# Section read root\n\nbody-text\n",
+    );
+    let out = nask()
+        .current_dir(&dir)
+        .args(["doc", "section", "read", "section-read-root"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "path-free section read must stay valid: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("body-text"),
+        "path-free section read prints the whole document: {stdout}"
+    );
+    fs::remove_dir_all(&dir).ok();
 }

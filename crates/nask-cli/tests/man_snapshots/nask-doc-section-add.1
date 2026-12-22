@@ -38,6 +38,6 @@ Print version
 Doc id, file stem, or path under docs/
 .TP
 [\fIPATH\fR]
-Heading path segments of the section to insert after (required with `after`; errors when the path resolves to nothing)
+Heading path segments of the section to insert after. Required with `after` (the default) and when `\-\-position` is absent; `\-\-position end` is the only path\-free form; a missing path outside `end` is rejected with exit 2; errors when the path resolves to nothing
 .SH VERSION
 v0.0.0

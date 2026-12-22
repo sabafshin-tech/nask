@@ -17,11 +17,8 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help
-          Print help
-
-  -V, --version
-          Print version
+  -h, --help     Print help
+  -V, --version  Print version
 
 ===== nask doc link add =====
 Add a `[label](uri)` link at the end of the section, or into the `## Related` section with --related
@@ -30,34 +27,26 @@ Add a `[label](uri)` link at the end of the section, or into the `## Related` se
 Usage: nask doc link add [OPTIONS] --label <LABEL> --uri <URI> <ID> [PATH]...
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
-
-  [PATH]...
-          Heading path segments of the target section
+  <ID>       Doc id, file stem, or path under docs/
+  [PATH]...  Heading path segments of the target section (required unless `--related` is set)
 
 Options:
       --expect-version <EXPECT_VERSION>
           Expect-version token for the doc's current bytes. Optional for this operation: without a
           token the write proceeds safely on its own; if you supply one it is still enforced, so a
           stale token is rejected loudly
-
       --label <LABEL>
           Link label (single line, no brackets)
-
       --uri <URI>
           Link destination: an `http(s)://` URL or a path that resolves to an existing doc or issue
           — a vault-root-relative path like `docs/foo.md`, or the canonical source-relative form
           (`./foo.md`, `../family/foo.md`). The written link uses the canonical source-relative
           form; self-links are rejected
-
       --related
           Add to the `## Related` section instead (created at the end of the doc when missing);
           mutually exclusive with `path`
-
   -h, --help
           Print help
-
   -V, --version
           Print version
 
@@ -65,80 +54,60 @@ Options:
 Replace the label and/or uri of link n (1-based within the section); changed fields are validated
 like `add`
 
-Usage: nask doc link edit [OPTIONS] --expect-version <EXPECT_VERSION> --index <INDEX> <ID> [PATH]...
+Usage: nask doc link edit [OPTIONS] --expect-version <EXPECT_VERSION> --index <INDEX> <ID> <PATH>...
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
-
-  [PATH]...
-          Heading path segments of the target section
+  <ID>       Doc id, file stem, or path under docs/
+  <PATH>...  Heading path segments of the target section
 
 Options:
       --expect-version <EXPECT_VERSION>
           Expect-version token for the doc's current bytes (mandatory — any surface that serves it
           works; a stale token rejects loudly)
-
       --index <INDEX>
           1-based link index within the section
-
       --label <LABEL>
           New label
-
       --uri <URI>
           New uri (validated like `nask doc link add`; written in the canonical source-relative
           form)
-
   -h, --help
           Print help
-
   -V, --version
           Print version
 
 ===== nask doc link remove =====
 Remove link n (1-based within the section); a line left blank by the removal is dropped
 
-Usage: nask doc link remove --expect-version <EXPECT_VERSION> --index <INDEX> <ID> [PATH]...
+Usage: nask doc link remove --expect-version <EXPECT_VERSION> --index <INDEX> <ID> <PATH>...
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
-
-  [PATH]...
-          Heading path segments of the target section
+  <ID>       Doc id, file stem, or path under docs/
+  <PATH>...  Heading path segments of the target section
 
 Options:
       --expect-version <EXPECT_VERSION>
           Expect-version token for the doc's current bytes (mandatory — any surface that serves it
           works; a stale token rejects loudly)
-
       --index <INDEX>
           1-based link index within the section
-
   -h, --help
           Print help
-
   -V, --version
           Print version
 
 ===== nask doc link list =====
 List the section's links (index, label, uri)
 
-Usage: nask doc link list <ID> [PATH]...
+Usage: nask doc link list <ID> <PATH>...
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
-
-  [PATH]...
-          Heading path segments of the target section
+  <ID>       Doc id, file stem, or path under docs/
+  <PATH>...  Heading path segments of the target section
 
 Options:
-  -h, --help
-          Print help
-
-  -V, --version
-          Print version
+  -h, --help     Print help
+  -V, --version  Print version
 
 ===== nask doc wikilink =====
 Wikilink operations on a doc (add, edit, remove, list)
@@ -155,40 +124,30 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help
-          Print help
-
-  -V, --version
-          Print version
+  -h, --help     Print help
+  -V, --version  Print version
 
 ===== nask doc wikilink add =====
 Add a `[[target]]` / `[[target|alias]]` link at the end of the section
 
-Usage: nask doc wikilink add [OPTIONS] --target <TARGET> <ID> [PATH]...
+Usage: nask doc wikilink add [OPTIONS] --target <TARGET> <ID> <PATH>...
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
-
-  [PATH]...
-          Heading path segments of the target section
+  <ID>       Doc id, file stem, or path under docs/
+  <PATH>...  Heading path segments of the target section
 
 Options:
       --expect-version <EXPECT_VERSION>
           Expect-version token for the doc's current bytes. Optional for this operation: without a
           token the write proceeds safely on its own; if you supply one it is still enforced, so a
           stale token is rejected loudly
-
       --target <TARGET>
           Link target (must resolve to a doc or issue in the vault, exact path or stem match;
           self-links are rejected)
-
       --alias <ALIAS>
           Optional alias shown in place of the target
-
   -h, --help
           Print help
-
   -V, --version
           Print version
 
@@ -196,76 +155,56 @@ Options:
 Replace the target and/or alias of wikilink n (1-based within the section); --alias "" clears the
 alias
 
-Usage: nask doc wikilink edit [OPTIONS] --expect-version <EXPECT_VERSION> --index <INDEX> <ID> [PATH]...
+Usage: nask doc wikilink edit [OPTIONS] --expect-version <EXPECT_VERSION> --index <INDEX> <ID> <PATH>...
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
-
-  [PATH]...
-          Heading path segments of the target section
+  <ID>       Doc id, file stem, or path under docs/
+  <PATH>...  Heading path segments of the target section
 
 Options:
       --expect-version <EXPECT_VERSION>
           Expect-version token for the doc's current bytes (mandatory — any surface that serves it
           works; a stale token rejects loudly)
-
       --index <INDEX>
           1-based wikilink index within the section
-
       --target <TARGET>
           New target (validated like `nask doc wikilink add`)
-
       --alias <ALIAS>
           New alias; an empty value clears the alias
-
   -h, --help
           Print help
-
   -V, --version
           Print version
 
 ===== nask doc wikilink remove =====
 Remove wikilink n (1-based within the section); a line left blank by the removal is dropped
 
-Usage: nask doc wikilink remove --expect-version <EXPECT_VERSION> --index <INDEX> <ID> [PATH]...
+Usage: nask doc wikilink remove --expect-version <EXPECT_VERSION> --index <INDEX> <ID> <PATH>...
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
-
-  [PATH]...
-          Heading path segments of the target section
+  <ID>       Doc id, file stem, or path under docs/
+  <PATH>...  Heading path segments of the target section
 
 Options:
       --expect-version <EXPECT_VERSION>
           Expect-version token for the doc's current bytes (mandatory — any surface that serves it
           works; a stale token rejects loudly)
-
       --index <INDEX>
           1-based wikilink index within the section
-
   -h, --help
           Print help
-
   -V, --version
           Print version
 
 ===== nask doc wikilink list =====
 List the section's wikilinks (index, target, alias)
 
-Usage: nask doc wikilink list <ID> [PATH]...
+Usage: nask doc wikilink list <ID> <PATH>...
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
-
-  [PATH]...
-          Heading path segments of the target section
+  <ID>       Doc id, file stem, or path under docs/
+  <PATH>...  Heading path segments of the target section
 
 Options:
-  -h, --help
-          Print help
-
-  -V, --version
-          Print version
+  -h, --help     Print help
+  -V, --version  Print version

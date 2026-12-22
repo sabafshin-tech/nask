@@ -1549,8 +1549,9 @@ pub enum CodeblockCommands {
         /// Mutually exclusive with `--section`.
         #[arg(long, conflicts_with = "section")]
         index: Option<usize>,
-        /// Block language — REQUIRED (MD040 requires a fence language;
-        /// see the list below, also enforced at parse time)
+        /// Block language — the requirement is enforced by the MD040
+        /// element guard after parsing; the curated value list is
+        /// validated at parse time
         #[arg(
             long,
             value_parser = PossibleValuesParser::new(CODEBLOCK_LANGS.iter().copied()),

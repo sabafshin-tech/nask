@@ -21,11 +21,8 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help
-          Print help
-
-  -V, --version
-          Print version
+  -h, --help     Print help
+  -V, --version  Print version
 
 ===== nask doc section read =====
 Print the section (heading + content, children included)
@@ -33,19 +30,13 @@ Print the section (heading + content, children included)
 Usage: nask doc section read <ID> [PATH]...
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
-
-  [PATH]...
-          Heading path segments (each segment is a heading title; a section's range includes its
-          children). Empty matches no section and errors
+  <ID>       Doc id, file stem, or path under docs/
+  [PATH]...  Heading path segments (each segment is a heading title; a section's range includes its
+             children). Empty matches no section and errors
 
 Options:
-  -h, --help
-          Print help
-
-  -V, --version
-          Print version
+  -h, --help     Print help
+  -V, --version  Print version
 
 ===== nask doc section add =====
 Add a section after the section named by the path (errors when the path matches nothing), or at the
@@ -58,32 +49,25 @@ last
 Usage: nask doc section add [OPTIONS] --content <CONTENT> <ID> [PATH]...
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
-
-  [PATH]...
-          Heading path segments of the section to insert after (required with `after`; errors when
-          the path resolves to nothing)
+  <ID>       Doc id, file stem, or path under docs/
+  [PATH]...  Heading path segments of the section to insert after. Required with `after` (the
+             default) and when `--position` is absent; `--position end` is the only path-free form;
+             a missing path outside `end` is rejected with exit 2; errors when the path resolves to
+             nothing
 
 Options:
       --expect-version <EXPECT_VERSION>
           Expect-version token for the doc's current bytes. Optional for this operation: without a
           token the write proceeds safely on its own; if you supply one it is still enforced, so a
           stale token is rejected loudly
-
       --content <CONTENT>
           Section content: must contain a heading; the level of its first heading is normalized to
           the derived level
-
       --position <POSITION>
           Where to insert: `after` the section named by `path` (default; errors when the path
-          resolves to nothing) or `end` of the document
-
-          [possible values: after, end]
-
+          resolves to nothing) or `end` of the document [possible values: after, end]
   -h, --help
           Print help
-
   -V, --version
           Print version
 
@@ -91,49 +75,39 @@ Options:
 Move a section (with all its children) after another section. Moving a section after itself is a
 no-op
 
-Usage: nask doc section move [OPTIONS] --expect-version <EXPECT_VERSION> <ID>
+Usage: nask doc section move --expect-version <EXPECT_VERSION> --from <SEGMENT> --to <SEGMENT> <ID>
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
+  <ID>  Doc id, file stem, or path under docs/
 
 Options:
       --expect-version <EXPECT_VERSION>
           Expect-version token for the doc's current bytes (mandatory — any surface that serves it
           works; a stale token rejects loudly)
-
       --from <SEGMENT>
           Heading path segments of the section to move (with its children)
-
       --to <SEGMENT>
           Heading path segments of the section to move after
-
   -h, --help
           Print help
-
   -V, --version
           Print version
 
 ===== nask doc section delete =====
 Delete a section (heading + content, children included)
 
-Usage: nask doc section delete --expect-version <EXPECT_VERSION> <ID> [PATH]...
+Usage: nask doc section delete --expect-version <EXPECT_VERSION> <ID> <PATH>...
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
-
-  [PATH]...
-          Heading path segments of the section to delete (with its children)
+  <ID>       Doc id, file stem, or path under docs/
+  <PATH>...  Heading path segments of the section to delete (with its children)
 
 Options:
       --expect-version <EXPECT_VERSION>
           Expect-version token for the doc's current bytes (mandatory — any surface that serves it
           works; a stale token rejects loudly)
-
   -h, --help
           Print help
-
   -V, --version
           Print version
 
@@ -151,57 +125,42 @@ Commands:
   help           Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help
-          Print help
-
-  -V, --version
-          Print version
+  -h, --help     Print help
+  -V, --version  Print version
 
 ===== nask doc table rows =====
 Print the first table in the section (header + data rows, display-width aligned)
 
-Usage: nask doc table rows <ID> [PATH]...
+Usage: nask doc table rows <ID> <PATH>...
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
-
-  [PATH]...
-          Heading path segments of the section containing the table
+  <ID>       Doc id, file stem, or path under docs/
+  <PATH>...  Heading path segments of the section containing the table
 
 Options:
-  -h, --help
-          Print help
-
-  -V, --version
-          Print version
+  -h, --help     Print help
+  -V, --version  Print version
 
 ===== nask doc table insert-row =====
 Append a row to the first table in the section and re-align all columns. A row identical to the
 current last row is a no-op
 
-Usage: nask doc table insert-row [OPTIONS] --row <CELL> <ID> [PATH]...
+Usage: nask doc table insert-row [OPTIONS] --row <CELL> <ID> <PATH>...
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
-
-  [PATH]...
-          Heading path segments of the section containing the table
+  <ID>       Doc id, file stem, or path under docs/
+  <PATH>...  Heading path segments of the section containing the table
 
 Options:
       --expect-version <EXPECT_VERSION>
           Expect-version token for the doc's current bytes. Optional for this operation: without a
           token the write proceeds safely on its own; if you supply one it is still enforced, so a
           stale token is rejected loudly
-
       --row <CELL>
           One cell per column (the table's column count); the row is appended after the last data
           row
-
   -h, --help
           Print help
-
   -V, --version
           Print version
 
@@ -209,29 +168,22 @@ Options:
 Append a column to the first table in the section and re-align all rows. A column whose header
 already exists is a no-op
 
-Usage: nask doc table insert-column --expect-version <EXPECT_VERSION> --header <HEADER> --value <CELL> <ID> [PATH]...
+Usage: nask doc table insert-column --expect-version <EXPECT_VERSION> --header <HEADER> --value <CELL> <ID> <PATH>...
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
-
-  [PATH]...
-          Heading path segments of the section containing the table
+  <ID>       Doc id, file stem, or path under docs/
+  <PATH>...  Heading path segments of the section containing the table
 
 Options:
       --expect-version <EXPECT_VERSION>
           Expect-version token for the doc's current bytes (mandatory — any surface that serves it
           works; a stale token rejects loudly)
-
       --header <HEADER>
           New column header (must not already exist in the table)
-
       --value <CELL>
           Exactly one cell per existing data row
-
   -h, --help
           Print help
-
   -V, --version
           Print version
 
@@ -246,42 +198,30 @@ Commands:
   help  Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help
-          Print help
-
-  -V, --version
-          Print version
+  -h, --help     Print help
+  -V, --version  Print version
 
 ===== nask doc item add =====
 Append `{bullet} {item}` to the last list in the section, or start a new list when the section has
 none
 
-Usage: nask doc item add [OPTIONS] --item <ITEM> <ID> [PATH]...
+Usage: nask doc item add [OPTIONS] --item <ITEM> <ID> <PATH>...
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
-
-  [PATH]...
-          Heading path segments of the target section
+  <ID>       Doc id, file stem, or path under docs/
+  <PATH>...  Heading path segments of the target section
 
 Options:
       --expect-version <EXPECT_VERSION>
           Expect-version token for the doc's current bytes. Optional for this operation: without a
           token the write proceeds safely on its own; if you supply one it is still enforced, so a
           stale token is rejected loudly
-
       --item <ITEM>
           Item text (single line; must not be empty)
-
       --bullet <BULLET>
-          List marker: `-`, `*`, `+`, or a numbered marker like `1.` (default `-`)
-
-          [default: -]
-
+          List marker: `-`, `*`, `+`, or a numbered marker like `1.` (default `-`) [default: -]
   -h, --help
           Print help
-
   -V, --version
           Print version
 
@@ -295,39 +235,29 @@ Commands:
   help  Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help
-          Print help
-
-  -V, --version
-          Print version
+  -h, --help     Print help
+  -V, --version  Print version
 
 ===== nask doc callout add =====
 Append a `> [!KIND]` callout (NOTE, TIP, WARNING, DANGER) at the end of the section
 
-Usage: nask doc callout add [OPTIONS] --kind <KIND> --text <TEXT> <ID> [PATH]...
+Usage: nask doc callout add [OPTIONS] --kind <KIND> --text <TEXT> <ID> <PATH>...
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
-
-  [PATH]...
-          Heading path segments of the target section
+  <ID>       Doc id, file stem, or path under docs/
+  <PATH>...  Heading path segments of the target section
 
 Options:
       --expect-version <EXPECT_VERSION>
           Expect-version token for the doc's current bytes. Optional for this operation: without a
           token the write proceeds safely on its own; if you supply one it is still enforced, so a
           stale token is rejected loudly
-
       --kind <KIND>
           Callout kind: NOTE, TIP, WARNING, DANGER (case-insensitive)
-
       --text <TEXT>
           Callout text (may span lines; blank lines become a bare `>`)
-
   -h, --help
           Print help
-
   -V, --version
           Print version
 
@@ -348,11 +278,8 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help
-          Print help
-
-  -V, --version
-          Print version
+  -h, --help     Print help
+  -V, --version  Print version
 
 ===== nask doc codeblock list =====
 List the doc's fenced code blocks (index, language, line range)
@@ -360,15 +287,11 @@ List the doc's fenced code blocks (index, language, line range)
 Usage: nask doc codeblock list <ID>
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
+  <ID>  Doc id, file stem, or path under docs/
 
 Options:
-  -h, --help
-          Print help
-
-  -V, --version
-          Print version
+  -h, --help     Print help
+  -V, --version  Print version
 
 ===== nask doc codeblock add =====
 Add a fenced code block (appends at the end; --index inserts before block n; --section adds it at
@@ -380,8 +303,7 @@ javascript, html, css, dockerfile, makefile
 Usage: nask doc codeblock add [OPTIONS] --content <CONTENT> <ID>
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
+  <ID>  Doc id, file stem, or path under docs/
 
 Options:
       --expect-version <EXPECT_VERSION>
@@ -389,25 +311,19 @@ Options:
           token the write proceeds safely on its own; if you supply one it is still enforced, so a
           stale token is rejected loudly. The index-addressed form (`--index`) requires the token:
           omitting it there is the typed `precondition_required` rejection
-
       --index <INDEX>
           Insert before block n (1-based); default appends at the end. Mutually exclusive with
           `--section`
-
       --lang <LANG>
-          Block language — REQUIRED (MD040 requires a fence language; see the list below, also
-          enforced at parse time)
-
+          Block language — the requirement is enforced by the MD040 element guard after parsing; the
+          curated value list is validated at parse time
       --section <PATH>
           Root-anchored section path to add the block at the end of (heading titles, `/`-separated;
           a `/` inside a title is doubled). Mutually exclusive with `--index`
-
       --content <CONTENT>
           Block content, or `-` to read it from stdin
-
   -h, --help
           Print help
-
   -V, --version
           Print version
 
@@ -417,26 +333,19 @@ Replace the language and/or content of block n
 Usage: nask doc codeblock edit [OPTIONS] --expect-version <EXPECT_VERSION> <ID> <INDEX>
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
-
-  <INDEX>
-          1-based block index
+  <ID>     Doc id, file stem, or path under docs/
+  <INDEX>  1-based block index
 
 Options:
       --expect-version <EXPECT_VERSION>
           Expect-version token for the doc's current bytes (mandatory — any surface that serves it
           works; a stale token rejects loudly)
-
       --lang <LANG>
           New language from the curated list (when omitted, guessed from the new content)
-
       --content <CONTENT>
           New block content (when omitted, the current content is kept)
-
   -h, --help
           Print help
-
   -V, --version
           Print version
 
@@ -446,20 +355,15 @@ Remove block n entirely (including its trailing blank line)
 Usage: nask doc codeblock remove --expect-version <EXPECT_VERSION> <ID> <INDEX>
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
-
-  <INDEX>
-          1-based block index
+  <ID>     Doc id, file stem, or path under docs/
+  <INDEX>  1-based block index
 
 Options:
       --expect-version <EXPECT_VERSION>
           Expect-version token for the doc's current bytes (mandatory — any surface that serves it
           works; a stale token rejects loudly)
-
   -h, --help
           Print help
-
   -V, --version
           Print version
 
@@ -480,11 +384,8 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help
-          Print help
-
-  -V, --version
-          Print version
+  -h, --help     Print help
+  -V, --version  Print version
 
 ===== nask doc details list =====
 List the doc's top-level details blocks (index, summary text, line range; `(open)` marks an
@@ -493,15 +394,11 @@ unterminated block)
 Usage: nask doc details list <ID>
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
+  <ID>  Doc id, file stem, or path under docs/
 
 Options:
-  -h, --help
-          Print help
-
-  -V, --version
-          Print version
+  -h, --help     Print help
+  -V, --version  Print version
 
 ===== nask doc details add =====
 Add a details block (appends at the end; --index inserts before block n). The summary is mandatory
@@ -511,27 +408,21 @@ rejected
 Usage: nask doc details add [OPTIONS] --summary <SUMMARY> --content <CONTENT> <ID>
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
+  <ID>  Doc id, file stem, or path under docs/
 
 Options:
       --expect-version <EXPECT_VERSION>
           Expect-version token for the doc's current bytes. Optional for this operation: without a
           token the write proceeds safely on its own; if you supply one it is still enforced, so a
           stale token is rejected loudly
-
       --index <INDEX>
           Insert before block `index` (1-based); omitted appends at the end
-
       --summary <SUMMARY>
           Summary text (single line; must not be empty)
-
       --content <CONTENT>
           Block content (free text; may be empty)
-
   -h, --help
           Print help
-
   -V, --version
           Print version
 
@@ -542,27 +433,21 @@ identical summary+content is a no-op
 Usage: nask doc details edit [OPTIONS] --expect-version <EXPECT_VERSION> --index <INDEX> <ID>
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
+  <ID>  Doc id, file stem, or path under docs/
 
 Options:
       --expect-version <EXPECT_VERSION>
           Expect-version token for the doc's current bytes (mandatory — any surface that serves it
           works; a stale token rejects loudly)
-
       --index <INDEX>
           1-based block index
-
       --summary <SUMMARY>
           New summary (an empty string removes the summary; when omitted, the current summary is
           kept)
-
       --content <CONTENT>
           New content (when omitted, the current content is kept)
-
   -h, --help
           Print help
-
   -V, --version
           Print version
 
@@ -572,19 +457,15 @@ Remove block n entirely (including its trailing blank line)
 Usage: nask doc details remove --expect-version <EXPECT_VERSION> --index <INDEX> <ID>
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
+  <ID>  Doc id, file stem, or path under docs/
 
 Options:
       --expect-version <EXPECT_VERSION>
           Expect-version token for the doc's current bytes (mandatory — any surface that serves it
           works; a stale token rejects loudly)
-
       --index <INDEX>
           1-based block index
-
   -h, --help
           Print help
-
   -V, --version
           Print version

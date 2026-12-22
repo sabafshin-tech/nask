@@ -44,18 +44,12 @@ Print the YAML-serialized value of one frontmatter field (nothing when the field
 Usage: nask doc frontmatter get <ID> <FIELD>
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
-
-  <FIELD>
-          Frontmatter field name
+  <ID>     Doc id, file stem, or path under docs/
+  <FIELD>  Frontmatter field name
 
 Options:
-  -h, --help
-          Print help
-
-  -V, --version
-          Print version
+  -h, --help     Print help
+  -V, --version  Print version
 
 ===== nask doc frontmatter set =====
 Set one frontmatter field. The value argument is parsed as YAML (flow scalars, lists, and maps);
@@ -66,28 +60,20 @@ entry); a no-op write (the field already holds the value) touches nothing
 Usage: nask doc frontmatter set [OPTIONS] --expect-version <EXPECT_VERSION> <ID> <FIELD> <VALUE>
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
-
-  <FIELD>
-          Frontmatter field name
-
-  <VALUE>
-          The value, parsed as YAML — flow scalars, lists, and maps (`[a, b]` stores a list, `3`
-          stores a number). Values that parse to null only because they are comments (`# hash`) are
-          stored as strings
+  <ID>     Doc id, file stem, or path under docs/
+  <FIELD>  Frontmatter field name
+  <VALUE>  The value, parsed as YAML — flow scalars, lists, and maps (`[a, b]` stores a list, `3`
+           stores a number). Values that parse to null only because they are comments (`# hash`) are
+           stored as strings
 
 Options:
       --expect-version <EXPECT_VERSION>
           Expect-version token for the doc's current bytes (mandatory — any surface that serves it
           works; a stale token rejects loudly)
-
       --string
           Store the value verbatim as a scalar string (no YAML parsing)
-
   -h, --help
           Print help
-
   -V, --version
           Print version
 
@@ -99,21 +85,16 @@ doc is written through the canonical path. `-` reads the JSON from stdin
 Usage: nask doc frontmatter set-json --expect-version <EXPECT_VERSION> <ID> <JSON>
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
-
-  <JSON>
-          A JSON object merged into the frontmatter (converted to YAML via serde — no hand-rolled
+  <ID>    Doc id, file stem, or path under docs/
+  <JSON>  A JSON object merged into the frontmatter (converted to YAML via serde — no hand-rolled
           conversion; nested objects become nested mappings)
 
 Options:
       --expect-version <EXPECT_VERSION>
           Expect-version token for the doc's current bytes (mandatory — any surface that serves it
           works; a stale token rejects loudly)
-
   -h, --help
           Print help
-
   -V, --version
           Print version
 
@@ -125,20 +106,15 @@ custom fields stay removable, and removing an absent custom field is a no-op tha
 Usage: nask doc frontmatter remove --expect-version <EXPECT_VERSION> <ID> <FIELD>
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
-
-  <FIELD>
-          Frontmatter field name
+  <ID>     Doc id, file stem, or path under docs/
+  <FIELD>  Frontmatter field name
 
 Options:
       --expect-version <EXPECT_VERSION>
           Expect-version token for the doc's current bytes (mandatory — any surface that serves it
           works; a stale token rejects loudly)
-
   -h, --help
           Print help
-
   -V, --version
           Print version
 
@@ -148,15 +124,11 @@ Print every frontmatter field as YAML (`key: value` per line, canonical `serde_y
 Usage: nask doc frontmatter list <ID>
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
+  <ID>  Doc id, file stem, or path under docs/
 
 Options:
-  -h, --help
-          Print help
-
-  -V, --version
-          Print version
+  -h, --help     Print help
+  -V, --version  Print version
 
 ===== nask doc category =====
 Research-note category operations: get, or set (which moves the file into
@@ -177,11 +149,8 @@ Commands:
   help  Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help
-          Print help
-
-  -V, --version
-          Print version
+  -h, --help     Print help
+  -V, --version  Print version
 
 ===== nask doc category get =====
 Show the `category` of a research-note doc
@@ -189,15 +158,11 @@ Show the `category` of a research-note doc
 Usage: nask doc category get <ID>
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
+  <ID>  Doc id, file stem, or path under docs/
 
 Options:
-  -h, --help
-          Print help
-
-  -V, --version
-          Print version
+  -h, --help     Print help
+  -V, --version  Print version
 
 ===== nask doc category set =====
 Set the `category` of a research-note doc; moves the file into `docs/research/<category>/` (keeping
@@ -211,22 +176,17 @@ category name is allowed (`projects` is the default when unset at create)
 Usage: nask doc category set --expect-version <EXPECT_VERSION> <ID> <CATEGORY>
 
 Arguments:
-  <ID>
-          Doc id, file stem, or path under docs/
-
-  <CATEGORY>
-          The category subdir under docs/research/ — one safe path segment (no whitespace,
-          separators, `..`, or leading dot); any safe name is allowed (`projects` is the default
-          when unset at create)
+  <ID>        Doc id, file stem, or path under docs/
+  <CATEGORY>  The category subdir under docs/research/ — one safe path segment (no whitespace,
+              separators, `..`, or leading dot); any safe name is allowed (`projects` is the default
+              when unset at create)
 
 Options:
       --expect-version <EXPECT_VERSION>
           Expect-version token for the doc's current bytes (mandatory — any surface that serves it
           works; a stale token rejects loudly)
-
   -h, --help
           Print help
-
   -V, --version
           Print version
 
