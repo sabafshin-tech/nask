@@ -2044,7 +2044,7 @@ fn cmd_resource(command: ResourceCommands) -> anyhow::Result<()> {
     let ResourceCommands::Get { uri, json } = command;
     let vault = vault_from_cwd()?;
     // Forgiving porcelain: accept the bare suffix (`guide`,
-    // `template/adr`) as well as the full `nask://` URI.
+    // `template/docs/adr`) as well as the full `nask://` URI.
     let normalized = if uri.starts_with("nask://") {
         uri
     } else {

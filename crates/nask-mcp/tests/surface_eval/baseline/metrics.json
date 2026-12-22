@@ -2,13 +2,13 @@
   "stage": "unified_surface_fold",
   "signals": {
     "bill_bytes": {
-      "measured": 80541.0,
+      "measured": 80632.0,
       "expected_min": 71835.0,
       "expected_max": 145393.0,
       "expected_note": "final band 71835-145393 B: floor = the final measured bill, cap = the agreed ceiling. The corpus-ratio band (129,238-145,393 B of the 161547 B pre-fold reference) bracketed a larger surface; the outputSchema drop + the description diet brought the bill below the old floor. Final headroom 73,558 B."
     },
     "tokens_est_ceiled": {
-      "measured": 20136.0,
+      "measured": 20158.0,
       "expected_min": null,
       "expected_max": null,
       "expected_note": "labeled approximation ceil(bytes/4); bytes authoritative"
@@ -657,8 +657,8 @@
     "entry_count": 86,
     "static_count": 30,
     "template_count": 56,
-    "listing_bytes": 7870,
-    "served_total_bytes": 391516,
+    "listing_bytes": 8462,
+    "served_total_bytes": 391774,
     "entries": [
       {
         "uri": "nask://schema",
@@ -670,7 +670,7 @@
         "uri": "nask://guide",
         "name": "Nask vault guide",
         "description_bytes": 63,
-        "served_bytes": 6951
+        "served_bytes": 7039
       },
       {
         "uri": "nask://guide/overview",
@@ -736,7 +736,7 @@
         "uri": "nask://guide/agents",
         "name": "Notes for agents",
         "description_bytes": 103,
-        "served_bytes": 3385
+        "served_bytes": 3555
       },
       {
         "uri": "nask://guide/mcp",
@@ -841,345 +841,345 @@
         "served_bytes": 7024
       },
       {
-        "uri": "nask://template/adr",
-        "name": "adr template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/adr",
+        "name": "Doc template: adr",
+        "description_bytes": 69,
         "served_bytes": 3713
       },
       {
-        "uri": "nask://template/agents",
-        "name": "agents template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/agents",
+        "name": "Doc template: agents",
+        "description_bytes": 69,
         "served_bytes": 2839
       },
       {
-        "uri": "nask://template/api-reference",
-        "name": "api-reference template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/api-reference",
+        "name": "Doc template: api-reference",
+        "description_bytes": 69,
         "served_bytes": 6239
       },
       {
-        "uri": "nask://template/architecture",
-        "name": "architecture template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/architecture",
+        "name": "Doc template: architecture",
+        "description_bytes": 69,
         "served_bytes": 2344
       },
       {
-        "uri": "nask://template/bug",
-        "name": "bug template",
-        "description_bytes": 60,
-        "served_bytes": 1465
-      },
-      {
-        "uri": "nask://template/changelog",
-        "name": "changelog template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/changelog",
+        "name": "Doc template: changelog",
+        "description_bytes": 69,
         "served_bytes": 1789
       },
       {
-        "uri": "nask://template/chore",
-        "name": "chore template",
-        "description_bytes": 60,
-        "served_bytes": 769
-      },
-      {
-        "uri": "nask://template/code-of-conduct",
-        "name": "code-of-conduct template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/code-of-conduct",
+        "name": "Doc template: code-of-conduct",
+        "description_bytes": 69,
         "served_bytes": 5719
       },
       {
-        "uri": "nask://template/contributing-guide",
-        "name": "contributing-guide template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/contributing-guide",
+        "name": "Doc template: contributing-guide",
+        "description_bytes": 69,
         "served_bytes": 1902
       },
       {
-        "uri": "nask://template/decision",
-        "name": "decision template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/decision",
+        "name": "Doc template: decision",
+        "description_bytes": 69,
         "served_bytes": 1862
       },
       {
-        "uri": "nask://template/decision-brief",
-        "name": "decision-brief template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/decision-brief",
+        "name": "Doc template: decision-brief",
+        "description_bytes": 69,
         "served_bytes": 3839
       },
       {
-        "uri": "nask://template/decision-log",
-        "name": "decision-log template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/decision-log",
+        "name": "Doc template: decision-log",
+        "description_bytes": 69,
         "served_bytes": 1369
       },
       {
-        "uri": "nask://template/design",
-        "name": "design template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/design",
+        "name": "Doc template: design",
+        "description_bytes": 69,
         "served_bytes": 4562
       },
       {
-        "uri": "nask://template/design-doc",
-        "name": "design-doc template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/design-doc",
+        "name": "Doc template: design-doc",
+        "description_bytes": 69,
         "served_bytes": 3997
       },
       {
-        "uri": "nask://template/design-doc-desktop-app",
-        "name": "design-doc-desktop-app template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/design-doc-desktop-app",
+        "name": "Doc template: design-doc-desktop-app",
+        "description_bytes": 69,
         "served_bytes": 6365
       },
       {
-        "uri": "nask://template/design-doc-mobile-app",
-        "name": "design-doc-mobile-app template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/design-doc-mobile-app",
+        "name": "Doc template: design-doc-mobile-app",
+        "description_bytes": 69,
         "served_bytes": 6881
       },
       {
-        "uri": "nask://template/design-doc-universal-app",
-        "name": "design-doc-universal-app template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/design-doc-universal-app",
+        "name": "Doc template: design-doc-universal-app",
+        "description_bytes": 69,
         "served_bytes": 6903
       },
       {
-        "uri": "nask://template/design-doc-web-app",
-        "name": "design-doc-web-app template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/design-doc-web-app",
+        "name": "Doc template: design-doc-web-app",
+        "description_bytes": 69,
         "served_bytes": 6265
       },
       {
-        "uri": "nask://template/doc",
-        "name": "doc template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/doc",
+        "name": "Doc template: doc",
+        "description_bytes": 69,
         "served_bytes": 1225
       },
       {
-        "uri": "nask://template/epic",
-        "name": "epic template",
-        "description_bytes": 60,
-        "served_bytes": 1048
-      },
-      {
-        "uri": "nask://template/experiment-report",
-        "name": "experiment-report template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/experiment-report",
+        "name": "Doc template: experiment-report",
+        "description_bytes": 69,
         "served_bytes": 2809
       },
       {
-        "uri": "nask://template/faq",
-        "name": "faq template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/faq",
+        "name": "Doc template: faq",
+        "description_bytes": 69,
         "served_bytes": 1259
       },
       {
-        "uri": "nask://template/feature",
-        "name": "feature template",
-        "description_bytes": 60,
-        "served_bytes": 884
-      },
-      {
-        "uri": "nask://template/glossary",
-        "name": "glossary template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/glossary",
+        "name": "Doc template: glossary",
+        "description_bytes": 69,
         "served_bytes": 1749
       },
       {
-        "uri": "nask://template/incident-report",
-        "name": "incident-report template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/incident-report",
+        "name": "Doc template: incident-report",
+        "description_bytes": 69,
         "served_bytes": 1500
       },
       {
-        "uri": "nask://template/journal",
-        "name": "journal template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/journal",
+        "name": "Doc template: journal",
+        "description_bytes": 69,
         "served_bytes": 1538
       },
       {
-        "uri": "nask://template/meeting",
-        "name": "meeting template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/meeting",
+        "name": "Doc template: meeting",
+        "description_bytes": 69,
         "served_bytes": 2085
       },
       {
-        "uri": "nask://template/migration-guide",
-        "name": "migration-guide template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/migration-guide",
+        "name": "Doc template: migration-guide",
+        "description_bytes": 69,
         "served_bytes": 2276
       },
       {
-        "uri": "nask://template/onboarding",
-        "name": "onboarding template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/onboarding",
+        "name": "Doc template: onboarding",
+        "description_bytes": 69,
         "served_bytes": 1732
       },
       {
-        "uri": "nask://template/plan",
-        "name": "plan template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/plan",
+        "name": "Doc template: plan",
+        "description_bytes": 69,
         "served_bytes": 2868
       },
       {
-        "uri": "nask://template/plan-release",
-        "name": "plan-release template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/plan-release",
+        "name": "Doc template: plan-release",
+        "description_bytes": 69,
         "served_bytes": 1075
       },
       {
-        "uri": "nask://template/plan-sprint",
-        "name": "plan-sprint template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/plan-sprint",
+        "name": "Doc template: plan-sprint",
+        "description_bytes": 69,
         "served_bytes": 1246
       },
       {
-        "uri": "nask://template/postmortem",
-        "name": "postmortem template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/postmortem",
+        "name": "Doc template: postmortem",
+        "description_bytes": 69,
         "served_bytes": 4381
       },
       {
-        "uri": "nask://template/postmortem-lite",
-        "name": "postmortem-lite template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/postmortem-lite",
+        "name": "Doc template: postmortem-lite",
+        "description_bytes": 69,
         "served_bytes": 1290
       },
       {
-        "uri": "nask://template/prd",
-        "name": "prd template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/prd",
+        "name": "Doc template: prd",
+        "description_bytes": 69,
         "served_bytes": 3878
       },
       {
-        "uri": "nask://template/protocol",
-        "name": "protocol template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/protocol",
+        "name": "Doc template: protocol",
+        "description_bytes": 69,
         "served_bytes": 2117
       },
       {
-        "uri": "nask://template/qa-review",
-        "name": "qa-review template",
-        "description_bytes": 60,
-        "served_bytes": 2366
-      },
-      {
-        "uri": "nask://template/raw",
-        "name": "raw template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/raw",
+        "name": "Doc template: raw",
+        "description_bytes": 69,
         "served_bytes": 31
       },
       {
-        "uri": "nask://template/readme",
-        "name": "readme template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/readme",
+        "name": "Doc template: readme",
+        "description_bytes": 69,
         "served_bytes": 2073
       },
       {
-        "uri": "nask://template/readme-cli",
-        "name": "readme-cli template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/readme-cli",
+        "name": "Doc template: readme-cli",
+        "description_bytes": 69,
         "served_bytes": 1900
       },
       {
-        "uri": "nask://template/readme-internal",
-        "name": "readme-internal template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/readme-internal",
+        "name": "Doc template: readme-internal",
+        "description_bytes": 69,
         "served_bytes": 1694
       },
       {
-        "uri": "nask://template/readme-library",
-        "name": "readme-library template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/readme-library",
+        "name": "Doc template: readme-library",
+        "description_bytes": 69,
         "served_bytes": 1409
       },
       {
-        "uri": "nask://template/readme-monorepo",
-        "name": "readme-monorepo template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/readme-monorepo",
+        "name": "Doc template: readme-monorepo",
+        "description_bytes": 69,
         "served_bytes": 1539
       },
       {
-        "uri": "nask://template/readme-service",
-        "name": "readme-service template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/readme-service",
+        "name": "Doc template: readme-service",
+        "description_bytes": 69,
         "served_bytes": 1303
       },
       {
-        "uri": "nask://template/research-brief",
-        "name": "research-brief template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/research-brief",
+        "name": "Doc template: research-brief",
+        "description_bytes": 69,
         "served_bytes": 3000
       },
       {
-        "uri": "nask://template/research-note",
-        "name": "research-note template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/research-note",
+        "name": "Doc template: research-note",
+        "description_bytes": 69,
         "served_bytes": 4515
       },
       {
-        "uri": "nask://template/runbook",
-        "name": "runbook template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/runbook",
+        "name": "Doc template: runbook",
+        "description_bytes": 69,
         "served_bytes": 3585
       },
       {
-        "uri": "nask://template/security-policy",
-        "name": "security-policy template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/security-policy",
+        "name": "Doc template: security-policy",
+        "description_bytes": 69,
         "served_bytes": 1754
       },
       {
-        "uri": "nask://template/security-review",
-        "name": "security-review template",
-        "description_bytes": 60,
-        "served_bytes": 2341
-      },
-      {
-        "uri": "nask://template/session-note",
-        "name": "session-note template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/session-note",
+        "name": "Doc template: session-note",
+        "description_bytes": 69,
         "served_bytes": 2085
       },
       {
-        "uri": "nask://template/spec-openspec",
-        "name": "spec-openspec template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/spec-openspec",
+        "name": "Doc template: spec-openspec",
+        "description_bytes": 69,
         "served_bytes": 2512
       },
       {
-        "uri": "nask://template/spec-spec-kit",
-        "name": "spec-spec-kit template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/spec-spec-kit",
+        "name": "Doc template: spec-spec-kit",
+        "description_bytes": 69,
         "served_bytes": 1957
       },
       {
-        "uri": "nask://template/sub-issue",
-        "name": "sub-issue template",
-        "description_bytes": 60,
-        "served_bytes": 339
-      },
-      {
-        "uri": "nask://template/task",
-        "name": "task template",
-        "description_bytes": 60,
-        "served_bytes": 815
-      },
-      {
-        "uri": "nask://template/tutorial",
-        "name": "tutorial template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/tutorial",
+        "name": "Doc template: tutorial",
+        "description_bytes": 69,
         "served_bytes": 1308
       },
       {
-        "uri": "nask://template/vulnerability-advisory",
-        "name": "vulnerability-advisory template",
-        "description_bytes": 60,
+        "uri": "nask://template/docs/vulnerability-advisory",
+        "name": "Doc template: vulnerability-advisory",
+        "description_bytes": 69,
         "served_bytes": 1965
+      },
+      {
+        "uri": "nask://template/issues/bug",
+        "name": "Issue template: bug",
+        "description_bytes": 71,
+        "served_bytes": 1465
+      },
+      {
+        "uri": "nask://template/issues/chore",
+        "name": "Issue template: chore",
+        "description_bytes": 71,
+        "served_bytes": 769
+      },
+      {
+        "uri": "nask://template/issues/epic",
+        "name": "Issue template: epic",
+        "description_bytes": 71,
+        "served_bytes": 1048
+      },
+      {
+        "uri": "nask://template/issues/feature",
+        "name": "Issue template: feature",
+        "description_bytes": 71,
+        "served_bytes": 884
+      },
+      {
+        "uri": "nask://template/issues/qa-review",
+        "name": "Issue template: qa-review",
+        "description_bytes": 71,
+        "served_bytes": 2366
+      },
+      {
+        "uri": "nask://template/issues/security-review",
+        "name": "Issue template: security-review",
+        "description_bytes": 71,
+        "served_bytes": 2341
+      },
+      {
+        "uri": "nask://template/issues/sub-issue",
+        "name": "Issue template: sub-issue",
+        "description_bytes": 71,
+        "served_bytes": 339
+      },
+      {
+        "uri": "nask://template/issues/task",
+        "name": "Issue template: task",
+        "description_bytes": 71,
+        "served_bytes": 815
       }
     ],
     "advisory": {
-      "listing_bytes_min": 6296.0,
-      "listing_bytes_max": 9444.0,
+      "listing_bytes_min": 6769.0,
+      "listing_bytes_max": 10155.0,
       "note": "vault-derived resources listing; advisory +/-20% drift band (findings input, never an auto-trigger)"
     }
   }

@@ -173,8 +173,10 @@ fn prompt_templates_render_with_context() {
     assert!(guide.contains("nask://reference/query-dsl"), "{guide}");
     assert!(!guide.contains("doc_query"), "{guide}");
     assert!(!guide.contains("issue_query"), "{guide}");
-    // The literal `{{name}}` survives rendering (raw block in the file).
-    assert!(guide.contains("nask://template/{{name}}"), "{guide}");
+    // The side-scoped template families render as single-brace placeholders.
+    assert!(guide.contains("nask://template/docs/{name}"), "{guide}");
+    assert!(guide.contains("nask://template/issues/{name}"), "{guide}");
+    assert!(!guide.contains("{{name}}"), "{guide}");
 }
 
 #[test]
@@ -654,25 +656,48 @@ fn read_resource_uri_serves_every_uri_family_from_one_source() {
     assert!(schema_yaml.contains("doc_types:"), "{schema_yaml}");
     assert_eq!(schema_caching, resources::ResourceCaching::VaultDerived);
 
-    // A template renders with an empty context.
-    let (adr, adr_caching) =
-        resources::read_resource_uri(&vault, "nask://template/adr").expect("template/adr");
+    // A template renders with an empty context, scoped to its side.
+    let (adr, adr_caching) = resources::read_resource_uri(&vault, "nask://template/docs/adr")
+        .expect("template/docs/adr");
     assert!(adr.contains("### Context"), "{adr}");
     assert_eq!(adr_caching, resources::ResourceCaching::VaultDerived);
+    let (epic, epic_caching) = resources::read_resource_uri(&vault, "nask://template/issues/epic")
+        .expect("template/issues/epic");
+    assert!(epic.contains("### Definition of Done"), "{epic}");
+    assert_eq!(epic_caching, resources::ResourceCaching::VaultDerived);
 
     // Unknown URIs fail loudly naming the valid families.
     let error = resources::read_resource_uri(&vault, "nask://nope").expect_err("unknown uri");
     let message = error.to_string();
     assert!(message.contains("unknown resource"), "{message}");
-    for valid in ["nask://guide", "nask://schema", "nask://template/{name}"] {
+    for valid in [
+        "nask://guide",
+        "nask://schema",
+        "nask://template/docs/{name}",
+        "nask://template/issues/{name}",
+    ] {
         assert!(
             message.contains(valid),
             "the error must name valid URIs: missing {valid}: {message}"
         );
     }
-    // An empty template name is its own loud error.
-    let error = resources::read_resource_uri(&vault, "nask://template/").expect_err("empty name");
-    assert!(error.to_string().contains("empty template name"));
+    // The retired unqualified family prefix takes the unknown-resource
+    // arm, not the empty-name arm.
+    let error =
+        resources::read_resource_uri(&vault, "nask://template/").expect_err("retired bare family");
+    assert!(
+        matches!(error, resources::ResourceReadError::Unknown { .. }),
+        "{error:?}"
+    );
+    // An empty template name on a valid side is its own loud error.
+    for uri in ["nask://template/docs/", "nask://template/issues/"] {
+        let error = resources::read_resource_uri(&vault, uri).expect_err("empty name");
+        assert!(
+            matches!(error, resources::ResourceReadError::EmptyTemplateName),
+            "{uri}: {error:?}"
+        );
+        assert_eq!(error.to_string(), "empty template name");
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -715,7 +740,8 @@ fn schema_resource_serves_templated_declaration_unresolved_and_round_trips() {
 
     // Template resources still render with the empty context.
     let (readme, readme_caching) =
-        resources::read_resource_uri(&vault, "nask://template/readme").expect("template/readme");
+        resources::read_resource_uri(&vault, "nask://template/docs/readme")
+            .expect("template/docs/readme");
     assert!(!readme.is_empty(), "readme template renders");
     assert_eq!(readme_caching, resources::ResourceCaching::VaultDerived);
     let _ = fs::remove_dir_all(&dir);
@@ -731,7 +757,8 @@ fn readme_resource_serves_the_declared_section_template_and_schema() {
     let vault = nask_core::vault::Vault::init(&dir, "TEST").expect("vault init");
 
     let (template_text, template_caching) =
-        resources::read_resource_uri(&vault, "nask://template/readme").expect("template/readme");
+        resources::read_resource_uri(&vault, "nask://template/docs/readme")
+            .expect("template/docs/readme");
     assert_eq!(template_caching, resources::ResourceCaching::VaultDerived);
     assert!(
         template_text.starts_with("---\n") && template_text.contains("\n# "),
@@ -811,8 +838,8 @@ fn decision_log_resource_describes_a_manual_index_with_a_source_of_truth() {
     let vault = nask_core::vault::Vault::init(&dir, "TEST").expect("vault init");
 
     let (template_text, template_caching) =
-        resources::read_resource_uri(&vault, "nask://template/decision-log")
-            .expect("template/decision-log");
+        resources::read_resource_uri(&vault, "nask://template/docs/decision-log")
+            .expect("template/docs/decision-log");
     assert_eq!(template_caching, resources::ResourceCaching::VaultDerived);
     for heading in [
         "## Decisions",
@@ -863,6 +890,415 @@ fn decision_log_resource_describes_a_manual_index_with_a_source_of_truth() {
     assert_eq!(
         names,
         vec!["Decisions", "How this index is maintained", "Related"]
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn template_resources_are_side_scoped_listed_and_read_back() {
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-template-resources-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let vault = nask_core::vault::Vault::init(&dir, "TEST").expect("vault init");
+
+    let ctx = nask_core::template::ctx_for("", "", "");
+    let doc_source = nask_core::template::resolve_template(&vault, "adr").expect("doc source");
+    let doc_expected = nask_core::template::render(&doc_source, &ctx).expect("doc render");
+    let (doc_body, doc_caching) =
+        resources::read_resource_uri(&vault, "nask://template/docs/adr").expect("docs/adr");
+    assert_eq!(
+        doc_body, doc_expected,
+        "docs/adr renders the doc registry entry"
+    );
+    assert_eq!(doc_caching, resources::ResourceCaching::VaultDerived);
+
+    let issue_source =
+        nask_core::template::resolve_issue_template(&vault, "epic").expect("issue source");
+    let issue_expected = nask_core::template::render(&issue_source, &ctx).expect("issue render");
+    let (issue_body, issue_caching) =
+        resources::read_resource_uri(&vault, "nask://template/issues/epic").expect("issues/epic");
+    assert_eq!(
+        issue_body, issue_expected,
+        "issues/epic renders the issue registry entry"
+    );
+    assert_eq!(issue_caching, resources::ResourceCaching::VaultDerived);
+
+    let docs = resources::template_resource_names(&vault, nask_core::template::TemplateSide::Docs)
+        .expect("doc names");
+    let issues =
+        resources::template_resource_names(&vault, nask_core::template::TemplateSide::Issues)
+            .expect("issue names");
+    let mut sorted_docs = docs.clone();
+    sorted_docs.sort();
+    assert_eq!(docs, sorted_docs, "doc template names sort ascending");
+    let mut sorted_issues = issues.clone();
+    sorted_issues.sort();
+    assert_eq!(issues, sorted_issues, "issue template names sort ascending");
+
+    let listing = resources::resource_listing(&vault).expect("listing");
+    let static_entries = 1 + nask_core::guide::PAGES.len();
+    assert_eq!(
+        listing.len(),
+        static_entries + docs.len() + issues.len(),
+        "one entry per (side, name)"
+    );
+    let expected_uris: Vec<String> = docs
+        .iter()
+        .map(|name| format!("nask://template/docs/{name}"))
+        .chain(
+            issues
+                .iter()
+                .map(|name| format!("nask://template/issues/{name}")),
+        )
+        .collect();
+    let template_entries = &listing[static_entries..];
+    let actual_uris: Vec<String> = template_entries
+        .iter()
+        .map(|entry| entry.uri.clone())
+        .collect();
+    assert_eq!(
+        actual_uris, expected_uris,
+        "docs sorted, then issues sorted"
+    );
+
+    for (entry, name) in template_entries.iter().take(docs.len()).zip(&docs) {
+        assert_eq!(entry.uri, format!("nask://template/docs/{name}"));
+        assert_eq!(entry.name, format!("Doc template: {name}"));
+        assert_eq!(entry.title, entry.name);
+        assert_eq!(
+            entry.description,
+            "A built-in or user doc-side template, rendered with an empty context."
+        );
+        assert_eq!(entry.mime_type, "text/markdown");
+        assert!(entry.audience.is_none(), "{entry:?}");
+        assert!(entry.order_key.is_none(), "{entry:?}");
+    }
+    for (entry, name) in template_entries.iter().skip(docs.len()).zip(&issues) {
+        assert_eq!(entry.uri, format!("nask://template/issues/{name}"));
+        assert_eq!(entry.name, format!("Issue template: {name}"));
+        assert_eq!(entry.title, entry.name);
+        assert_eq!(
+            entry.description,
+            "A built-in or user issue-side template, rendered with an empty context."
+        );
+        assert_eq!(entry.mime_type, "text/markdown");
+        assert!(entry.audience.is_none(), "{entry:?}");
+        assert!(entry.order_key.is_none(), "{entry:?}");
+    }
+    for entry in template_entries {
+        let (body, caching) = resources::read_resource_uri(&vault, &entry.uri)
+            .unwrap_or_else(|error| panic!("{} must read back: {error}", entry.uri));
+        assert!(!body.is_empty(), "{}", entry.uri);
+        assert_eq!(caching, resources::ResourceCaching::VaultDerived);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn template_resources_resolve_collisions_by_side() {
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-template-collision-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let vault = nask_core::vault::Vault::init(&dir, "TEST").expect("vault init");
+    fs::create_dir_all(dir.join(".nask/templates/docs/epic")).unwrap();
+    fs::write(
+        dir.join(".nask/templates/docs/epic/epic.md"),
+        "USER-DOC-EPIC-SHADOW\n",
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join(".nask/templates/issues")).unwrap();
+    fs::write(
+        dir.join(".nask/templates/issues/adr.md"),
+        "USER-ISSUE-ADR-SHADOW\n",
+    )
+    .unwrap();
+
+    let (doc_epic, _) = resources::read_resource_uri(&vault, "nask://template/docs/epic")
+        .expect("docs/epic serves the doc shadow");
+    assert_eq!(doc_epic, "USER-DOC-EPIC-SHADOW");
+    let (issue_epic, _) = resources::read_resource_uri(&vault, "nask://template/issues/epic")
+        .expect("issues/epic serves the built-in issue template");
+    assert!(
+        issue_epic.contains("### Definition of Done"),
+        "{issue_epic}"
+    );
+    assert_ne!(doc_epic, issue_epic);
+
+    let (doc_adr, _) = resources::read_resource_uri(&vault, "nask://template/docs/adr")
+        .expect("docs/adr serves the built-in doc template");
+    assert!(doc_adr.contains("### Context"), "{doc_adr}");
+    let (issue_adr, _) = resources::read_resource_uri(&vault, "nask://template/issues/adr")
+        .expect("issues/adr serves the issue shadow");
+    assert_eq!(issue_adr, "USER-ISSUE-ADR-SHADOW");
+
+    let listing = resources::resource_listing(&vault).expect("listing");
+    for uri in [
+        "nask://template/docs/epic",
+        "nask://template/issues/epic",
+        "nask://template/docs/adr",
+        "nask://template/issues/adr",
+    ] {
+        assert!(
+            listing.iter().any(|entry| entry.uri == uri),
+            "listing must carry {uri}"
+        );
+    }
+    let epic_entries: Vec<&resources::ResourceEntry> = listing
+        .iter()
+        .filter(|entry| entry.name.ends_with(": epic"))
+        .collect();
+    assert_eq!(
+        epic_entries.len(),
+        2,
+        "a colliding name is two resources: {epic_entries:?}"
+    );
+    assert!(
+        epic_entries
+            .iter()
+            .any(|entry| entry.name == "Doc template: epic")
+    );
+    assert!(
+        epic_entries
+            .iter()
+            .any(|entry| entry.name == "Issue template: epic")
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn template_resources_are_isolated_by_side_and_errors_are_loud() {
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-template-isolation-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let vault = nask_core::vault::Vault::init(&dir, "TEST").expect("vault init");
+
+    let error = resources::read_resource_uri(&vault, "nask://template/issues/adr")
+        .expect_err("issues/adr has no built-in issue template");
+    assert!(
+        matches!(&error, resources::ResourceReadError::UnknownTemplate { .. }),
+        "{error:?}"
+    );
+    let message = error.to_string();
+    assert!(
+        message.contains("unknown issues template: adr"),
+        "{message}"
+    );
+    assert!(message.contains("valid issues templates:"), "{message}");
+    assert!(
+        !message.contains("valid issues templates: adr"),
+        "cross-side names must not complete the valid set: {message}"
+    );
+
+    let error = resources::read_resource_uri(&vault, "nask://template/docs/task")
+        .expect_err("docs/task has no built-in doc template");
+    let message = error.to_string();
+    assert!(message.contains("unknown docs template: task"), "{message}");
+    assert!(message.contains("valid docs templates:"), "{message}");
+
+    for uri in [
+        "nask://template/adr",
+        "nask://template/",
+        "nask://template/docs",
+        "nask://template/issues",
+        "nask://template/foo/adr",
+        "nask://template/docs/a/b",
+        "nask://template/issues/a/b",
+    ] {
+        let error = resources::read_resource_uri(&vault, uri).expect_err("unknown form");
+        assert!(
+            matches!(&error, resources::ResourceReadError::Unknown { .. }),
+            "{uri}: {error:?}"
+        );
+        let message = error.to_string();
+        assert!(message.contains("unknown resource"), "{uri}: {message}");
+        for family in [
+            "nask://template/docs/{name}",
+            "nask://template/issues/{name}",
+        ] {
+            assert!(
+                message.contains(family),
+                "{uri}: error must name {family}: {message}"
+            );
+        }
+    }
+
+    for uri in ["nask://template/docs/", "nask://template/issues/"] {
+        let error = resources::read_resource_uri(&vault, uri).expect_err("empty side name");
+        assert!(
+            matches!(error, resources::ResourceReadError::EmptyTemplateName),
+            "{uri}: {error:?}"
+        );
+        assert_eq!(error.to_string(), "empty template name");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn template_resource_names_are_side_aware_about_disabled_and_shadows() {
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-template-names-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let vault = nask_core::vault::Vault::init(&dir, "TEST").expect("vault init");
+    fs::write(
+        dir.join(".nask/nask.yaml"),
+        "version: \"1\"\nprefix: TEST\ndisabled_templates:\n  - decision-log\n  - chore\n  - epic\n",
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join(".nask/templates/docs/adr")).unwrap();
+    fs::write(
+        dir.join(".nask/templates/docs/adr/adr.md"),
+        "DOC-SHADOW-ADR\n",
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join(".nask/templates/docs/epic")).unwrap();
+    fs::write(
+        dir.join(".nask/templates/docs/epic/epic.md"),
+        "DOC-SHADOW-EPIC\n",
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join(".nask/templates/docs/empty")).unwrap();
+    fs::write(dir.join(".nask/templates/docs/flat.md"), "FLAT-DOC\n").unwrap();
+    fs::create_dir_all(dir.join(".nask/templates/issues")).unwrap();
+    fs::write(
+        dir.join(".nask/templates/issues/epic.md"),
+        "ISSUE-SHADOW-EPIC\n",
+    )
+    .unwrap();
+
+    let docs = resources::template_resource_names(&vault, nask_core::template::TemplateSide::Docs)
+        .expect("doc names");
+    let issues =
+        resources::template_resource_names(&vault, nask_core::template::TemplateSide::Issues)
+            .expect("issue names");
+    assert!(
+        !docs.contains(&"decision-log".to_string()),
+        "disabled doc built-in without a shadow is hidden: {docs:?}"
+    );
+    assert!(
+        docs.contains(&"adr".to_string()),
+        "a doc shadow re-adds its disabled built-in name: {docs:?}"
+    );
+    assert!(
+        docs.contains(&"epic".to_string()),
+        "a doc shadow adds its name even when the issue built-in is disabled: {docs:?}"
+    );
+    assert!(
+        !docs.contains(&"flat".to_string()),
+        "a flat doc file is not listed: {docs:?}"
+    );
+    assert!(
+        !docs.contains(&"empty".to_string()),
+        "a doc directory without <name>.md is not listed: {docs:?}"
+    );
+    assert!(
+        !issues.contains(&"chore".to_string()),
+        "disabled issue built-in without a shadow is hidden: {issues:?}"
+    );
+    assert!(
+        issues.contains(&"epic".to_string()),
+        "an issue shadow re-adds its disabled built-in name: {issues:?}"
+    );
+    assert!(
+        docs.contains(&"epic".to_string()) && issues.contains(&"epic".to_string()),
+        "a colliding name is kept on both sides: docs={docs:?} issues={issues:?}"
+    );
+
+    let listing = resources::resource_listing(&vault).expect("listing");
+    let uris: Vec<&str> = listing.iter().map(|entry| entry.uri.as_str()).collect();
+    assert!(!uris.contains(&"nask://template/docs/decision-log"));
+    assert!(!uris.contains(&"nask://template/issues/chore"));
+    assert!(uris.contains(&"nask://template/docs/adr"));
+    assert!(uris.contains(&"nask://template/docs/epic"));
+    assert!(uris.contains(&"nask://template/issues/epic"));
+
+    let error = resources::read_resource_uri(&vault, "nask://template/docs/decision-log")
+        .expect_err("disabled doc built-in without a shadow fails");
+    let message = error.to_string();
+    assert!(
+        message.contains("unknown docs template: decision-log"),
+        "{message}"
+    );
+    assert!(
+        !message.contains("decision-log,") && !message.contains("decision-log\n"),
+        "the disabled name must not be offered as valid: {message}"
+    );
+    let error = resources::read_resource_uri(&vault, "nask://template/issues/chore")
+        .expect_err("disabled issue built-in without a shadow fails");
+    assert!(
+        error.to_string().contains("unknown issues template: chore"),
+        "{error}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dotted_template_names_are_side_scoped_resources() {
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-template-dotted-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let vault = nask_core::vault::Vault::init(&dir, "TEST").expect("vault init");
+    fs::create_dir_all(dir.join(".nask/templates/docs/v1.2")).unwrap();
+    fs::write(
+        dir.join(".nask/templates/docs/v1.2/v1.2.md"),
+        "DOTTED-DOC-RESOURCE\n",
+    )
+    .unwrap();
+
+    let (body, _) = resources::read_resource_uri(&vault, "nask://template/docs/v1.2")
+        .expect("docs/v1.2 serves the dotted shadow");
+    assert_eq!(body, "DOTTED-DOC-RESOURCE");
+    let error = resources::read_resource_uri(&vault, "nask://template/issues/v1.2")
+        .expect_err("issues/v1.2 has no issue shadow");
+    assert!(
+        matches!(&error, resources::ResourceReadError::UnknownTemplate { .. }),
+        "{error:?}"
+    );
+    assert!(
+        error.to_string().contains("unknown issues template: v1.2"),
+        "{error}"
+    );
+    let listing = resources::resource_listing(&vault).expect("listing");
+    assert!(
+        listing
+            .iter()
+            .any(|entry| entry.uri == "nask://template/docs/v1.2")
+    );
+    assert!(
+        !listing
+            .iter()
+            .any(|entry| entry.uri == "nask://template/issues/v1.2")
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unknown_template_valid_list_reports_none_when_a_side_has_no_templates() {
+    let dir =
+        nask_core::test_support::scratch_path(format!("nask-template-none-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let vault = nask_core::vault::Vault::init(&dir, "TEST").expect("vault init");
+    fs::write(
+        dir.join(".nask/nask.yaml"),
+        "version: \"1\"\nprefix: TEST\ndisabled_templates:\n  - task\n  - bug\n  - feature\n  \
+         - sub-issue\n  - epic\n  - chore\n  - qa-review\n  - security-review\n",
+    )
+    .unwrap();
+    let error = resources::read_resource_uri(&vault, "nask://template/issues/nope")
+        .expect_err("unknown issue template on an empty side");
+    let message = error.to_string();
+    assert_eq!(
+        message,
+        "unknown issues template: nope; valid issues templates: (none)"
     );
     let _ = fs::remove_dir_all(&dir);
 }

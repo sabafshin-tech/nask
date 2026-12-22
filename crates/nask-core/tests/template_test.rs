@@ -614,15 +614,15 @@ fn recipe_guard_trips_recipes_and_passes_the_allowance() {
 }
 
 /// The same rule at the serving boundary: the rendered
-/// `nask://template/task` resource carries no CLI recipe and keeps its
+/// `nask://template/issues/task` resource carries no CLI recipe and keeps its
 /// real sections.
 #[test]
 fn template_resource_renders_without_recipes() {
     let dir = temp_dir("resource-render");
     let vault = bare_vault(&dir);
     let (rendered, _caching) =
-        nask_core::resources::read_resource_uri(&vault, "nask://template/task")
-            .expect("template/task serves");
+        nask_core::resources::read_resource_uri(&vault, "nask://template/issues/task")
+            .expect("template/issues/task serves");
     assert!(
         !rendered.contains("nask issue") && !rendered.contains("nask doc"),
         "the served template must not teach exact commands:\n{rendered}"
@@ -1467,20 +1467,21 @@ fn retired_bug_report_shadow_stays_user_owned_and_served() {
         template::resolve_template(&vault, "bug-report").unwrap(),
         "User shadow body"
     );
-    let names = nask_core::resources::template_resource_names(&vault).unwrap();
+    let names = nask_core::resources::template_resource_names(&vault, template::TemplateSide::Docs)
+        .unwrap();
     assert!(
         names.contains(&"bug-report".to_string()),
-        "the shadow is listed: {names:?}"
+        "the shadow is listed on the docs side: {names:?}"
     );
     let listing = nask_core::resources::resource_listing(&vault).unwrap();
     assert!(
         listing
             .iter()
-            .any(|entry| entry.uri == "nask://template/bug-report"),
-        "the shadow is listed as a resource"
+            .any(|entry| entry.uri == "nask://template/docs/bug-report"),
+        "the shadow is listed as a doc-side resource"
     );
     let (body, caching) =
-        nask_core::resources::read_resource_uri(&vault, "nask://template/bug-report")
+        nask_core::resources::read_resource_uri(&vault, "nask://template/docs/bug-report")
             .expect("the shadow is served");
     assert!(body.contains("User shadow body"), "{body}");
     assert_eq!(caching, nask_core::resources::ResourceCaching::VaultDerived);
@@ -1504,33 +1505,52 @@ fn retired_bug_report_resource_is_absent_without_a_shadow() {
         template::resolve_template(&vault, "bug-report"),
         Err(TemplateError::NotFound(_))
     ));
-    let names = nask_core::resources::template_resource_names(&vault).unwrap();
+    let doc_names =
+        nask_core::resources::template_resource_names(&vault, template::TemplateSide::Docs)
+            .unwrap();
     assert!(
-        !names.contains(&"bug-report".to_string()),
-        "the retired template is not listed: {names:?}"
+        !doc_names.contains(&"bug-report".to_string()),
+        "the retired template is not listed on the docs side: {doc_names:?}"
     );
+    let issue_names =
+        nask_core::resources::template_resource_names(&vault, template::TemplateSide::Issues)
+            .unwrap();
     assert!(
-        names.contains(&"bug".to_string()),
-        "the issue template `bug` stays listed: {names:?}"
+        issue_names.contains(&"bug".to_string()),
+        "the issue template `bug` stays listed: {issue_names:?}"
     );
     let listing = nask_core::resources::resource_listing(&vault).unwrap();
     assert!(
         !listing
             .iter()
-            .any(|entry| entry.uri == "nask://template/bug-report"),
-        "the retired template resource is absent"
+            .any(|entry| entry.uri == "nask://template/docs/bug-report"),
+        "the retired docs template resource is absent"
     );
     assert!(
         listing
             .iter()
-            .any(|entry| entry.uri == "nask://template/bug"),
-        "the unqualified issue template resource remains"
+            .any(|entry| entry.uri == "nask://template/issues/bug"),
+        "the issue-side bug template resource remains"
     );
-    let err = nask_core::resources::read_resource_uri(&vault, "nask://template/bug-report")
-        .expect_err("unknown template");
+    assert!(
+        !listing
+            .iter()
+            .any(|entry| entry.uri == "nask://template/bug"),
+        "the unqualified template resource is retired"
+    );
+    let err = nask_core::resources::read_resource_uri(&vault, "nask://template/docs/bug-report")
+        .expect_err("unknown docs template");
     let message = err.to_string();
     assert!(message.contains("bug-report"), "{message}");
-    assert!(message.contains("template not found"), "{message}");
+    assert!(
+        message.contains("unknown docs template: bug-report"),
+        "{message}"
+    );
+    assert!(message.contains("valid docs templates:"), "{message}");
+    let (bug_body, _) =
+        nask_core::resources::read_resource_uri(&vault, "nask://template/issues/bug")
+            .expect("issues/bug serves");
+    assert!(bug_body.contains("## Summary"), "{bug_body}");
     let err = doc::create_doc(&vault, "bug-report", "Crash", None).expect_err("unknown type");
     let message = err.to_string();
     assert!(
@@ -2711,23 +2731,25 @@ fn read_resource_uri_rejects_invalid_template_names() {
     fs::write(outside.join("secret.md"), "SECRET-MARKER\n").unwrap();
     let absolute = outside.join("secret");
     let absolute = absolute.to_str().unwrap();
-    let uris = [
-        format!("nask://template/{absolute}"),
-        "nask://template/..".to_string(),
-        "nask://template/.".to_string(),
-        "nask://template/a/b".to_string(),
-        "nask://template/a\\b".to_string(),
-        "nask://template/C:secret".to_string(),
-        "nask://template/nul\0name".to_string(),
-    ];
+    let mut uris = Vec::new();
+    for side in ["docs", "issues"] {
+        uris.extend([
+            format!("nask://template/{side}/{absolute}"),
+            format!("nask://template/{side}/.."),
+            format!("nask://template/{side}/."),
+            format!("nask://template/{side}/a/b"),
+            format!("nask://template/{side}/a\\b"),
+            format!("nask://template/{side}/C:secret"),
+            format!("nask://template/{side}/nul\0name"),
+        ]);
+    }
     for uri in &uris {
-        let expected_name = &uri["nask://template/".len()..];
         match nask_core::resources::read_resource_uri(&vault, uri) {
-            Err(nask_core::resources::ResourceReadError::Template {
-                source: TemplateError::InvalidName { name },
-                ..
-            }) => assert_eq!(name, expected_name),
-            other => panic!("{uri:?} must be rejected as an invalid template name, got {other:?}"),
+            Err(nask_core::resources::ResourceReadError::Unknown { valid, .. }) => {
+                assert!(valid.contains("nask://template/docs/{name}"), "{valid}");
+                assert!(valid.contains("nask://template/issues/{name}"), "{valid}");
+            }
+            other => panic!("{uri:?} must be rejected as an unknown resource, got {other:?}"),
         }
     }
     fs::remove_dir_all(&dir).ok();
@@ -2825,5 +2847,86 @@ fn invalid_template_name_is_rejected_before_config_validation() {
             other => panic!("expected InvalidName before config validation, got {other:?}"),
         }
     }
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn invalid_named_user_templates_are_skipped_and_warned() {
+    let dir = temp_dir("invalid-template-names");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    fs::create_dir_all(dir.join(".nask/templates/docs/a:b")).unwrap();
+    fs::write(dir.join(".nask/templates/docs/a:b/a:b.md"), "INVALID-DOC\n").unwrap();
+    fs::create_dir_all(dir.join(".nask/templates/docs/a\\b")).unwrap();
+    fs::write(
+        dir.join(".nask/templates/docs/a\\b/a\\b.md"),
+        "INVALID-DOC-BACKSLASH\n",
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join(".nask/templates/issues")).unwrap();
+    fs::write(dir.join(".nask/templates/issues/c:d.md"), "INVALID-ISSUE\n").unwrap();
+    fs::create_dir_all(dir.join(".nask/templates/docs/doc")).unwrap();
+    fs::write(dir.join(".nask/templates/docs/doc/doc.md"), "VALID\n").unwrap();
+
+    let docs = nask_core::resources::template_resource_names(&vault, template::TemplateSide::Docs)
+        .unwrap();
+    assert!(
+        !docs.iter().any(|name| name == "a:b" || name == "a\\b"),
+        "invalid doc names must be skipped: {docs:?}"
+    );
+    assert!(docs.contains(&"doc".to_string()), "{docs:?}");
+    let issues =
+        nask_core::resources::template_resource_names(&vault, template::TemplateSide::Issues)
+            .unwrap();
+    assert!(
+        !issues.iter().any(|name| name == "c:d"),
+        "invalid issue names must be skipped: {issues:?}"
+    );
+
+    let listing = nask_core::resources::resource_listing(&vault).unwrap();
+    for uri in [
+        "nask://template/docs/a:b",
+        "nask://template/docs/a\\b",
+        "nask://template/issues/c:d",
+    ] {
+        assert!(
+            !listing.iter().any(|entry| entry.uri == uri),
+            "{uri} must not be listed"
+        );
+        let error = nask_core::resources::read_resource_uri(&vault, uri)
+            .expect_err("invalid template name is rejected");
+        assert!(
+            matches!(
+                &error,
+                nask_core::resources::ResourceReadError::Unknown { .. }
+            ),
+            "{uri}: {error:?}"
+        );
+    }
+
+    let schema = doc::load_schema(&vault).unwrap();
+    let findings = template::template_pairing_findings(&vault, &schema).unwrap();
+    let messages: Vec<String> = findings
+        .iter()
+        .map(std::string::ToString::to_string)
+        .collect();
+    for needle in [
+        ".nask/templates/docs/a:b",
+        ".nask/templates/docs/a\\b",
+        ".nask/templates/issues/c:d",
+    ] {
+        assert!(
+            messages.iter().any(|message| {
+                message.contains(needle)
+                    && message.contains("cannot be addressed as a resource")
+                    && message.contains("rename")
+            }),
+            "missing invalid-name warning for {needle}: {messages:?}"
+        );
+    }
+    assert!(
+        !messages.iter().any(|message| message.contains("`doc`")),
+        "a valid shadow must stay clean: {messages:?}"
+    );
     fs::remove_dir_all(&dir).ok();
 }

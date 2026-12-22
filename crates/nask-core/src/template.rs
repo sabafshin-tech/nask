@@ -51,8 +51,8 @@
 //!
 //! Name collisions across the two sets are resolved by registry: the doc
 //! and issue registries are resolved independently, so a name present in
-//! both is two separate templates and `nask://template/{name}` resolves the
-//! doc side first.
+//! both is two separate templates served at `nask://template/docs/{name}`
+//! and `nask://template/issues/{name}`.
 //!
 //! # Hierarchy mapping
 //!
@@ -122,6 +122,76 @@ pub enum TemplateError {
         /// The custom doc type name lacking its paired template.
         name: String,
     },
+}
+
+/// The side-scoped template family: doc-side or issue-side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TemplateSide {
+    /// Doc-side templates under `.nask/templates/docs/<name>/<name>.md`.
+    Docs,
+    /// Issue-side templates under `.nask/templates/issues/<name>.md`.
+    Issues,
+}
+
+impl TemplateSide {
+    /// Every side in the fixed listing order: docs, then issues.
+    pub const ALL: [Self; 2] = [Self::Docs, Self::Issues];
+
+    /// The wire segment naming this side in side-scoped resource URIs:
+    /// `"docs"` or `"issues"`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Docs => "docs",
+            Self::Issues => "issues",
+        }
+    }
+
+    /// The built-in template table for this side.
+    pub(crate) const fn builtin_templates(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::Docs => BUILTIN_TEMPLATES,
+            Self::Issues => BUILTIN_ISSUE_TEMPLATES,
+        }
+    }
+
+    /// True when `name` is a built-in template of this side.
+    ///
+    /// Liveness checks consult the built-in tables only: disabled state
+    /// and user shadows are vault-local, while shipped pointers must
+    /// name templates that exist for every vault.
+    pub(crate) fn is_builtin(self, name: &str) -> bool {
+        self.builtin_templates()
+            .iter()
+            .any(|(builtin, _)| *builtin == name)
+    }
+
+    /// The side label used by template resource titles and descriptors
+    /// (`Doc template` or `Issue template`).
+    #[must_use]
+    pub const fn resource_label(self) -> &'static str {
+        match self {
+            Self::Docs => "Doc template",
+            Self::Issues => "Issue template",
+        }
+    }
+
+    /// The listing description for this side's template resources.
+    #[must_use]
+    pub const fn resource_description(self) -> &'static str {
+        match self {
+            Self::Docs => "A built-in or user doc-side template, rendered with an empty context.",
+            Self::Issues => {
+                "A built-in or user issue-side template, rendered with an empty context."
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for TemplateSide {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// Built-in doc templates: `(name, source)` pairs.
@@ -894,8 +964,7 @@ impl std::fmt::Display for PairingFinding {
 }
 
 /// The doctor pairing checks between the effective doc schema and the
-/// user templates in `.nask/templates/`. Three warn
-/// findings can fire:
+/// user templates in `.nask/templates/`. Four warn findings can fire:
 ///
 /// - a custom doc type (declared in `doc_types:`, not a built-in) with
 ///   no template at `.nask/templates/docs/<name>/<name>.md` — the type
@@ -906,7 +975,11 @@ impl std::fmt::Display for PairingFinding {
 /// - an issue-side user template carrying a frontmatter block — the
 ///   block is split off and never rendered on the issue path (issue
 ///   frontmatter is tracker-owned), so carrying one is a user error
-///   (the legacy-flat shape).
+///   (the legacy-flat shape);
+/// - a user doc-template directory or issue-template file whose name is
+///   not one normal path segment — the resource listing skips it and the
+///   URI router rejects it, so the template cannot be addressed as a
+///   resource until it is renamed.
 ///
 /// Shadows of built-in doc types and fully-paired custom types produce
 /// no findings. Issue-side templates are never pair-checked by NAME:
@@ -958,6 +1031,17 @@ pub fn template_pairing_findings(
         if !dir_path.join(format!("{name}.md")).is_file() {
             continue;
         }
+        if validate_template_name(&name).is_err() {
+            findings.push(PairingFinding {
+                message: format!(
+                    "user doc template directory `.nask/templates/docs/{name}` has an invalid \
+                     name {name:?} — it cannot be addressed as a resource; rename the directory \
+                     and its `{name}.md` file to a single path segment without '/', '\\', ':', \
+                     or NUL"
+                ),
+            });
+            continue;
+        }
         if builtin.doc_types.contains_key(&name) || schema.doc_types.contains_key(&name) {
             continue;
         }
@@ -984,11 +1068,25 @@ pub fn template_pairing_findings(
         if !path.is_file() || path.extension().is_none_or(|ext| ext != "md") {
             continue;
         }
+        let Some(name) = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        if validate_template_name(&name).is_err() {
+            findings.push(PairingFinding {
+                message: format!(
+                    "user issue template `.nask/templates/issues/{name}.md` has an invalid name \
+                     {name:?} — it cannot be addressed as a resource; rename the file to a single \
+                     path segment without '/', '\\', ':', or NUL"
+                ),
+            });
+            continue;
+        }
         let text = fs::read_to_string(&path)?;
         if split_frontmatter(&text)?.is_some() {
-            let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) else {
-                continue;
-            };
             findings.push(PairingFinding {
                 message: format!(
                     "issue template {name:?} carries a frontmatter block — it is never \

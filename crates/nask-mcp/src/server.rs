@@ -7,7 +7,7 @@
 //! at the crate root so its private fields remain visible to the tool
 //! modules.
 
-use nask_core::{resources, vault::Vault};
+use nask_core::{resources, template::TemplateSide, vault::Vault};
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler, ServiceExt,
     model::{
@@ -26,9 +26,12 @@ use serde_json::json;
 
 use crate::{ALWAYS_ENABLED, NaskServer};
 
-/// The advertised resource-template URI — the one variable-bearing
-/// resource reference the completion handler serves.
-const TEMPLATE_URI: &str = "nask://template/{name}";
+/// The advertised doc-side template URI — the `name` variable completes
+/// with this vault's live doc template names.
+const DOC_TEMPLATE_URI: &str = "nask://template/docs/{name}";
+/// The advertised issue-side template URI — the `name` variable
+/// completes with this vault's live issue template names.
+const ISSUE_TEMPLATE_URI: &str = "nask://template/issues/{name}";
 
 #[tool_handler(router = self.tool_router)]
 #[prompt_handler(router = self.prompt_router)]
@@ -214,13 +217,20 @@ impl ServerHandler for NaskServer {
     ) -> Result<ListResourceTemplatesResult, McpError> {
         // The template listing derives from the vault
         // (disabled filters + user shadows) — vault-derived caching.
+        // The two side-scoped descriptors are fixed in docs-then-issues
+        // order; concrete names are per-vault and belong to the listing.
+        let templates = [
+            (DOC_TEMPLATE_URI, TemplateSide::Docs),
+            (ISSUE_TEMPLATE_URI, TemplateSide::Issues),
+        ]
+        .into_iter()
+        .map(|(uri_template, side)| {
+            ResourceTemplate::new(uri_template, side.resource_label())
+                .with_description(side.resource_description())
+        })
+        .collect();
         Ok(ListResourceTemplatesResult {
-            resource_templates: vec![
-                ResourceTemplate::new(TEMPLATE_URI, "Doc and issue template").with_description(
-                    "A built-in or user template (doc, adr, task, epic, decision, \
-                         journal), rendered with an empty context.",
-                ),
-            ],
+            resource_templates: templates,
             ttl_ms: Self::supports_cache_hints(&context).then_some(TTL_VAULT_DERIVED_MS),
             cache_scope: Self::supports_cache_hints(&context).then_some(CacheScope::Private),
             ..Default::default()
@@ -229,13 +239,14 @@ impl ServerHandler for NaskServer {
 
     /// Answer `completion/complete` for resource references.
     ///
-    /// The advertised template's `name` variable completes to this
-    /// vault's live template names (built-ins minus the disabled set
-    /// plus user shadows); any other `nask://` reference completes
-    /// against the served resource URIs, so page names complete too.
-    /// Values are prefix-filtered by the client's partial input and
-    /// capped at the protocol's 100-value maximum. Prompt references
-    /// carry no resource suggestions.
+    /// Each advertised template's `name` variable completes to that
+    /// side's live template names (built-ins minus the disabled set
+    /// plus that side's user shadows); any other `nask://template/...`
+    /// reference completes to nothing, and every other `nask://`
+    /// reference completes against the served resource URIs, so page
+    /// names complete too. Values are prefix-filtered by the client's
+    /// partial input and capped at the protocol's 100-value maximum.
+    /// Prompt references carry no resource suggestions.
     async fn complete(
         &self,
         request: CompleteRequestParams,
@@ -272,15 +283,19 @@ impl ServerHandler for NaskServer {
                 .await
                 .map_err(|join| crate::blocking_join_mcp_error("resource read", &join))?
                 .map_err(|error| match &error {
-                    // Unknown families and bare template URIs carry the URI
-                    // as the protocol error data; everything else maps with
-                    // no data — the same wire shape the hand-written arms
-                    // had (only the messages are now shared).
+                    // Unknown families, empty template names, and unknown
+                    // template names carry the URI as the protocol error
+                    // data; everything else maps with no data — the same
+                    // wire shape the hand-written arms had (only the
+                    // messages are now shared).
                     resources::ResourceReadError::Unknown { .. }
-                    | resources::ResourceReadError::EmptyTemplateName => McpError::invalid_params(
-                        error.to_string(),
-                        Some(json!({ "uri": uri_label })),
-                    ),
+                    | resources::ResourceReadError::EmptyTemplateName
+                    | resources::ResourceReadError::UnknownTemplate { .. } => {
+                        McpError::invalid_params(
+                            error.to_string(),
+                            Some(json!({ "uri": uri_label })),
+                        )
+                    }
                     _ => McpError::invalid_params(error.to_string(), None),
                 })?;
         // Per the 2026-07-28 caching spec (SEP-2549): every read
@@ -323,12 +338,13 @@ impl NaskServer {
     }
 }
 
-/// The completion values for one request: the template `name` variable
-/// with this vault's live template names, or any other `nask://`
-/// resource reference with the served resource URIs. Prefix-filtered by
-/// the partial value, capped at the protocol's 100-value maximum. A
-/// free function (not a method) so the blocking pool can own it — the
-/// values derive from vault reads.
+/// The completion values for one request: each advertised template
+/// reference's `name` variable completes with that side's live template
+/// names; any other `nask://template/...` reference completes to
+/// nothing; every other `nask://` resource reference completes with the
+/// served resource URIs. Prefix-filtered by the partial value, capped
+/// at the protocol's 100-value maximum. A free function (not a method)
+/// so the blocking pool can own it — the values derive from vault reads.
 fn completion_info_for(
     vault: &Vault,
     request: &CompleteRequestParams,
@@ -342,10 +358,19 @@ fn completion_info_for(
         return Ok(CompletionInfo::default());
     }
     let partial = request.argument.value.as_str();
-    let mut values: Vec<String> = if uri_template == TEMPLATE_URI && request.argument.name == "name"
-    {
-        resources::template_resource_names(vault)
+    let advertised_side = match uri_template {
+        DOC_TEMPLATE_URI => Some(TemplateSide::Docs),
+        ISSUE_TEMPLATE_URI => Some(TemplateSide::Issues),
+        _ => None,
+    };
+    let mut values: Vec<String> = if let Some(side) = advertised_side {
+        if request.argument.name != "name" {
+            return Ok(CompletionInfo::default());
+        }
+        resources::template_resource_names(vault, side)
             .map_err(|error| McpError::invalid_params(format!("templates: {error}"), None))?
+    } else if uri_template.starts_with("nask://template/") {
+        return Ok(CompletionInfo::default());
     } else {
         resource_listing(vault)?
             .into_iter()

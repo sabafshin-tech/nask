@@ -2450,12 +2450,13 @@ pub enum SubtaskCommands {
 /// Resource subcommands: get — the CLI counterpart of the MCP
 /// `resource_get` tool, rendering the actual served resource body
 /// (`nask://guide`, `nask://schema`, `nask://reference/op`,
-/// `nask://reference/query-dsl`, `nask://reference/doc-types`, `nask://template/{name}`).
+/// `nask://reference/query-dsl`, `nask://reference/doc-types`,
+/// `nask://template/docs/{name}`, `nask://template/issues/{name}`).
 #[derive(Subcommand)]
 pub enum ResourceCommands {
     /// Print the served body of one nask:// resource. Accepts the full
     /// URI (`nask://guide`) or a bare suffix (`guide`,
-    /// `template/adr`). An unknown URI is a loud error naming the
+    /// `template/docs/adr`). An unknown URI is a loud error naming the
     /// valid URIs.
     Get {
         /// Resource URI, with or without the `nask://` scheme

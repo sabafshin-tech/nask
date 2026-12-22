@@ -53,6 +53,25 @@ fn cli_help_pointers_resolve() {
 }
 
 #[test]
+fn cli_help_template_pointers_are_side_scoped() {
+    for token in [
+        "nask://template/docs/{name}",
+        "nask://template/issues/{name}",
+    ] {
+        assert!(
+            guide::resolves_nask_token(token),
+            "the CLI help template pointer must resolve: {token}"
+        );
+    }
+    for token in ["nask://template/adr", "nask://template/{name}"] {
+        assert!(
+            !guide::resolves_nask_token(token),
+            "retired unqualified template token must not resolve: {token}"
+        );
+    }
+}
+
+#[test]
 fn every_registry_page_is_served_byte_identically_by_the_cli() {
     let dir =
         nask_core::test_support::scratch_path(format!("nask-cli-guide-{}", std::process::id()));
