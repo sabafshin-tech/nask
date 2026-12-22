@@ -87,11 +87,14 @@ I built nask because I wanted one place for my notes and my work, and I wanted t
 ## Highlights
 
 - Documents are typed and schema-enforced: each declares a type in its
-  frontmatter and is checked against that type's manifest, with every finding
-  reported by rule and line.
+  frontmatter and is checked against that type's manifest, with findings
+  reported by rule and line — the human whole-vault report samples at
+  most 20 non-clean files plus an omission pointer, while a scoped call
+  or `--json` is uncapped.
 - Issues live in the repository with statuses, priorities, labels, and a
-  parent/child hierarchy, and move through a status machine that names the
-  allowed targets when a transition is rejected.
+  parent/child hierarchy, and move through a status machine whose
+  rejected transitions name the allowed targets for a rule-listed source
+  or the next sequence step and close wall for a rule-less source.
 - Docs and issues form one graph. References resolve across both trees and are
   validated in both directions.
 - Writes are versioned. A stale token is rejected instead of overwriting a
@@ -103,8 +106,9 @@ I built nask because I wanted one place for my notes and my work, and I wanted t
   MCP tool has a CLI counterpart, and the CLI carries commands of its own.
 - Search is a ranked query DSL over docs and issues, with field filters
   (`type:`, `status:`, `links:`) and scopes.
-- Each doc type ships a template skeleton, and `nask vault doctor fix` backfills
-  a required section that is missing.
+- Each built-in doc type ships a template skeleton; a custom
+  `doc_types:` type needs a user template (or a body override), and
+  `nask vault doctor fix` backfills a required section that is missing.
 
 ## Quick start
 
@@ -129,7 +133,7 @@ nask vault validate
 nask search "first"
 ```
 
-A clean vault reports `All 2 notes validated` and exits `0`; findings are reported with their rule and line. `nask init` prints two notices about skipped `.gitignore` files when the `docs/` and `issues/` trees do not exist yet: the first write into each tree creates the tree, and `nask vault doctor fix` writes the skipped files afterwards. The vault is usable without that step.
+A clean vault reports `All 2 notes validated` and exits `0`; findings are reported with their rule and line. The human whole-vault report prints at most 20 non-clean file reports plus the whole-set counts and an omission pointer, while a scoped call or `--json` is uncapped. `nask init` prints two notices about skipped `.gitignore` files when the `docs/` and `issues/` trees do not exist yet: the first write into each tree creates the tree, and `nask vault doctor fix` writes the skipped files afterwards. The vault is usable without that step.
 
 Serve the vault to an MCP client over stdio, the default:
 

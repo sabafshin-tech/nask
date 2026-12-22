@@ -11,12 +11,15 @@ nask vault validate
 ```
 
 A clean vault exits `0`; findings report their rule, severity, and line
-and exit `1`; a failure to run at all exits `2`. The scoped form takes
-paths, and with `--json`, `--findings-only` hides clean files. The vault-wide form covers
-the docs tree, the issues tree, and every resolvable registered file, and
-reports a stale register entry as a finding; a scoped form stays scoped to
-the paths it names. The loop is create → fill → validate → fix findings →
-re-validate clean.
+and exit `1`; a failure to run at all exits `2`. The human whole-vault
+form (no paths) prints at most 20 non-clean file reports plus the
+whole-set counts, with an omission pointer when the sample is cut; a
+scoped call naming paths prints every row, and `--json` is the uncapped
+canonical report. The scoped form takes paths, and `--findings-only`
+hides clean files. The vault-wide form covers the docs tree, the issues
+tree, and every resolvable registered file, and reports a stale register
+entry as a finding; a scoped form stays scoped to the paths it names.
+The loop is create → fill → validate → fix findings → re-validate clean.
 
 ## Finding classes
 
@@ -31,9 +34,16 @@ re-validate clean.
 - **FRONTMATTER** — a frontmatter value has the wrong type, or the raw
   YAML has duplicate keys (`frontmatter_duplicate`).
 - **Schema** — the document fails the type's schema check.
-- **Link rules** — `RELATED` (a `## Related` section with no links), `RELISSUE` (an `issues/...` path reference that must use a wikilink), and `RELTARGET` (a `## Related` target that is unresolved or not canonical source-relative).
-- **Supersede graph** — cycles, orphans, self-references, and
-  asymmetric `supersedes`/`superseded_by` pairs.
+- **Link rules** — `RELATED` (a `## Related` section with no links;
+  comment-only placeholder scaffolds are exempt), `RELISSUE` (an
+  `issues/...` path reference that must use a wikilink), and `RELTARGET`
+  (a `## Related` Markdown link target that is unresolved or not
+  canonical source-relative; `http(s)://` and `#anchor` URIs are
+  skipped).
+- **Supersede graph** — cycles, orphans, self-references, asymmetric
+  `supersedes`/`superseded_by` pairs, and `SUPERSEDE-ADR` (a
+  superseding ADR must carry a higher number than the ADR it
+  supersedes).
 - **Dependency edges** — cycles, orphans, and self-edges in
   `blocked_by`/`blocks` frontmatter (`BLOCKED-*`).
 - **Native rules** — nask's own checks over the document, from parsing
@@ -42,9 +52,11 @@ re-validate clean.
   catalogue](../reference/lint.md).
 
 Severities are configured per rule under `conformance:` — `error`,
-`warn`, or `silent` — and the config page
-[Configuring conformance, sections, and lint](../config/conformance.md)
-documents every key.
+`warn`, or `silent` — for the rules that carry a conformance key; the
+config page [Configuring conformance, sections, and lint](../config/conformance.md)
+documents every key. Fixed-severity native rules (`RELATED` and
+`PLACEMENT`) always report `Warning` and have no key, and structural
+failures are fixed errors.
 
 ## Embedded block validation
 
@@ -67,9 +79,11 @@ value is a loud error, never a silent fallback.
 ## Doctor repair
 
 `nask vault doctor` reports; `nask vault doctor fix` repairs the
-catalogued areas — section backfill, workflow pinning, slug and layout
-normalisation, template and archive hygiene, register repair, index
-rebuild — and never touches content it cannot repair safely. A document
+catalogued areas — section backfill, workflow pinning, gating (stale
+retired tool-name rewrite in `tools:`, selectable with
+`--only gating`), slug and layout normalisation, template and archive
+hygiene, register repair, index rebuild — and never touches content it
+cannot repair safely. A document
 with an unresolved templated section declaration is not fixable: the fix
 writes nothing and reports the resolution reason. `COLLISION` (two managed
 files differing only by case) and `READONLY` (a managed file without write

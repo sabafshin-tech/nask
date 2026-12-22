@@ -4,7 +4,12 @@ Search is the ranked query DSL over the whole vault; listing is the structured i
 
 ## Search scopes
 
-`search` runs one query over the vault; the MCP tool's `scope` parameter narrows the corpus (the CLI `nask search` searches docs and issues together and takes only `--limit`):
+`search` runs one query over the vault; the MCP tool's `scope`
+parameter narrows the corpus. The CLI `nask search` searches docs and
+issues together and takes the positional `QUERY` plus `--limit`,
+`--quiet`, `--json`, and `--explain`; its scoped counterparts are
+`nask doc query` (docs only) and `nask issue query` (issues only) — the
+MCP `scope` has no CLI `search` flag:
 
 - `all` — docs and issues together (the default).
 - `docs` — documents only.
@@ -30,16 +35,18 @@ open blockers (see [Links and references](nask://guide/links)); the issue filter
 compose with the ready listing. The listings paginate with `limit` and
 `offset`. `list` with `parent`
 set enumerates the live children of one issue — the hierarchy read.
-The listing is per-file resilient: unparseable files ride an `errors`
-list instead of failing the call, and not-yet-imported docs are
-reported separately as `unimported`.
+The `kind: doc` listing is per-file resilient: unparseable files ride
+an `errors` list instead of failing the call, and not-yet-imported
+docs are reported separately as `unimported`. The `kind: issue` and
+`kind: ready` listings carry no such annexes; a malformed issue fails
+the call.
 
 `elements` reads one view of any doc or issue target: `map` lists the
 views the resolved target serves, and `codeblock`, `details`, `link`,
 `wikilink`, `related`, and `subtask` return the durable inventory with
-the indexes the edit ops address. The listing takes a `limit`/`offset`
-window (default 20; `limit: 0` rejects loudly) and reports the
-pre-window `total`.
+the indexes the edit ops address. The item views take a `limit`/`offset`
+window (default 20; `limit: 0` rejects loudly) and report the
+pre-window `total`; `map` is windowless and reports no `total`.
 
 ## Index staleness
 

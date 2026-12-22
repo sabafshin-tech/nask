@@ -74,9 +74,10 @@ repository or no matching commits) and stores the commits in the
 issue's `linked_commits` frontmatter; they ride the archive record and
 survive reopen. Read the commits with `read` and `view: commits`
 (the target is an issue id): the payload lists the commits whose
-messages reference the issue, newest first, with a truncation flag when
-the walk cap is hit. The CLI keeps `nask issue links` as the
-human-facing porcelain over the same resolver and cache.
+messages reference the issue, newest first, with a `truncated` flag
+when the walk cap is hit (`git_links.max_commits`, default 5000 — raise
+the configured bound if commits are missing). The CLI keeps `nask issue
+links` as the human-facing porcelain over the same resolver and cache.
 
 ## See also
 

@@ -51,19 +51,31 @@ nask vault validate
 
 Validation checks every doc and issue against the schema and the
 conformance rules, and lints the files. A clean vault exits `0`; a
-vault with findings reports each one with its rule and line and exits
-`1`. See [Validation, lint, and doctor](validation.md) for finding
-classes and the repair loop.
+vault with findings exits `1` (the human whole-vault form prints at
+most 20 non-clean file reports plus an omission pointer when the sample
+is cut, while a scoped call or `--json` is uncapped). See [Validation,
+lint, and doctor](validation.md) for finding classes and the repair
+loop.
 
 ## Search
 
 ```console
-nask search "issues scope terms"
+nask search "first"
 ```
 
 Search runs the ranked query DSL over docs and issues; the grammar is
-[Query DSL reference](../reference/query-dsl.md). `nask vault info`
-reports the vault's root, counts, and index state at any point.
+[Query DSL reference](../reference/query-dsl.md). In the walkthrough
+vault the query matches the two seeded records and exits `0`:
+
+```console
+PATH                                    TITLE           TYPE   SCORE
+docs/knowledge/first-document.md        First document  doc    0.9395
+issues/open/<issue-id>-first-issue.md   First issue     issue  0.1823
+```
+
+The issue id and score values depend on the generated id and index
+state. `nask vault info` reports the vault's root, counts, and index
+state at any point.
 
 ## See also
 

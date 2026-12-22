@@ -11,10 +11,14 @@ Markdown.
 A document declares its type in frontmatter (`doc`, `adr`,
 `research-note`, ...). The built-in catalog and the `doc_types:`
 override model are in [Nask doc types](nask://reference/doc-types) and
-[Configuring doc types](nask://config/doc-types). Each type's template
-skeleton ships in the binary; a user template at
+[Configuring doc types](nask://config/doc-types). Each built-in doc
+type's template skeleton ships in the binary; a custom `doc_types:`
+type has none until you supply
+`.nask/templates/docs/<type>/<type>.md` or pass a body override
+(`--body-file`). A user template at
 `.nask/templates/docs/<type>/<type>.md` shadows the built-in of the
-same name.
+same name; [Configuring templates](nask://config/templates) documents
+the layout and pairing rule.
 
 ## Create from a template
 
@@ -90,12 +94,15 @@ research note's destination names the category by its directory:
 `docs/research/<category>/`, which must agree with `--category` when both are
 given.
 
-The body is rendered from the type's template with the create's context,
-and the same preflight guards both routes: a type whose mandatory fields or
-required sections cannot exist in a frontmatter-free file is refused before
-any byte, naming the field or section and both ways out; a body carrying
-its own frontmatter block is refused as well, because the register route
-persists the body alone.
+The body is rendered from the type's template with the create's context.
+The register route (outside both content roots) runs a preflight that
+refuses before any byte: a type whose mandatory fields or required
+sections cannot exist in a frontmatter-free file, naming the field or
+section and both ways out, and a body carrying its own frontmatter
+block, because the register route persists the body alone. The
+docs-tree route does not apply that preflight: it accepts a body
+carrying its own frontmatter block and reports conformance findings
+through the normal loop.
 
 A created file may share its stem with a docs-tree document at any depth, a
 registered path, a live issue id, an archived issue id, or a document whose
@@ -109,14 +116,17 @@ an import gives.
 Create → fill → `validate` → fix findings → re-validate clean.
 
 Findings classes: a missing required section (SECTIONS), a frontmatter
-type mismatch (FRONTMATTER and the schema check), link rules (RELATED
-for a `## Related` section with no links, RELISSUE for `issues/...`
-path refs, RELTARGET for non-canonical or unresolved Related targets),
-and the supersede graph checks. `vault doctor fix` backfills missing required sections
-from the template skeleton — the recovery when a document is created
-dirty or edited by hand. The conformance severities and the section
-toggles are configured on [Configuring conformance, sections, and
-lint](nask://config/conformance).
+type mismatch (FRONTMATTER and the schema check), link rules (`RELATED`
+for a `## Related` section with no links — comment-only placeholder
+scaffolds are exempt; `RELISSUE` for `issues/...` path refs; `RELTARGET`
+for non-canonical or unresolved Related Markdown links — `http(s)://`
+and `#anchor` URIs are skipped, and the canonical source-relative form
+is clean), and the supersede graph checks (including `SUPERSEDE-ADR`: a
+superseding ADR must carry a higher number than the ADR it supersedes).
+`nask vault doctor fix` backfills missing required sections from the
+template skeleton — the recovery when a document is created dirty or
+edited by hand. The conformance severities and the section toggles are
+configured on [Configuring conformance, sections, and lint](nask://config/conformance).
 
 ## Auto-managed sections
 
@@ -133,7 +143,13 @@ A research-note belongs under its category directory, `docs/research/<category>/
 
 ## Import
 
-`doc_import` converts foreign Markdown under `docs/` into nask docs: the auto fields are added, every existing frontmatter key is preserved, and the body is preserved byte-for-byte except its trailing whitespace, which is normalised to a single newline — no section backfill by default. A source that declares a `type` but lacks required frontmatter fields (such as the auto fields) is treated as an existing nask doc and needs `--expect-version <token>` for its current bytes — `--dry-run` included; a foreign file with no `type` frontmatter needs no token. A converted doc whose type has a placement directory is
+`doc_import` converts foreign Markdown under `docs/` into nask docs: the auto fields are added, every existing frontmatter key is preserved, and the body is preserved byte-for-byte except its trailing whitespace, which is normalised to a single newline — no section backfill by default. A source that declares a `type` but fails the fixed-field check —
+non-empty `type`, `title` when the declared type requires it, or an
+auto field (`id`, `created`, `updated`) — is treated as an existing
+nask doc and needs `--expect-version <token>` for its current bytes,
+`--dry-run` included. A file missing only a schema-declared mandatory
+field classifies as `AlreadyNote` and needs no token, and a foreign
+file with no `type` frontmatter needs no token. A converted doc whose type has a placement directory is
 relocated under that directory, and its inbound links are rewritten; a
 file already beneath its directory is converted in place.
 `skeleton_only: true` backfills the missing required sections
@@ -179,11 +195,12 @@ necessarily consecutive.
 
 ### Files that stay where they are
 
-A path outside the docs tree and outside the issues tree is not copied
-and not rewritten: `doc_import` records it in `managed_paths:` in
-`.nask/nask.yaml` and leaves every byte of the file as it is. `doc create
---path` writes such a file too: the body comes from the type's template and
-the entry records the path. The
+A path outside the docs tree, outside the issues tree, and outside
+nask's storage set is not copied and not rewritten: `doc_import`
+records it in `managed_paths:` in `.nask/nask.yaml` and leaves every
+byte of the file as it is. A storage path is refused, never registered.
+`doc create --path` writes such a file too: the body comes from the
+type's template and the entry records the path. The
 result reports the route the file took — `frontmatter` inside the docs
 tree, `register` outside it, with the declared type. A hidden path such
 as `.github/SECURITY.md` is allowed: it is named, never walked, so no
