@@ -4,8 +4,8 @@ Advisory signals (measured vs expected; deviations are findings to investigate, 
 
 | signal | measured | expected (advisory) |
 | --- | --- | --- |
-| bill_bytes | 80067 B | Δ +0 B (+0.00%) vs pre-fold baseline 80067 B; corpus ref 161547 B (secondary); final band 71835-145393 B (re-set over the corpus-ratio band) |
-| tokens_est | ~20017 (chars/4 approx) | advisory ±20%; bytes authoritative |
+| bill_bytes | 80541 B | Δ +474 B (+0.59%) vs pre-fold baseline 80067 B; corpus ref 161547 B (secondary); final band 71835-145393 B (re-set over the corpus-ratio band) |
+| tokens_est | ~20136 (chars/4 approx) | advisory ±20%; bytes authoritative |
 | SDR_core | 1.000 | 1.000 floor — no core case loses UNIQUE |
 | AR_all | 0.000 | program aim ≤ 0.100, non-increasing |
 | MGR_all | 0.000 | ↓ toward 0.0 as folds land |
@@ -15,7 +15,7 @@ Advisory signals (measured vs expected; deviations are findings to investigate, 
 
 Top confusable pairs (dsim ≥ 0.25 ∧ nsim ≥ 0.5; showing up to 10 of 1):
 
-- issue_create ↔ issue_update — dsim 0.303, nsim 0.500, ssim 0.727
+- issue_create ↔ issue_update — dsim 0.306, nsim 0.500, ssim 0.727
 
 Per-family SDR (core UNIQUE / core):
 

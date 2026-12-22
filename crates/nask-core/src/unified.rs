@@ -418,8 +418,9 @@ pub struct UnifiedEditResult {
     /// when the caller did not opt into the full document — the flag
     /// lets clients distinguish an omitted payload from a missing one.
     pub text_omitted: bool,
-    /// SHA-256 version of the resulting document bytes (computed even
-    /// when [`Self::text`] is omitted).
+    /// For an applied edit, the SHA-256 version of the resulting
+    /// document bytes (computed even when [`Self::text`] is omitted);
+    /// for a simulated dry run, the pre-edit snapshot version token.
     pub version: String,
     /// Whether the resulting bytes differ from the source snapshot.
     pub changed: bool,
@@ -2873,7 +2874,8 @@ fn integrity_view(
 /// range machinery.
 ///
 /// With `dry_run` the batch is validated and the resulting text returned
-/// without writing; otherwise the batch persists through the target's
+/// without writing (the reported `version` is the pre-edit snapshot
+/// token); otherwise the batch persists through the target's
 /// canonical write seam (`apply_batch_to_target`), which re-reads the
 /// bytes under the target lock (a concurrent writer surfaces as a stale
 /// version).
@@ -2952,11 +2954,16 @@ fn edit_with_snapshot(
                 error.to_string(),
             ))
         })?;
-        let mut result: UnifiedEditResult =
-            crate::edit_batch::apply_batch_with_rules(snapshot, &batch, &rules, mode, &source_path)
-                .map_err(UnifiedEditError::Batch)?
-                .into();
+        let mut result: UnifiedEditResult = crate::edit_batch::apply_batch_with_rules(
+            snapshot,
+            &batch,
+            &rules,
+            mode,
+            &source_path,
+        )?
+        .into();
         result.dry_run = true;
+        result.version = snapshot.version().to_string();
         result = result.with_edit_verification(
             vault,
             &source_path,
@@ -3219,7 +3226,8 @@ fn element_addressed_titles(before: &str, ops: &[ElementOp]) -> Vec<String> {
 /// - the vault-wide link-target context is resolved ONCE per batch
 ///   — only when some op consumes it — never per op;
 /// - `dry_run` honors text mutations without writing; delegated ops are
-///   not simulated (recorded on their report instead).
+///   not simulated (their `elements` report carries the not-simulated
+///   note and no `ops` verdict is synthesised).
 ///
 /// # Errors
 ///
@@ -3550,10 +3558,14 @@ fn edit_elements_pipeline(
     let mut verification: Option<crate::graph::RenameReport> = None;
     let (final_text, final_version, post_move_path) = match (category_op, supersedes_op, line_op) {
         (Some((index, _cat)), _, _) if dry_run => {
-            if let Some(slot) = &mut slots[index] {
-                slot.details = vec!["dry run: category relocation not simulated".to_string()];
-                slot.changed = false;
-            }
+            slots[index] = Some(ElementOpReport {
+                op: "category_set".to_string(),
+                changed: false,
+                details: vec!["dry run: category relocation not simulated".to_string()],
+                keys: Vec::new(),
+                from: None,
+                to: None,
+            });
             (text, current_version, None)
         }
         (Some((index, cat)), _, _) => {
@@ -3596,13 +3608,22 @@ fn edit_elements_pipeline(
             (change.text, change.version, Some(change.to))
         }
         (None, Some((index, is_add, _edge_target)), _) if dry_run => {
-            if let Some(slot) = &mut slots[index] {
-                slot.details = vec![format!(
+            slots[index] = Some(ElementOpReport {
+                op: if is_add {
+                    "supersedes_add"
+                } else {
+                    "supersedes_remove"
+                }
+                .to_string(),
+                changed: false,
+                details: vec![format!(
                     "dry run: supersedes_{} not simulated (the links seam writes both entities)",
                     if is_add { "add" } else { "remove" }
-                )];
-                slot.changed = false;
-            }
+                )],
+                keys: Vec::new(),
+                from: None,
+                to: None,
+            });
             (text, current_version, None)
         }
         (None, Some((index, is_add, edge_target)), _) => {
@@ -4244,13 +4265,22 @@ fn edit_elements_issue(
     let mut delegated_ran = false;
     if let Some((index, is_add, edge_target)) = supersedes_op {
         if dry_run {
-            if let Some(slot) = &mut slots[index] {
-                slot.details = vec![format!(
+            slots[index] = Some(ElementOpReport {
+                op: if is_add {
+                    "supersedes_add"
+                } else {
+                    "supersedes_remove"
+                }
+                .to_string(),
+                changed: false,
+                details: vec![format!(
                     "dry run: supersedes_{} not simulated (the links seam writes both entities)",
                     if is_add { "add" } else { "remove" }
-                )];
-                slot.changed = false;
-            }
+                )],
+                keys: Vec::new(),
+                from: None,
+                to: None,
+            });
         } else {
             let out = if is_add {
                 crate::links::issue_supersedes_add(vault, &issue.id, edge_target, version)?
@@ -4293,13 +4323,17 @@ fn edit_elements_issue(
     });
     if let Some((index, is_add, edge_target)) = deps_op {
         if dry_run {
-            if let Some(slot) = &mut slots[index] {
-                slot.details = vec![format!(
+            slots[index] = Some(ElementOpReport {
+                op: if is_add { "deps_add" } else { "deps_remove" }.to_string(),
+                changed: false,
+                details: vec![format!(
                     "dry run: deps_{} not simulated (the links seam writes both entities)",
                     if is_add { "add" } else { "remove" }
-                )];
-                slot.changed = false;
-            }
+                )],
+                keys: Vec::new(),
+                from: None,
+                to: None,
+            });
         } else {
             let out = if is_add {
                 crate::links::issue_deps_add(vault, &issue.id, edge_target, version)?
@@ -4996,18 +5030,32 @@ fn line_edit_seam(
 /// expect-version token mandatory by default). The anchor-only
 /// opt-out lives in [`search_replace_anchor_only`].
 ///
+/// With `dry_run` the call rejects loudly with the op-0 rejection
+/// envelope carrying the target's current version: the prose fast-follow
+/// applies only through the single-op line seam.
+///
 /// # Errors
 ///
 /// The errors of [`line_edit`] (per-op rejections with verdicts and
-/// suggestions), plus a loud rejection for an empty anchor.
+/// suggestions), plus a loud rejection for an empty anchor and the
+/// dry-run rejection.
 pub fn search_replace(
     vault: &crate::vault::Vault,
     reference: &str,
     version: &str,
     anchor: &str,
     replacement: &str,
+    dry_run: bool,
 ) -> Result<UnifiedEditResult, UnifiedEditError> {
-    search_replace_with_text_policy(vault, reference, version, anchor, replacement, true)
+    search_replace_with_text_policy(
+        vault,
+        reference,
+        version,
+        anchor,
+        replacement,
+        dry_run,
+        true,
+    )
 }
 
 /// [`search_replace`] with the caller's response text policy: the MCP
@@ -5024,6 +5072,7 @@ pub fn search_replace_with_text_policy(
     version: &str,
     anchor: &str,
     replacement: &str,
+    dry_run: bool,
     include_text: bool,
 ) -> Result<UnifiedEditResult, UnifiedEditError> {
     search_replace_with_class(
@@ -5032,6 +5081,7 @@ pub fn search_replace_with_text_policy(
         version,
         anchor,
         replacement,
+        dry_run,
         crate::mutation::GuardClass::Mandatory,
         include_text,
     )
@@ -5060,6 +5110,7 @@ pub fn search_replace_anchor_only(
     version: &str,
     anchor: &str,
     replacement: &str,
+    dry_run: bool,
 ) -> Result<UnifiedEditResult, UnifiedEditError> {
     search_replace_anchor_only_with_text_policy(
         vault,
@@ -5067,6 +5118,7 @@ pub fn search_replace_anchor_only(
         version,
         anchor,
         replacement,
+        dry_run,
         true,
     )
 }
@@ -5084,6 +5136,7 @@ pub fn search_replace_anchor_only_with_text_policy(
     version: &str,
     anchor: &str,
     replacement: &str,
+    dry_run: bool,
     include_text: bool,
 ) -> Result<UnifiedEditResult, UnifiedEditError> {
     search_replace_with_class(
@@ -5092,6 +5145,7 @@ pub fn search_replace_anchor_only_with_text_policy(
         version,
         anchor,
         replacement,
+        dry_run,
         crate::mutation::GuardClass::AnchorOnly,
         include_text,
     )
@@ -5100,12 +5154,17 @@ pub fn search_replace_anchor_only_with_text_policy(
 /// The class-taking body of the `search_replace` seam: the ONE
 /// seat for the guard-class decision, the counters, and the
 /// bounded outcome event.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the seam threads the caller's version, prose payload, dry-run flag, guard class, and text policy in one call"
+)]
 fn search_replace_with_class(
     vault: &crate::vault::Vault,
     reference: &str,
     version: &str,
     anchor: &str,
     replacement: &str,
+    dry_run: bool,
     class: crate::mutation::GuardClass,
     include_text: bool,
 ) -> Result<UnifiedEditResult, UnifiedEditError> {
@@ -5125,6 +5184,7 @@ fn search_replace_with_class(
         version,
         anchor,
         replacement,
+        dry_run,
         class,
         include_text,
     );
@@ -5206,18 +5266,40 @@ fn anchor_resolves_clean_uniquely(
 /// The applying body: the class decides the version gate (a supplied
 /// token is always enforced; absence is a rejection for the mandatory
 /// class and an anchor-resolution path for the opted-in one), the rest
-/// is the shared line seam.
+/// is the shared line seam. A `dry_run` call rejects before anchor
+/// resolution and token checks with the op-0 rejection envelope carrying
+/// the target's current version.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the applying seam threads the caller's version, prose payload, dry-run flag, guard class, and text policy in one call"
+)]
 fn search_replace_classified(
     vault: &crate::vault::Vault,
     reference: &str,
     version: &str,
     anchor: &str,
     replacement: &str,
+    dry_run: bool,
     class: crate::mutation::GuardClass,
     include_text: bool,
 ) -> Result<UnifiedEditResult, UnifiedEditError> {
+    if dry_run {
+        let target = crate::target::resolve(vault, reference)?;
+        let snapshot = Snapshot::read(vault, &target)?;
+        return Err(UnifiedEditError::from(EditBatchError::Rejected {
+            verdicts: vec![OpVerdict::fail(
+                0,
+                EditKind::Update,
+                "dry_run is not supported for search_replace (the prose fast-follow applies through \
+                 the single-op line seam)",
+                "drop dry_run to apply the replacement, or use a coordinate splice or element op \
+                 for a simulated edit",
+            )],
+        })
+        .with_rejection_version(snapshot.version()));
+    }
     if anchor.is_empty() {
-        return Err(UnifiedEditError::Batch(EditBatchError::Rejected {
+        return Err(UnifiedEditError::from(EditBatchError::Rejected {
             verdicts: vec![OpVerdict::fail(
                 0,
                 EditKind::Update,

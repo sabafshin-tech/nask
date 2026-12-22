@@ -5,7 +5,7 @@
     "openWorldHint": false,
     "readOnlyHint": false
   },
-  "description": "Unified versioned edit of any vault target: one batch of coordinate splices or typed element ops; rejections carry per-op verdicts. Details: nask://reference/op.",
+  "description": "Unified versioned edit of any vault target: one batch of coordinate splices or typed element ops; rejections carry per-op verdicts. Under `dry_run`, delegated ops report on `elements` (not simulated); `search_replace` rejects with the op-0 envelope. Details: nask://reference/op.",
   "inputSchema": {
     "$defs": {
       "EditOpArg": {
@@ -1029,7 +1029,7 @@
       },
       "SearchReplaceArgs": {
         "additionalProperties": false,
-        "description": "Payload of the `search_replace` op: the prose fast-follow edit.\n`anchor` is the unique string to find (a non-unique or missing anchor\nis a loud per-op rejection with closest-line suggestions); `content`\nreplaces the unique matched line, preserving every protected-range\nguard and returning the full verification report.\n\n`anchor_only` with no `expect_version` makes the live unique anchor\nthe only freshness carrier — the call knowingly gives up whole-file\nfreshness (a\nsemantic-dependency risk, never a data-loss risk: only the matched\nregion is replaced). A SUPPLIED `expect_version` is still enforced,\nand an ambiguous or missing anchor still rejects loudly. Only the\ntoken-bound default applies without it.",
+        "description": "Payload of the `search_replace` op: the prose fast-follow edit.\n`anchor` is the unique string to find (a non-unique or missing anchor\nis a loud per-op rejection with closest-line suggestions); `content`\nreplaces the unique matched line, preserving every protected-range\nguard and returning the full verification report.\n\n`anchor_only` with no `expect_version` makes the live unique anchor\nthe only freshness carrier — the call knowingly gives up whole-file\nfreshness (a\nsemantic-dependency risk, never a data-loss risk: only the matched\nregion is replaced). A SUPPLIED `expect_version` is still enforced,\nand an ambiguous or missing anchor still rejects loudly. Only the\ntoken-bound default applies without it. `dry_run: true` rejects\nloudly with the op-0 rejection envelope carrying the target's current\nversion.",
         "properties": {
           "anchor": {
             "description": "The unique anchor string to find and replace.",
@@ -1115,7 +1115,7 @@
     "properties": {
       "dry_run": {
         "default": false,
-        "description": "Validate and report without writing anything. Text mutations\nreport their would-be result; the delegated ops (`category_set`,\nthe supersedes and deps pairs, the line trio) are not simulated —\ntheir report says so; `search_replace` rejects `dry_run` loudly.",
+        "description": "Validate and report without writing anything. Text mutations\nreport their would-be result; the delegated ops (`category_set`,\nthe supersedes and deps pairs, the line trio) are not simulated —\ntheir `elements` report says so and no `ops` verdict is\nsynthesised; `search_replace` rejects `dry_run` loudly with the\nop-0 rejection envelope carrying the target's current version.",
         "type": "boolean"
       },
       "expect_version": {
@@ -1137,7 +1137,7 @@
         "type": "boolean"
       },
       "operations": {
-        "description": "The operations, in caller order. One vocabulary per batch — a\nbatch cannot mix coordinate splices and typed element ops.\n\nTyped element ops (`{\"op\": \"<name>\", ...}`) run on the target\nentity through one constructor; per-op validation rules and\ndefaults are served at the `nask://reference/op` resource.\n\nSolo ops: `category_set`, `supersedes_add`, `supersedes_remove`,\n`deps_add`, `deps_remove`, `line_insert`, `line_replace`,\n`line_remove`, and `search_replace` must be the sole op of their\nbatch (each writes\noutside the ordinary text chain). The delegated ops\n(`category_set`, the supersedes and deps pairs, and the line\ntrio) are not simulated under `dry_run` — the report says so;\n`search_replace`\nrejects `dry_run` loudly.\n\nEvery operation is classified BEFORE anything is written: a\nrejected batch (stale token, malformed op, rejected input,\nprotected managed content, payload limit) writes ZERO bytes and\nreturns an error whose message is the JSON rejection envelope\n`{applied: false, error, ops: [{op, kind, ok, reason?,\nsuggestion?}], version?}` — one verdict per input operation in\ninput order, each failure with its reason and a recovery\nsuggestion, plus the target's pre-edit snapshot version whenever\na snapshot exists.\n\nEach element is converted per op: a malformed operation is named\nby its batch index, its op token, the offending field, and the\nexpected shape — e.g. ``frontmatter_set: unknown field `bogus`,\nexpected one of `field`, `value`, `string` (shape reference:\nnask://reference/op)`` — never an opaque untagged-enum message,\nso a dense batch never needs an op-by-op bisect.",
+        "description": "The operations, in caller order. One vocabulary per batch — a\nbatch cannot mix coordinate splices and typed element ops.\n\nTyped element ops (`{\"op\": \"<name>\", ...}`) run on the target\nentity through one constructor; per-op validation rules and\ndefaults are served at the `nask://reference/op` resource.\n\nSolo ops: `category_set`, `supersedes_add`, `supersedes_remove`,\n`deps_add`, `deps_remove`, `line_insert`, `line_replace`,\n`line_remove`, and `search_replace` must be the sole op of their\nbatch (each writes\noutside the ordinary text chain). The delegated ops\n(`category_set`, the supersedes and deps pairs, and the line\ntrio) are not simulated under `dry_run` — their not-simulated\nnote rides `elements` and no `ops` verdict is synthesised;\n`search_replace` rejects `dry_run` loudly with the op-0 rejection\nenvelope carrying the target's current version.\n\nEvery operation is classified BEFORE anything is written: a\nrejected batch (stale token, malformed op, rejected input,\nprotected managed content, payload limit) writes ZERO bytes and\nreturns an error whose message is the JSON rejection envelope\n`{applied: false, error, ops: [{op, kind, ok, reason?,\nsuggestion?}], version?}` — one verdict per input operation in\ninput order, each failure with its reason and a recovery\nsuggestion, plus the target's pre-edit snapshot version whenever\na snapshot exists.\n\nEach element is converted per op: a malformed operation is named\nby its batch index, its op token, the offending field, and the\nexpected shape — e.g. ``frontmatter_set: unknown field `bogus`,\nexpected one of `field`, `value`, `string` (shape reference:\nnask://reference/op)`` — never an opaque untagged-enum message,\nso a dense batch never needs an op-by-op bisect.",
         "items": {
           "$ref": "#/$defs/EditOpArg"
         },

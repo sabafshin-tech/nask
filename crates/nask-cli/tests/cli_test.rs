@@ -27103,6 +27103,195 @@ fn edit_search_replace_still_requires_expect_version_without_the_flag() {
 }
 
 #[test]
+fn edit_dry_run_single_splice_reports_the_pre_edit_version_and_writes_nothing() {
+    let dir = temp_dir("edit-dry-run-splice");
+    init_ok(&dir);
+    create_doc_with_body(
+        &dir,
+        "doc",
+        "Dry Splice",
+        "# Dry Splice\n\n## Summary\n\nsum\n\n## Context\n\nctx\n\n## Details\n\nplanned line\n\n## Related\n\nrel\n",
+    );
+    let path = docs_file(&dir, "dry-splice");
+    let version = cli_doc_version(&dir, "dry-splice.md");
+    let before = fs::read_to_string(&path).unwrap();
+
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "edit",
+            "dry-splice",
+            "--expect-version",
+            &version,
+            "--kind",
+            "update",
+            "--range",
+            "14",
+            "14",
+            "--content",
+            "changed line",
+            "--dry-run",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "dry-run splice: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("dry-run JSON");
+    assert_eq!(json["dry_run"], true, "{json}");
+    assert_eq!(json["changed"], true, "{json}");
+    assert_eq!(
+        json["version"],
+        serde_json::json!(version),
+        "the simulated version is the pre-edit snapshot token: {json}"
+    );
+    assert_eq!(
+        json["ops"],
+        serde_json::json!([{"op": 0, "kind": "Update", "ok": true}]),
+        "{json}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "dry-run writes nothing"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn edit_search_replace_dry_run_rejects_loudly_without_writing() {
+    let dir = temp_dir("edit-search-replace-dry-run");
+    init_ok(&dir);
+    create_doc_with_body(
+        &dir,
+        "doc",
+        "Dry Guard",
+        "# Dry Guard\n\n## Summary\n\nsum\n\n## Context\n\nctx\n\n## Details\n\nkeep line\n\n## Related\n\nrel\n",
+    );
+    let path = docs_file(&dir, "dry-guard");
+    let version = cli_doc_version(&dir, "dry-guard.md");
+    let before = fs::read_to_string(&path).unwrap();
+
+    // Text output: exit 2, verdict rows + error on stderr, stdout empty.
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "edit",
+            "dry-guard",
+            "--expect-version",
+            &version,
+            "--kind",
+            "search_replace",
+            "--anchor",
+            "keep line",
+            "--content",
+            "must not land",
+            "--dry-run",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "dry-run rejection exits 2");
+    assert!(
+        out.stdout.is_empty(),
+        "stdout stays empty without --json: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("FAILED"), "{err}");
+    assert!(
+        err.contains(
+            "dry_run is not supported for search_replace (the prose fast-follow applies through the single-op line seam)"
+        ),
+        "{err}"
+    );
+    assert!(
+        err.contains("suggestion: drop dry_run to apply the replacement, or use a coordinate splice or element op for a simulated edit"),
+        "{err}"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+
+    // JSON output: the op-0 envelope on stdout, exit 2.
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "edit",
+            "dry-guard",
+            "--expect-version",
+            &version,
+            "--kind",
+            "search_replace",
+            "--anchor",
+            "keep line",
+            "--content",
+            "must not land",
+            "--dry-run",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let envelope: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("the JSON envelope on stdout");
+    assert_eq!(envelope["applied"], false, "{envelope}");
+    assert_eq!(
+        envelope["version"],
+        serde_json::json!(version),
+        "{envelope}"
+    );
+    assert_eq!(
+        envelope["ops"],
+        serde_json::json!([{
+            "op": 0,
+            "kind": "Update",
+            "ok": false,
+            "reason": "dry_run is not supported for search_replace (the prose fast-follow applies through the single-op line seam)",
+            "suggestion": "drop dry_run to apply the replacement, or use a coordinate splice or element op for a simulated edit"
+        }]),
+        "{envelope}"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+
+    // Anchor-only opt-out with no token: the same rejection envelope.
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "edit",
+            "dry-guard",
+            "--kind",
+            "search_replace",
+            "--anchor-only",
+            "--anchor",
+            "keep line",
+            "--content",
+            "must not land",
+            "--dry-run",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let envelope: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("the JSON envelope on stdout");
+    assert_eq!(envelope["applied"], false, "{envelope}");
+    assert_eq!(
+        envelope["version"],
+        serde_json::json!(version),
+        "{envelope}"
+    );
+    assert_eq!(envelope["ops"][0]["op"], 0, "{envelope}");
+    assert_eq!(envelope["ops"][0]["ok"], false, "{envelope}");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "dry-run writes nothing"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn edit_anchor_only_reaches_the_per_class_counters() {
     // The CLI anchor-only path bumps the per-class counters (the event
     // rides stderr; the counters are the in-process read side, proven

@@ -59,7 +59,7 @@ fn the_four_fault_counters_track_their_exact_triggers_per_class() {
         SearchReplaceCounters::default(),
         "process start carries zeroed counters"
     );
-    unified::search_replace_anchor_only(&vault, "example", "", "body", "counter one")
+    unified::search_replace_anchor_only(&vault, "example", "", "body", "counter one", false)
         .expect("anchor-only applies");
     assert_eq!(
         search_replace_counters(SearchReplaceClass::AnchorOnly),
@@ -71,7 +71,7 @@ fn the_four_fault_counters_track_their_exact_triggers_per_class() {
     );
 
     // Anchor miss.
-    let _ = unified::search_replace_anchor_only(&vault, "example", "", "no such line", "x")
+    let _ = unified::search_replace_anchor_only(&vault, "example", "", "no such line", "x", false)
         .expect_err("miss rejects");
     assert_eq!(
         search_replace_counters(SearchReplaceClass::AnchorOnly),
@@ -86,7 +86,7 @@ fn the_four_fault_counters_track_their_exact_triggers_per_class() {
     let mut text = doc_text();
     text.push_str("\nbody\n");
     write_doc(&vault, "example", &text);
-    let _ = unified::search_replace_anchor_only(&vault, "example", "", "body", "x")
+    let _ = unified::search_replace_anchor_only(&vault, "example", "", "body", "x", false)
         .expect_err("ambiguity rejects");
     assert_eq!(
         search_replace_counters(SearchReplaceClass::AnchorOnly),
@@ -104,8 +104,9 @@ fn the_four_fault_counters_track_their_exact_triggers_per_class() {
     // Stale supplied token on the anchor-only class: `stale` bumps; the
     // anchor still resolves clean against the live bytes, so this is
     // ALSO the false-reject class (the friction the opt-out removes).
-    let _ = unified::search_replace_anchor_only(&vault, "example", "sha256:stale", "body", "x")
-        .expect_err("stale rejects");
+    let _ =
+        unified::search_replace_anchor_only(&vault, "example", "sha256:stale", "body", "x", false)
+            .expect_err("stale rejects");
     assert_eq!(
         search_replace_counters(SearchReplaceClass::AnchorOnly),
         SearchReplaceCounters {
@@ -120,7 +121,7 @@ fn the_four_fault_counters_track_their_exact_triggers_per_class() {
 
     // Stale on the token-bound default: its own class tally, and the
     // anchor-only counters stay untouched.
-    let _ = unified::search_replace(&vault, "example", "sha256:stale", "summary", "x")
+    let _ = unified::search_replace(&vault, "example", "sha256:stale", "summary", "x", false)
         .expect_err("stale token-bound rejects");
     assert_eq!(
         search_replace_counters(SearchReplaceClass::TokenBound),
@@ -145,7 +146,7 @@ fn the_four_fault_counters_track_their_exact_triggers_per_class() {
 
     // The default missing token is the typed required class, not a fault
     // in this counter set (the `precondition_required` counter owns it).
-    let _ = unified::search_replace(&vault, "example", "", "body", "x")
+    let _ = unified::search_replace(&vault, "example", "", "body", "x", false)
         .expect_err("missing token rejects");
     assert_eq!(
         search_replace_counters(SearchReplaceClass::TokenBound),

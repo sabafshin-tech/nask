@@ -167,7 +167,7 @@ impl NaskServer {
     // inputSchema property descriptions (EditArgs/EditOpArg docs) and
     // the nask://reference/op resource.
     #[tool(
-        description = "Unified versioned edit of any vault target: one batch of coordinate splices or typed element ops; rejections carry per-op verdicts. Details: nask://reference/op.",
+        description = "Unified versioned edit of any vault target: one batch of coordinate splices or typed element ops; rejections carry per-op verdicts. Under `dry_run`, delegated ops report on `elements` (not simulated); `search_replace` rejects with the op-0 envelope. Details: nask://reference/op.",
         annotations(
             read_only_hint = false,
             idempotent_hint = false,
@@ -286,17 +286,6 @@ impl NaskServer {
                 )));
             }
             let args_ = &search_replace_ops[0];
-            // The fast-follow applies through the single-op line seam,
-            // which has no dry-run mode (the CLI
-            // rejects `--dry-run` for `--kind search_replace` the same
-            // way). Never silently write on a dry run.
-            if args.dry_run {
-                return Err(crate::tools::ToolError::rejection(
-                    "dry_run is not supported for search_replace — the prose fast-follow applies \
-                     through the single-op line seam; drop dry_run to apply it, or use a batch \
-                     op for a simulated edit",
-                ));
-            }
             // The op-level `anchor_only` opt-out. With it set and no
             // token, the live unique anchor
             // is the only freshness carrier; a SUPPLIED token is still
@@ -308,6 +297,7 @@ impl NaskServer {
                     args.expect_version.as_deref().unwrap_or(""),
                     &args_.anchor,
                     &args_.content,
+                    args.dry_run,
                     args.include_text,
                 ) {
                     Ok(result) => edit_success(result, None),
@@ -318,43 +308,13 @@ impl NaskServer {
                     ))),
                 };
             }
-            let Some(expect_version) = args.expect_version.as_deref() else {
-                // `search_replace` is a mandatory class: an absent
-                // token is the typed `precondition_required`
-                // outcome through the ONE policy seam, never bespoke
-                // envelope text.
-                let precondition = nask_core::mutation::PreconditionError::required(&args.target);
-                // The event's `doc_type` resolves the live target kind
-                // like every other edit seam — the hardcoded `unknown`
-                // was a telemetry asymmetry on this one branch.
-                let doc_type = nask_core::target::resolve(&self.vault, &args.target).map_or_else(
-                    |_| "unknown".to_string(),
-                    |target| target.kind().wire_name().to_string(),
-                );
-                let _ = nask_core::telemetry::edit_outcome_precondition(
-                    "edit",
-                    &doc_type,
-                    &precondition,
-                );
-                let rejection = nask_core::unified::UnifiedEditRejection {
-                    applied: false,
-                    error: precondition.to_string(),
-                    ops: Vec::new(),
-                    version: Some(precondition.current().unwrap_or_default().to_string()),
-                    class: Some(precondition.class().to_string()),
-                };
-                return Err(crate::tools::ToolError::envelope(edit_rejection_json(
-                    rejection,
-                    &self.vault,
-                    &args.target,
-                )));
-            };
             return match nask_core::unified::search_replace_with_text_policy(
                 &self.vault,
                 &args.target,
-                expect_version,
+                args.expect_version.as_deref().unwrap_or(""),
                 &args_.anchor,
                 &args_.content,
+                args.dry_run,
                 args.include_text,
             ) {
                 Ok(result) => edit_success(result, None),
@@ -904,9 +864,10 @@ pub struct EditArgs {
     /// batch (each writes
     /// outside the ordinary text chain). The delegated ops
     /// (`category_set`, the supersedes and deps pairs, and the line
-    /// trio) are not simulated under `dry_run` — the report says so;
-    /// `search_replace`
-    /// rejects `dry_run` loudly.
+    /// trio) are not simulated under `dry_run` — their not-simulated
+    /// note rides `elements` and no `ops` verdict is synthesised;
+    /// `search_replace` rejects `dry_run` loudly with the op-0 rejection
+    /// envelope carrying the target's current version.
     ///
     /// Every operation is classified BEFORE anything is written: a
     /// rejected batch (stale token, malformed op, rejected input,
@@ -930,7 +891,9 @@ pub struct EditArgs {
     /// Validate and report without writing anything. Text mutations
     /// report their would-be result; the delegated ops (`category_set`,
     /// the supersedes and deps pairs, the line trio) are not simulated —
-    /// their report says so; `search_replace` rejects `dry_run` loudly.
+    /// their `elements` report says so and no `ops` verdict is
+    /// synthesised; `search_replace` rejects `dry_run` loudly with the
+    /// op-0 rejection envelope carrying the target's current version.
     #[serde(default)]
     pub dry_run: bool,
     /// Response text policy: the resulting document is OMITTED from a
@@ -1312,7 +1275,9 @@ pub enum EditOpArg {
 /// semantic-dependency risk, never a data-loss risk: only the matched
 /// region is replaced). A SUPPLIED `expect_version` is still enforced,
 /// and an ambiguous or missing anchor still rejects loudly. Only the
-/// token-bound default applies without it.
+/// token-bound default applies without it. `dry_run: true` rejects
+/// loudly with the op-0 rejection envelope carrying the target's current
+/// version.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SearchReplaceArgs {

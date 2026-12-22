@@ -2,13 +2,13 @@
   "stage": "unified_surface_fold",
   "signals": {
     "bill_bytes": {
-      "measured": 80067.0,
+      "measured": 80541.0,
       "expected_min": 71835.0,
       "expected_max": 145393.0,
       "expected_note": "final band 71835-145393 B: floor = the final measured bill, cap = the agreed ceiling. The corpus-ratio band (129,238-145,393 B of the 161547 B pre-fold reference) bracketed a larger surface; the outputSchema drop + the description diet brought the bill below the old floor. Final headroom 73,558 B."
     },
     "tokens_est_ceiled": {
-      "measured": 20017.0,
+      "measured": 20136.0,
       "expected_min": null,
       "expected_max": null,
       "expected_note": "labeled approximation ceil(bytes/4); bytes authoritative"
@@ -647,7 +647,7 @@
       "a": "issue_create",
       "b": "issue_update",
       "nsim": 0.5,
-      "dsim": 0.3028695556068784,
+      "dsim": 0.30570023192480844,
       "ssim": 0.7272727272727273
     }
   ],
@@ -658,7 +658,7 @@
     "static_count": 30,
     "template_count": 56,
     "listing_bytes": 7870,
-    "served_total_bytes": 390743,
+    "served_total_bytes": 391516,
     "entries": [
       {
         "uri": "nask://schema",
@@ -700,7 +700,7 @@
         "uri": "nask://guide/editing",
         "name": "Editing: batches, line surgery, and tokens",
         "description_bytes": 80,
-        "served_bytes": 13877
+        "served_bytes": 14175
       },
       {
         "uri": "nask://guide/links",
@@ -748,7 +748,7 @@
         "uri": "nask://reference/op",
         "name": "Unified edit — element-op reference",
         "description_bytes": 126,
-        "served_bytes": 17647
+        "served_bytes": 18122
       },
       {
         "uri": "nask://reference/read",

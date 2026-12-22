@@ -8,7 +8,7 @@ nask\-edit \- Unified versioned edit: apply insert / update / replace / delete o
 .SH DESCRIPTION
 Unified versioned edit: apply insert / update / replace / delete operations to any target, bound to an `expect\-version` token.
 .PP
-Operations address 1\-based line ranges (`\-\-range LO HI`) or a heading path (`\-\-section PATH...`, mutually exclusive), each carrying a `\-\-kind` (default `update`) and `\-\-content` (`\-` for stdin). The batch must carry the target\*(Aqs current token (any surface that serves it works; a stale token rejects loudly) — except the `search_replace` anchor\-only opt\-out (`\-\-anchor\-only`), where no token means the live unique anchor is the only freshness carrier and a supplied token is still enforced. Every operation is classified before anything is written: both outcomes print a per\-op verdict table, and a rejected batch (stale token, overlap, protected managed range, bad range) exits nonzero with one structured `{op, kind, ok, reason?, suggestion?}` verdict per operation — typed JSON through `\-\-json` — while writing zero bytes. `\-\-dry\-run` validates and reports without writing. The MCP counterpart is the `edit` tool.
+Operations address 1\-based line ranges (`\-\-range LO HI`) or a heading path (`\-\-section PATH...`, mutually exclusive), each carrying a `\-\-kind` (default `update`) and `\-\-content` (`\-` for stdin). The batch must carry the target\*(Aqs current token (any surface that serves it works; a stale token rejects loudly) — except the `search_replace` anchor\-only opt\-out (`\-\-anchor\-only`), where no token means the live unique anchor is the only freshness carrier and a supplied token is still enforced. Every operation is classified before anything is written: both outcomes print a per\-op verdict table, and a rejected batch (stale token, overlap, protected managed range, bad range) exits nonzero with one structured `{op, kind, ok, reason?, suggestion?}` verdict per operation — typed JSON through `\-\-json` — while writing zero bytes. `\-\-dry\-run` validates and reports without writing; the delegated ops (`category_set`, the supersedes and deps pairs, the line trio) are not simulated — their `elements` report says so and no `ops` verdict is synthesised; `\-\-kind search_replace` rejects `\-\-dry\-run` with the op\-0 rejection envelope carrying the target\*(Aqs current version. The MCP counterpart is the `edit` tool.
 .SH OPTIONS
 .TP
 \fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
@@ -36,7 +36,7 @@ Replacement or insertion payload: positional, `\-` for stdin, or `@file` (never 
 Multiple operations as a JSON array on stdin (`\-`) or from a file (`@path`) — the batch form of the MCP `edit` tool\*(Aqs `operations` array. Each element: `{"kind", "range"|"section", "text"}`. Mutually exclusive with the single\-op flags
 .TP
 \fB\-\-dry\-run\fR
-Validate and report without writing anything
+Validate and report without writing anything. The delegated ops (`category_set`, the supersedes and deps pairs, the line trio) are not simulated — their `elements` report says so and no `ops` verdict is synthesised; `\-\-kind search_replace` rejects `\-\-dry\-run` with the op\-0 rejection envelope carrying the target\*(Aqs current version
 .TP
 \fB\-\-json\fR
 Emit typed JSON (field names match the MCP `edit` tool)

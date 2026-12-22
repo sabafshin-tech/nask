@@ -197,6 +197,87 @@ fn unified_edit_applies_versioned_batch_and_dry_run_does_not_write() {
 }
 
 #[test]
+fn unified_edit_dry_run_reports_the_pre_edit_snapshot_token() {
+    // A simulated coordinate splice reports the pre-edit snapshot token
+    // (never a minted candidate hash) and leaves the file byte-identical.
+    let vault = temp_vault("dry-run-version");
+    let path = write_doc(&vault, "example", &doc_text());
+    let before = fs::read_to_string(&path).unwrap();
+    let version = read_doc_version(&vault, "example");
+    let result = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "example".to_string(),
+            version: version.clone(),
+            operations: vec![UnifiedEditOp::update_lines(14, 14, "planned".to_string())],
+            dry_run: true,
+            include_text: true,
+        },
+    )
+    .expect("dry-run splice");
+    assert!(result.dry_run);
+    assert!(result.changed);
+    assert_eq!(
+        result.version, version,
+        "the simulated version is the pre-edit snapshot token"
+    );
+    assert_eq!(
+        result.ops,
+        vec![nask_core::edit_batch::OpVerdict::pass(
+            0,
+            nask_core::edit_batch::EditKind::Update
+        )]
+    );
+    assert!(
+        result
+            .text
+            .as_deref()
+            .is_some_and(|text| text.contains("planned"))
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn unified_edit_dry_run_rejection_keeps_per_op_verdicts() {
+    // A dry-run validation failure keeps the one per-op rejection
+    // envelope (never a flattened whole-batch error): one verdict per
+    // input op, the pre-edit snapshot token, and zero bytes written.
+    let vault = temp_vault("dry-run-rejection");
+    let path = write_doc(&vault, "example", &doc_text());
+    let before = fs::read_to_string(&path).unwrap();
+    let version = read_doc_version(&vault, "example");
+    let error = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "example".to_string(),
+            version: version.clone(),
+            operations: vec![
+                UnifiedEditOp::update_lines(14, 14, "planned".to_string()),
+                UnifiedEditOp::delete_lines(9999, 9999),
+            ],
+            dry_run: true,
+            include_text: false,
+        },
+    )
+    .expect_err("an out-of-range dry run rejects");
+    let UnifiedEditError::Rejected(rejection) = error else {
+        panic!("dry-run validation rejection must keep the per-op envelope, got {error:?}");
+    };
+    assert!(!rejection.applied);
+    assert_eq!(rejection.ops.len(), 2, "{:?}", rejection.ops);
+    assert!(rejection.ops[0].ok, "{:?}", rejection.ops);
+    assert!(!rejection.ops[1].ok, "{:?}", rejection.ops);
+    assert_eq!(
+        rejection.version.as_deref(),
+        Some(version.as_str()),
+        "the rejection carries the pre-edit snapshot token"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
 fn unified_line_edit_roundtrip_preserves_protection() {
     let vault = temp_vault("line-edit");
     write_doc(&vault, "example", &doc_text());
@@ -1561,11 +1642,52 @@ fn edit_elements_line_ops_on_issue_targets_preserve_retired_semantics() {
     );
 }
 
+/// Assert the shared delegated dry-run payload: no write, the pre-edit
+/// snapshot token, unchanged text, one `elements` report carrying the
+/// not-simulated note, and no synthesised `ops` verdict.
+fn assert_delegated_dry_run(
+    outcome: &unified::ElementEditOutcome,
+    tag: &str,
+    note: &str,
+    version: &str,
+    before_text: &str,
+) {
+    let result = &outcome.result;
+    assert!(result.dry_run, "{tag}");
+    assert!(!result.changed, "{tag}");
+    assert_eq!(result.version, version, "{tag}: pre-edit snapshot token");
+    assert_eq!(
+        result.text.as_deref(),
+        Some(before_text),
+        "{tag}: unchanged text"
+    );
+    assert!(
+        result.ops.is_empty(),
+        "{tag}: no ops verdict is synthesised for a delegated op: {:?}",
+        result.ops
+    );
+    assert_eq!(
+        result.elements.len(),
+        1,
+        "{tag}: one element report: {:?}",
+        result.elements
+    );
+    let report = &result.elements[0];
+    assert_eq!(report.op, tag);
+    assert!(!report.changed, "{tag}");
+    assert_eq!(report.details, vec![note.to_string()], "{tag}");
+    assert!(
+        outcome.verification.is_none(),
+        "{tag}: no verification report on a dry run"
+    );
+}
+
 #[test]
 fn edit_elements_line_ops_dry_run_is_not_simulated() {
     let vault = temp_vault("line-op-dry-run");
-    write_doc(&vault, "example", &doc_text());
+    let path = write_doc(&vault, "example", &doc_text());
     let version = read_doc_version(&vault, "example");
+    let before = doc_text();
 
     let outcome = unified::edit_elements(
         &vault,
@@ -1573,22 +1695,268 @@ fn edit_elements_line_ops_dry_run_is_not_simulated() {
         &version,
         &[line_insert("body", "dry line")],
         true,
-        false,
+        true,
     )
     .expect("dry run reports");
-    assert!(!outcome.result.changed);
-    assert!(outcome.result.dry_run);
-    let report = &outcome.result.elements[0];
-    assert!(
-        report
-            .details
-            .iter()
-            .any(|detail| detail.contains("not simulated")),
-        "the report says the delegated op was not simulated: {:?}",
-        report.details
+    assert_delegated_dry_run(
+        &outcome,
+        "line_insert",
+        "dry run: line edits are not simulated (the line seam re-reads the target)",
+        &version,
+        &before,
     );
-    let text = fs::read_to_string(vault.docs_dir().join("example.md")).expect("read");
-    assert_eq!(text, doc_text(), "dry runs write nothing");
+    let text = fs::read_to_string(&path).expect("read");
+    assert_eq!(text, before, "dry runs write nothing");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn edit_elements_dry_run_simulates_a_text_element_op_without_writing() {
+    let vault = temp_vault("element-dry-run-simulate");
+    let path = write_doc(&vault, "example", &doc_text());
+    let version = read_doc_version(&vault, "example");
+    let before = doc_text();
+    let op = ElementOp::FrontmatterSet(nask_core::element_ops::FrontmatterSetOp {
+        field: "owner".to_string(),
+        value: "bob".to_string(),
+        string: None,
+    });
+    let outcome = unified::edit_elements(&vault, "example", &version, &[op], true, true)
+        .expect("dry-run text element op");
+    assert!(outcome.result.dry_run);
+    assert!(outcome.result.changed);
+    assert_eq!(outcome.result.version, version);
+    assert_eq!(
+        outcome.result.ops,
+        vec![nask_core::edit_batch::OpVerdict::pass(
+            0,
+            nask_core::edit_batch::EditKind::Update
+        )]
+    );
+    assert_eq!(outcome.result.elements.len(), 1);
+    assert!(outcome.result.elements[0].changed);
+    assert!(
+        outcome
+            .result
+            .text
+            .as_deref()
+            .is_some_and(|text| text.contains("owner: \"bob\"")),
+        "the simulated result carries the candidate text: {:?}",
+        outcome.result.text
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn edit_elements_category_set_dry_run_reports_and_does_not_move() {
+    let vault = temp_vault("category-set-dry-run");
+    let path = write_doc(&vault, "example", &doc_text());
+    let version = read_doc_version(&vault, "example");
+    let before = doc_text();
+    let outcome = unified::edit_elements(
+        &vault,
+        "example",
+        &version,
+        &[ElementOp::CategorySet(
+            nask_core::element_ops::CategorySetOp {
+                category: "../not-validated-on-dry-run".to_string(),
+            },
+        )],
+        true,
+        true,
+    )
+    .expect("category_set dry run reports without validating the category");
+    assert_delegated_dry_run(
+        &outcome,
+        "category_set",
+        "dry run: category relocation not simulated",
+        &version,
+        &before,
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    assert!(
+        !vault.docs_dir().join("research").exists(),
+        "no move landed"
+    );
+    let missing_token = unified::edit_elements(
+        &vault,
+        "example",
+        "",
+        &[ElementOp::CategorySet(
+            nask_core::element_ops::CategorySetOp {
+                category: "projects".to_string(),
+            },
+        )],
+        true,
+        true,
+    )
+    .expect_err("the token gate still applies to a delegated dry run");
+    assert!(
+        missing_token.to_string().contains("missing version token"),
+        "{missing_token}"
+    );
+    assert!(
+        !vault.docs_dir().join("research").exists(),
+        "no move landed on the token rejection"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn edit_elements_supersedes_dry_run_reports_on_elements_without_writing() {
+    use nask_core::element_ops::{SupersedesAddOp, SupersedesRemoveOp};
+
+    let vault = temp_vault("supersedes-dry-run");
+    let path = write_doc(&vault, "example", &doc_text());
+    let version = read_doc_version(&vault, "example");
+    let before = doc_text();
+    for (op, tag, note) in [
+        (
+            ElementOp::SupersedesAdd(SupersedesAddOp {
+                target: "NASK-zzzzzz".to_string(),
+            }),
+            "supersedes_add",
+            "dry run: supersedes_add not simulated (the links seam writes both entities)",
+        ),
+        (
+            ElementOp::SupersedesRemove(SupersedesRemoveOp {
+                target: "NASK-zzzzzz".to_string(),
+            }),
+            "supersedes_remove",
+            "dry run: supersedes_remove not simulated (the links seam writes both entities)",
+        ),
+    ] {
+        let outcome = unified::edit_elements(
+            &vault,
+            "example",
+            &version,
+            std::slice::from_ref(&op),
+            true,
+            true,
+        )
+        .expect("supersedes dry run reports without resolving the edge target");
+        assert_delegated_dry_run(&outcome, tag, note, &version, &before);
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn edit_elements_issue_supersedes_dry_run_reports_on_elements_without_writing() {
+    use nask_core::element_ops::{SupersedesAddOp, SupersedesRemoveOp};
+
+    let vault = temp_vault("issue-supersedes-dry-run");
+    let issue = create_issue(&vault, "Dry supersedes issue");
+    let path = nask_core::issue::find_issue_path(&vault, &issue.id).expect("issue path");
+    let before = fs::read_to_string(&path).unwrap();
+    let before_text = nask_core::issue::render_issue(
+        &nask_core::issue::read_issue(&vault, &issue.id).expect("read issue"),
+    );
+    let version = read_doc_version(&vault, &issue.id);
+    for (op, tag, note) in [
+        (
+            ElementOp::SupersedesAdd(SupersedesAddOp {
+                target: "NASK-zzzzzz".to_string(),
+            }),
+            "supersedes_add",
+            "dry run: supersedes_add not simulated (the links seam writes both entities)",
+        ),
+        (
+            ElementOp::SupersedesRemove(SupersedesRemoveOp {
+                target: "NASK-zzzzzz".to_string(),
+            }),
+            "supersedes_remove",
+            "dry run: supersedes_remove not simulated (the links seam writes both entities)",
+        ),
+    ] {
+        let outcome = unified::edit_elements(
+            &vault,
+            &issue.id,
+            &version,
+            std::slice::from_ref(&op),
+            true,
+            true,
+        )
+        .expect("issue supersedes dry run reports without resolving the edge target");
+        assert_eq!(outcome.result.target, TargetKind::LiveIssue);
+        assert_delegated_dry_run(&outcome, tag, note, &version, &before_text);
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn edit_elements_issue_deps_dry_run_reports_on_elements_without_writing() {
+    use nask_core::element_ops::{DepsAddOp, DepsRemoveOp};
+
+    let vault = temp_vault("issue-deps-dry-run");
+    let issue = create_issue(&vault, "Dry deps issue");
+    let path = nask_core::issue::find_issue_path(&vault, &issue.id).expect("issue path");
+    let before = fs::read_to_string(&path).unwrap();
+    let before_text = nask_core::issue::render_issue(
+        &nask_core::issue::read_issue(&vault, &issue.id).expect("read issue"),
+    );
+    let version = read_doc_version(&vault, &issue.id);
+    for (op, tag, note) in [
+        (
+            ElementOp::DepsAdd(DepsAddOp {
+                target: "NASK-zzzzzz".to_string(),
+            }),
+            "deps_add",
+            "dry run: deps_add not simulated (the links seam writes both entities)",
+        ),
+        (
+            ElementOp::DepsRemove(DepsRemoveOp {
+                target: "NASK-zzzzzz".to_string(),
+            }),
+            "deps_remove",
+            "dry run: deps_remove not simulated (the links seam writes both entities)",
+        ),
+    ] {
+        let outcome = unified::edit_elements(
+            &vault,
+            &issue.id,
+            &version,
+            std::slice::from_ref(&op),
+            true,
+            true,
+        )
+        .expect("issue deps dry run reports without resolving the edge target");
+        assert_eq!(outcome.result.target, TargetKind::LiveIssue);
+        assert_delegated_dry_run(&outcome, tag, note, &version, &before_text);
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn edit_elements_issue_line_dry_run_reports_without_resolving_the_anchor() {
+    let vault = temp_vault("issue-line-dry-run");
+    let issue = create_issue(&vault, "Dry line issue");
+    let path = nask_core::issue::find_issue_path(&vault, &issue.id).expect("issue path");
+    let before = fs::read_to_string(&path).unwrap();
+    let before_text = nask_core::issue::render_issue(
+        &nask_core::issue::read_issue(&vault, &issue.id).expect("read issue"),
+    );
+    let version = read_doc_version(&vault, &issue.id);
+    let op = ElementOp::LineReplace(nask_core::element_ops::LineReplaceOp {
+        anchor: Some("no such anchor".to_string()),
+        line: None,
+        content: "x".to_string(),
+    });
+    let outcome = unified::edit_elements(&vault, &issue.id, &version, &[op], true, true)
+        .expect("line dry run does not resolve the anchor");
+    assert_eq!(outcome.result.target, TargetKind::LiveIssue);
+    assert_delegated_dry_run(
+        &outcome,
+        "line_replace",
+        "dry run: line edits are not simulated (the line seam re-reads the target)",
+        &version,
+        &before_text,
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    fs::remove_dir_all(&vault.root).ok();
 }
 
 // ---------------------------------------------------------------------------
@@ -2441,13 +2809,14 @@ fn search_replace_applies_with_a_current_token_without_session_state() {
     let vault = temp_vault("cas-search-replace");
     write_doc(&vault, "example", &doc_text());
     let version = read_doc_version(&vault, "example");
-    let applied = unified::search_replace(&vault, "example", &version, "body", "replaced body")
-        .expect("a current token applies");
+    let applied =
+        unified::search_replace(&vault, "example", &version, "body", "replaced body", false)
+            .expect("a current token applies");
     assert!(applied.changed);
     let reread = fs::read_to_string(vault.docs_dir().join("example.md")).unwrap();
     assert!(reread.contains("replaced body"), "{reread}");
 
-    let err = unified::search_replace(&vault, "example", &version, "replaced body", "again")
+    let err = unified::search_replace(&vault, "example", &version, "replaced body", "again", false)
         .expect_err("a stale token must reject");
     assert!(err.to_string().contains("stale"), "{err}");
     fs::remove_dir_all(&vault.root).ok();
@@ -2978,9 +3347,15 @@ fn search_replace_exact_replaces_a_unique_anchor() {
     let vault = temp_vault("sreplace-exact");
     write_doc(&vault, "example", &doc_text());
     let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
-    let applied =
-        unified::search_replace(&vault, "example", &read.version, "body", "replaced prose")
-            .expect("exact search_replace");
+    let applied = unified::search_replace(
+        &vault,
+        "example",
+        &read.version,
+        "body",
+        "replaced prose",
+        false,
+    )
+    .expect("exact search_replace");
     assert!(applied.changed);
     let text = fs::read_to_string(vault.docs_dir().join("example.md")).unwrap();
     assert!(text.contains("replaced prose"), "{text}");
@@ -3010,6 +3385,7 @@ fn search_replace_tolerant_tier_matches_with_whitespace() {
         &read.version,
         "  body",
         "tolerant result",
+        false,
     )
     .expect("tolerant search_replace");
     assert!(applied.changed);
@@ -3039,7 +3415,7 @@ fn search_replace_ambiguous_anchor_rejects_without_a_write() {
     write_doc(&vault, "example", &text);
     let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
 
-    let err = unified::search_replace(&vault, "example", &read.version, "body", "x")
+    let err = unified::search_replace(&vault, "example", &read.version, "body", "x", false)
         .expect_err("ambiguous anchor must reject");
     let message = err.to_string();
     assert!(message.contains("ambiguous"), "{message}");
@@ -3062,6 +3438,7 @@ fn search_replace_unmatched_anchor_rejects_with_suggestion() {
         &read.version,
         "no such prose anywhere",
         "x",
+        false,
     )
     .expect_err("unmatched anchor must reject");
     let message = err.to_string();
@@ -3077,12 +3454,31 @@ fn search_replace_unmatched_anchor_rejects_with_suggestion() {
 #[test]
 fn search_replace_rejects_stale_version() {
     // The mandatory version token is validated; a stale token rejects
-    // before any anchor resolution.
+    // before any anchor resolution with the op-0 envelope carrying the
+    // real current version.
     let vault = temp_vault("sreplace-stale");
-    write_doc(&vault, "example", &doc_text());
-    let err = unified::search_replace(&vault, "example", "sha256:stale", "body", "x")
+    let path = write_doc(&vault, "example", &doc_text());
+    let before = fs::read_to_string(&path).unwrap();
+    let version = read_doc_version(&vault, "example");
+    let err = unified::search_replace(&vault, "example", "sha256:stale", "body", "x", false)
         .expect_err("stale version must reject");
     assert!(err.to_string().contains("stale"), "{}", err);
+    let UnifiedEditError::Rejected(rejection) = &err else {
+        panic!("expected the op-0 rejection envelope, got {err:?}");
+    };
+    assert_eq!(rejection.ops.len(), 1, "{:?}", rejection.ops);
+    assert_eq!(rejection.ops[0].op, 0);
+    assert_eq!(
+        rejection.ops[0].kind,
+        nask_core::edit_batch::EditKind::Update
+    );
+    assert!(!rejection.ops[0].ok);
+    assert_eq!(
+        rejection.version.as_deref(),
+        Some(version.as_str()),
+        "the stale rejection carries the real current version"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -3099,6 +3495,7 @@ fn search_replace_rejects_managed_protected_range() {
         &read.version,
         "2026-08-01T10:00:00Z",
         "2020-01-01T00:00:00Z",
+        false,
     )
     .expect_err("protected History anchor must reject");
     let message = err.to_string();
@@ -3116,13 +3513,20 @@ fn search_replace_rejects_managed_protected_range() {
 
 #[test]
 fn search_replace_empty_anchor_is_a_loud_error() {
-    // An empty anchor is a caller error, not a sweep.
+    // An empty anchor is a caller error, not a sweep: it keeps the per-op
+    // rejection envelope.
     let vault = temp_vault("sreplace-empty");
     write_doc(&vault, "example", &doc_text());
     let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
-    let err = unified::search_replace(&vault, "example", &read.version, "", "x")
+    let err = unified::search_replace(&vault, "example", &read.version, "", "x", false)
         .expect_err("empty anchor must reject");
     assert!(err.to_string().contains("non-empty anchor"), "{}", err);
+    let UnifiedEditError::Rejected(rejection) = &err else {
+        panic!("expected the per-op rejection envelope, got {err:?}");
+    };
+    assert_eq!(rejection.ops.len(), 1, "{:?}", rejection.ops);
+    assert_eq!(rejection.ops[0].op, 0);
+    assert!(!rejection.ops[0].ok);
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -3137,8 +3541,9 @@ fn search_replace_anchor_only_applies_with_no_token() {
     // ceremony, exact-first.
     let vault = temp_vault("sreplace-anchor-only");
     write_doc(&vault, "example", &doc_text());
-    let applied = unified::search_replace_anchor_only(&vault, "example", "", "body", "opted in")
-        .expect("anchor-only applies without a token");
+    let applied =
+        unified::search_replace_anchor_only(&vault, "example", "", "body", "opted in", false)
+            .expect("anchor-only applies without a token");
     assert!(applied.changed, "{applied:?}");
     assert_eq!(
         applied.match_kind,
@@ -3164,6 +3569,7 @@ fn search_replace_anchor_only_tolerant_tier_matches_with_whitespace() {
         "",
         "  body",
         "anchor-only tolerant",
+        false,
     )
     .expect("anchor-only tolerant applies without a token");
     assert!(applied.changed, "{applied:?}");
@@ -3196,6 +3602,7 @@ fn search_replace_anchor_only_supplied_token_is_still_enforced() {
         "sha256:stale",
         "body",
         "must not land",
+        false,
     )
     .expect_err("a stale supplied token rejects on the anchor-only path too");
     assert!(stale.to_string().contains("stale"), "{stale}");
@@ -3205,9 +3612,15 @@ fn search_replace_anchor_only_supplied_token_is_still_enforced() {
         "zero bytes on the stale rejection"
     );
 
-    let current =
-        unified::search_replace_anchor_only(&vault, "example", &read.version, "body", "current ok")
-            .expect("a current supplied token applies");
+    let current = unified::search_replace_anchor_only(
+        &vault,
+        "example",
+        &read.version,
+        "body",
+        "current ok",
+        false,
+    )
+    .expect("a current supplied token applies");
     assert!(current.changed);
     fs::remove_dir_all(&vault.root).ok();
 }
@@ -3221,7 +3634,7 @@ fn search_replace_anchor_only_ambiguous_anchor_rejects_with_candidates() {
     text.push_str("\nbody\n");
     write_doc(&vault, "example", &text);
 
-    let err = unified::search_replace_anchor_only(&vault, "example", "", "body", "x")
+    let err = unified::search_replace_anchor_only(&vault, "example", "", "body", "x", false)
         .expect_err("ambiguous anchor must reject");
     let message = err.to_string();
     assert!(message.contains("ambiguous"), "{message}");
@@ -3237,8 +3650,9 @@ fn search_replace_anchor_only_miss_rejects_with_named_recovery() {
     // opt-out path too, and writes nothing.
     let vault = temp_vault("sreplace-anchor-only-miss");
     write_doc(&vault, "example", &doc_text());
-    let err = unified::search_replace_anchor_only(&vault, "example", "", "no such line", "x")
-        .expect_err("anchor miss must reject");
+    let err =
+        unified::search_replace_anchor_only(&vault, "example", "", "no such line", "x", false)
+            .expect_err("anchor miss must reject");
     let message = err.to_string();
     assert!(
         message.contains("closest") || message.contains("suggest"),
@@ -3263,14 +3677,16 @@ fn search_replace_anchor_only_is_region_blind_to_unrelated_drift() {
 
     // Token-bound default with the now-stale base: rejected (the
     // whole-file false-reject class the opt-out removes).
-    let stale = unified::search_replace(&vault, "example", &read.version, "body", "default x")
-        .expect_err("the default is still whole-file token-bound");
+    let stale =
+        unified::search_replace(&vault, "example", &read.version, "body", "default x", false)
+            .expect_err("the default is still whole-file token-bound");
     assert!(stale.to_string().contains("stale"), "{stale}");
 
     // Anchor-only with the same stale base and NO token: applies,
     // replaces only the matched region.
-    let applied = unified::search_replace_anchor_only(&vault, "example", "", "body", "region edit")
-        .expect("anchor-only ignores unrelated drift");
+    let applied =
+        unified::search_replace_anchor_only(&vault, "example", "", "body", "region edit", false)
+            .expect("anchor-only ignores unrelated drift");
     assert!(applied.changed);
     let text = fs::read_to_string(vault.docs_dir().join("example.md")).unwrap();
     assert!(text.contains("region edit"), "{text}");
@@ -3284,21 +3700,121 @@ fn search_replace_anchor_only_is_region_blind_to_unrelated_drift() {
 #[test]
 fn search_replace_default_still_rejects_without_a_token() {
     // The default behaviour is unchanged: the token-bound default still
-    // produces the typed `precondition_required` class with no token.
+    // produces the typed `precondition_required` class with no token,
+    // through the op-0 envelope carrying the real current version.
     let vault = temp_vault("sreplace-default-token");
-    write_doc(&vault, "example", &doc_text());
-    let err = unified::search_replace(&vault, "example", "", "body", "x")
+    let path = write_doc(&vault, "example", &doc_text());
+    let before = fs::read_to_string(&path).unwrap();
+    let version = read_doc_version(&vault, "example");
+    let err = unified::search_replace(&vault, "example", "", "body", "x", false)
         .expect_err("the default requires a token");
     let message = err.to_string();
     assert!(message.contains("missing version token"), "{message}");
     let UnifiedEditError::Rejected(rejection) = &err else {
         panic!("expected the per-op rejection envelope, got {err:?}");
     };
+    assert!(!rejection.applied);
+    assert_eq!(rejection.ops.len(), 1, "{:?}", rejection.ops);
+    assert_eq!(rejection.ops[0].op, 0);
+    assert_eq!(
+        rejection.ops[0].kind,
+        nask_core::edit_batch::EditKind::Update
+    );
+    assert!(!rejection.ops[0].ok);
     assert_eq!(
         rejection.class.as_deref(),
         Some("precondition_required"),
         "the typed class rides the envelope"
     );
+    assert_eq!(
+        rejection.version.as_deref(),
+        Some(version.as_str()),
+        "the missing-token rejection carries the real current version"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn search_replace_dry_run_rejects_with_op_zero_envelope_and_writes_nothing() {
+    // `dry_run` + `search_replace` rejects loudly before anchor
+    // resolution and token checks, in both the token-bound default and
+    // the anchor-only opt-out, carrying the target's current version and
+    // writing zero bytes — even when the supplied token is stale or
+    // missing.
+    let vault = temp_vault("sreplace-dry-run-reject");
+    let path = write_doc(&vault, "example", &doc_text());
+    let before = fs::read_to_string(&path).unwrap();
+    let version = read_doc_version(&vault, "example");
+    let assert_dry_run_rejection = |err: &UnifiedEditError, case: &str| {
+        let UnifiedEditError::Rejected(rejection) = err else {
+            panic!("{case}: expected the op-0 rejection envelope, got {err:?}");
+        };
+        assert!(!rejection.applied, "{case}");
+        assert_eq!(rejection.ops.len(), 1, "{case}: {:?}", rejection.ops);
+        let verdict = &rejection.ops[0];
+        assert_eq!(verdict.op, 0, "{case}");
+        assert_eq!(
+            verdict.kind,
+            nask_core::edit_batch::EditKind::Update,
+            "{case}"
+        );
+        assert!(!verdict.ok, "{case}");
+        assert_eq!(
+            verdict.reason.as_deref(),
+            Some(
+                "dry_run is not supported for search_replace (the prose fast-follow applies through the single-op line seam)"
+            ),
+            "{case}"
+        );
+        assert_eq!(
+            verdict.suggestion.as_deref(),
+            Some(
+                "drop dry_run to apply the replacement, or use a coordinate splice or element op for a simulated edit"
+            ),
+            "{case}"
+        );
+        assert_eq!(
+            rejection.version.as_deref(),
+            Some(version.as_str()),
+            "{case}: the rejection carries the target's current token"
+        );
+    };
+    for (case, anchor_only, supplied_version) in [
+        ("token-bound current token", false, version.as_str()),
+        ("token-bound stale token", false, "sha256:stale"),
+        ("token-bound missing token", false, ""),
+        ("anchor-only missing token", true, ""),
+        ("anchor-only stale token", true, "sha256:stale"),
+    ] {
+        let err = if anchor_only {
+            unified::search_replace_anchor_only(
+                &vault,
+                "example",
+                supplied_version,
+                "no such anchor resolves nowhere",
+                "x",
+                true,
+            )
+            .expect_err("the anchor-only class rejects dry_run too")
+        } else {
+            unified::search_replace(
+                &vault,
+                "example",
+                supplied_version,
+                "no such anchor resolves nowhere",
+                "x",
+                true,
+            )
+            .expect_err("the token-bound default rejects dry_run")
+        };
+        assert_dry_run_rejection(&err, case);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            before,
+            "{case}: the dry-run rejection writes nothing"
+        );
+    }
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -3315,13 +3831,13 @@ fn the_anchor_only_pilot_counters_are_per_class() {
     let before = search_replace_counters(SearchReplaceClass::AnchorOnly);
 
     // Success: calls bump, no fault.
-    unified::search_replace_anchor_only(&vault, "example", "", "body", "counter one")
+    unified::search_replace_anchor_only(&vault, "example", "", "body", "counter one", false)
         .expect("anchor-only applies");
     let after_success = search_replace_counters(SearchReplaceClass::AnchorOnly);
     assert!(after_success.calls > before.calls, "calls bump per class");
 
     // Miss: the anchor-miss fault bumps.
-    let _ = unified::search_replace_anchor_only(&vault, "example", "", "no such line", "x")
+    let _ = unified::search_replace_anchor_only(&vault, "example", "", "no such line", "x", false)
         .expect_err("miss rejects");
     let after_miss = search_replace_counters(SearchReplaceClass::AnchorOnly);
     assert!(
@@ -3333,7 +3849,7 @@ fn the_anchor_only_pilot_counters_are_per_class() {
     let mut text = doc_text();
     text.push_str("\nbody\n");
     write_doc(&vault, "example", &text);
-    let _ = unified::search_replace_anchor_only(&vault, "example", "", "body", "x")
+    let _ = unified::search_replace_anchor_only(&vault, "example", "", "body", "x", false)
         .expect_err("ambiguity rejects");
     let after_ambiguous = search_replace_counters(SearchReplaceClass::AnchorOnly);
     assert!(
@@ -3345,7 +3861,7 @@ fn the_anchor_only_pilot_counters_are_per_class() {
     // stale AND its unique anchor still resolves clean against the live
     // bytes — the friction the opt-out exists to remove.
     let token_bound_before = search_replace_counters(SearchReplaceClass::TokenBound);
-    let _ = unified::search_replace(&vault, "example", "sha256:stale", "summary", "x")
+    let _ = unified::search_replace(&vault, "example", "sha256:stale", "summary", "x", false)
         .expect_err("stale token-bound rejects");
     let token_bound_after = search_replace_counters(SearchReplaceClass::TokenBound);
     assert!(
@@ -6355,6 +6871,7 @@ fn generic_edits_into_a_bare_comments_span_are_refused_with_zero_bytes() {
         &added.result.version,
         "tail after heading",
         "SECOND GENERIC MUTATION",
+        false,
     )
     .expect_err("a search_replace inside the bare comments span is refused");
     assert!(error.to_string().contains("protected"), "{error}");
@@ -6705,6 +7222,7 @@ fn search_replace_text_policy_omits_by_default_and_restores_on_opt_in() {
         "body",
         "replaced body",
         false,
+        false,
     )
     .expect("the policy-taking seam applies");
     assert!(omitted.text_omitted, "the text is omitted by policy");
@@ -6731,6 +7249,7 @@ fn search_replace_text_policy_omits_by_default_and_restores_on_opt_in() {
         "replaced body",
         "anchor-only body",
         false,
+        false,
     )
     .expect("the anchor-only policy seam applies");
     assert!(anchor_only.text_omitted);
@@ -6739,8 +7258,15 @@ fn search_replace_text_policy_omits_by_default_and_restores_on_opt_in() {
     // The CLI-default entry points keep the text (transport default,
     // unchanged by the policy-taking variants).
     let version = read_doc_version(&vault, "example");
-    let kept = unified::search_replace(&vault, "example", &version, "anchor-only body", "body")
-        .expect("the default seam applies");
+    let kept = unified::search_replace(
+        &vault,
+        "example",
+        &version,
+        "anchor-only body",
+        "body",
+        false,
+    )
+    .expect("the default seam applies");
     assert!(!kept.text_omitted);
     assert!(kept.text.is_some(), "the porcelain default keeps the text");
 }
