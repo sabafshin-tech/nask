@@ -10,9 +10,15 @@ revisions, and the op token rules.
 `read` is the one read surface for any target — doc id/stem/path, issue
 id, archived issue id, or a plain Markdown path — switched by its
 `view` parameter. `full` is the numbered read: 1-based lines in
-full-document coordinates with byte-exact text and the SHA-256 `version`
-token for the next edit. `map` is the cheap token path — the same token
-in a fraction of the payload (the section map only, no body lines).
+full-document coordinates with the SHA-256 `version` token for the next
+edit. Text is byte-exact except for capped long lines: the default read
+stops at 2,048 lines (`truncated` and `lines_shown` report it;
+`--range` or a section slice lifts the cap), a line over 2,000
+characters is cut and flagged `text_truncated: true` (`[truncated]` in
+the full view), and a document over ~1 MiB carries a soft-size note.
+`--mode markdown` returns the uncapped text. `map` is the cheap token
+path — the same token in a fraction of the payload (the section map
+only, no body lines).
 Version-returning target views (`full`, `map`, `slice`, `markdown`, `version`, `meta`, `section`, `table`, `toc`, `links`, `integrity`) serve the target's current token; the mutation's own result carries the new token, so an edit→edit chain needs no forced re-read. The full view matrix is [The read surface:
 views and parameters](../reference/read.md).
 
@@ -50,14 +56,16 @@ The guard is per-op-class: each operation belongs to one class, and the
 class fixes the rule. Coordinate splices, index-addressed ops
 (`link_edit`/`link_remove`, the codeblock/details edit/remove pair,
 `table_insert_column`, index-mode adds), the set/remove family,
+`line_replace`, `line_remove`, `section_move`, `section_delete`,
 `delete`/`rename`, `supersedes_*`, `deps_add`/`deps_remove`, and
 `search_replace` are token-mandatory (an absent token rejects with the
 typed `precondition_required` outcome). The append/insert classes
 (`item_add`, `callout_add`, `related_add`, `link_add`,
 `wikilink_add`, `table_insert_row`, `section_add`, append-mode
-`codeblock_add`/`details_add`, anchored `line_insert`) are token-optional
-— without a token the write proceeds safely on its own bytes, and a
-supplied token is still enforced, so a stale one rejects loudly. Create
+`codeblock_add`/`details_add`, and anchored `line_insert`) are
+token-optional — without a token the write proceeds safely on its own
+bytes, and a supplied token is still enforced, so a stale one rejects
+loudly. A line-number-only `line_insert` is token-mandatory. Create
 paths, `restore`, `doc import`'s fresh conversion, and the bulk-repair
 surfaces (doctor repair, archive compaction, index rebuild) are exempt:
 no token applies.
@@ -99,9 +107,9 @@ Prose revisions use the same edit surface, no special block op:
   section end, and the payload is written exactly, so include the
   section's heading and end it with the blank separator that follows
   the section.
-- **Whole issue description** — `issue update --body-file <file>
-  --allow-replace` replaces the full `## Description` and records the
-  body update in history.
+- **Whole issue description** — `nask issue update <id> --body-file <file> --allow-replace --expect-version <token>`
+  replaces the full `## Description` and records the body update in
+  history.
 
 Protected surfaces reject all of them: the managed frontmatter fields (identity, auto, and schema-declared fields — custom fields are ordinary editable frontmatter), `## History`, `## Comments`, `## Related`, and an issue's `## Subtasks` — mutate managed content through the element ops instead. An issue's `## Description` is unprotected prose; once a History entry folds into the `<details>` tail, a section splice there rejects — use a range splice or `--body-file --allow-replace` for issue prose. (On a freshly created issue the bare `## History` heading is not yet guarded: a section splice into it succeeds until the first history entry folds.)
 

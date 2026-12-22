@@ -26,14 +26,16 @@ forced; a raw status write to `closed` (`--status closed` / `status:
 "closed"`) passes the same transition and dependency close guard but
 does not apply the reason or subtask guard.
 
-A transition that violates the machine rejects loudly: the message
-names the allowed targets, the close-only rule when the target is
-`closed`, and the escape hatch when one exists. Read the error — it
-carries the way out. Moving an issue is always `issue_update` with a
-`status` value; the dedicated close input (`--close <reason>` / `close`)
-carries the reason and subtask guard-rails, a raw status write to
-`closed` carries neither, and `--reopen` returns a closed issue to
-`open`.
+A transition that violates the machine rejects loudly. From a
+rule-listed source the message names the allowed targets, the
+close-only rule when the target is `closed`, and the escape hatch when
+one exists; from a rule-less source (such as `open` or `in_progress`
+under the full FSM) it names the next sequence step and the close wall
+instead. Read the error — it carries the way out. Moving an issue is
+always `issue_update` with a `status` value; the dedicated close input
+(`--close <reason>` / `close`) carries the reason and subtask
+guard-rails, a raw status write to `closed` carries neither, and
+`--reopen` returns a closed issue to `open`.
 
 The full review-as-state machine is opt-in: `nask init --workflow fsm`
 writes the `status_*` keys, or add them to `.nask/nask.yaml`. Its
@@ -107,10 +109,7 @@ The body is whole-container: `issue_update`'s body replaces the entire
 is normalised away and any sibling section inside the container (for
 example `## Context` or `## Subtasks`) is destroyed — so it is refused
 unless `allow_replace` is set. For a targeted change use a
-section-scoped edit or a relationships op instead; frontmatter,
-`## History`, and `## Comments` are the only protected regions, and a
-type change re-validates the current status against the new type's
-machine.
+section-scoped edit or a relationships op instead. The managed sections (`## History`, `## Comments`, and `## Related` on docs and issues, plus `## Subtasks` on issues) and frontmatter fields (identity, auto, and schema-declared — custom fields stay editable) are protected, and a type change re-validates the current status against the new type's machine.
 
 ## Archive and reopen
 
