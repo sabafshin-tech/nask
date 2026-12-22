@@ -66,8 +66,8 @@ separate template-name flag on `doc create`.
 
 The bundled issue templates are `task`, `bug`, `feature`, `sub-issue`,
 `epic`, `chore`, `qa-review`, and `security-review`. Template resources
-are side-scoped: issue templates are served at
-`nask://template/issues/{name}` and doc templates at
+are side-scoped: issue templates use
+`nask://template/issues/{name}` and doc templates use
 `nask://template/docs/{name}`; the unqualified template leaf with no
 side segment is retired. Keeping the two registries separate means a
 user doc template and a bundled issue template can share a name without
