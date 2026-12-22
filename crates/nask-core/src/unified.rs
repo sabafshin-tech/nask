@@ -418,8 +418,9 @@ pub struct UnifiedEditResult {
     /// when the caller did not opt into the full document — the flag
     /// lets clients distinguish an omitted payload from a missing one.
     pub text_omitted: bool,
-    /// SHA-256 version of the resulting document bytes (computed even
-    /// when [`Self::text`] is omitted).
+    /// For an applied edit, the SHA-256 version of the resulting
+    /// document bytes (computed even when [`Self::text`] is omitted);
+    /// for a simulated dry run, the pre-edit snapshot version token.
     pub version: String,
     /// Whether the resulting bytes differ from the source snapshot.
     pub changed: bool,

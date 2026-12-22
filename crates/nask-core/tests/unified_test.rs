@@ -3739,68 +3739,80 @@ fn search_replace_default_still_rejects_without_a_token() {
 fn search_replace_dry_run_rejects_with_op_zero_envelope_and_writes_nothing() {
     // `dry_run` + `search_replace` rejects loudly before anchor
     // resolution and token checks, in both the token-bound default and
-    // the anchor-only opt-out, with the op-0 rejection envelope carrying
-    // the target's current version and zero bytes written.
+    // the anchor-only opt-out, carrying the target's current version and
+    // writing zero bytes — even when the supplied token is stale or
+    // missing.
     let vault = temp_vault("sreplace-dry-run-reject");
     let path = write_doc(&vault, "example", &doc_text());
     let before = fs::read_to_string(&path).unwrap();
     let version = read_doc_version(&vault, "example");
-    for anchor_only in [false, true] {
-        let err = if anchor_only {
-            unified::search_replace_anchor_only(
-                &vault,
-                "example",
-                "",
-                "no such anchor resolves nowhere",
-                "x",
-                true,
-            )
-            .expect_err("the anchor-only class rejects dry_run too")
-        } else {
-            unified::search_replace(&vault, "example", &version, "body", "x", true)
-                .expect_err("the token-bound default rejects dry_run")
+    let assert_dry_run_rejection = |err: &UnifiedEditError, case: &str| {
+        let UnifiedEditError::Rejected(rejection) = err else {
+            panic!("{case}: expected the op-0 rejection envelope, got {err:?}");
         };
-        let UnifiedEditError::Rejected(rejection) = &err else {
-            panic!("expected the op-0 rejection envelope, got {err:?}");
-        };
-        assert!(!rejection.applied, "anchor_only={anchor_only}");
-        assert_eq!(
-            rejection.ops.len(),
-            1,
-            "anchor_only={anchor_only}: {:?}",
-            rejection.ops
-        );
+        assert!(!rejection.applied, "{case}");
+        assert_eq!(rejection.ops.len(), 1, "{case}: {:?}", rejection.ops);
         let verdict = &rejection.ops[0];
-        assert_eq!(verdict.op, 0, "anchor_only={anchor_only}");
+        assert_eq!(verdict.op, 0, "{case}");
         assert_eq!(
             verdict.kind,
             nask_core::edit_batch::EditKind::Update,
-            "anchor_only={anchor_only}"
+            "{case}"
         );
-        assert!(!verdict.ok, "anchor_only={anchor_only}");
+        assert!(!verdict.ok, "{case}");
         assert_eq!(
             verdict.reason.as_deref(),
             Some(
                 "dry_run is not supported for search_replace (the prose fast-follow applies through the single-op line seam)"
             ),
-            "anchor_only={anchor_only}"
+            "{case}"
         );
         assert_eq!(
             verdict.suggestion.as_deref(),
             Some(
                 "drop dry_run to apply the replacement, or use a coordinate splice or element op for a simulated edit"
             ),
-            "anchor_only={anchor_only}"
+            "{case}"
         );
         assert_eq!(
             rejection.version.as_deref(),
             Some(version.as_str()),
-            "anchor_only={anchor_only}: the rejection carries the target's current token"
+            "{case}: the rejection carries the target's current token"
         );
+    };
+    for (case, anchor_only, supplied_version) in [
+        ("token-bound current token", false, version.as_str()),
+        ("token-bound stale token", false, "sha256:stale"),
+        ("token-bound missing token", false, ""),
+        ("anchor-only missing token", true, ""),
+        ("anchor-only stale token", true, "sha256:stale"),
+    ] {
+        let err = if anchor_only {
+            unified::search_replace_anchor_only(
+                &vault,
+                "example",
+                supplied_version,
+                "no such anchor resolves nowhere",
+                "x",
+                true,
+            )
+            .expect_err("the anchor-only class rejects dry_run too")
+        } else {
+            unified::search_replace(
+                &vault,
+                "example",
+                supplied_version,
+                "no such anchor resolves nowhere",
+                "x",
+                true,
+            )
+            .expect_err("the token-bound default rejects dry_run")
+        };
+        assert_dry_run_rejection(&err, case);
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             before,
-            "anchor_only={anchor_only}: the dry-run rejection writes nothing"
+            "{case}: the dry-run rejection writes nothing"
         );
     }
     fs::remove_dir_all(&vault.root).ok();
