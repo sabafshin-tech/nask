@@ -531,6 +531,21 @@ fn lint_blocks_mode_reads_nask_yaml_with_loud_unknown_error() {
         error.to_string().contains("wat"),
         "error names the bad value: {error}"
     );
+
+    fs::write(
+        dir.join(".nask/nask.yaml"),
+        "version: \"1\"\nlint:\n  blocks: {bogus: nope}\n",
+    )
+    .expect("write mapping config");
+    let vault = Vault::discover(&dir).expect("discover after mapping rewrite");
+    let error = vault
+        .lint_blocks_mode()
+        .expect_err("non-string value must error");
+    let rendered = error.to_string();
+    assert!(
+        rendered.contains("unknown lint.blocks value \"{...}\" (valid: strict, heuristic)"),
+        "mapping value errors with the pinned message: {rendered}"
+    );
     fs::remove_dir_all(&dir).ok();
 }
 

@@ -76,6 +76,29 @@ fn blocks_mode_rejects_unknown_values_loudly() {
     );
 }
 
+#[test]
+fn blocks_mode_rejects_non_string_values_loudly() {
+    let cases = [
+        ("lint:\n  blocks: {bogus: nope}\n", "{...}"),
+        ("lint:\n  blocks: [strict]\n", "[strict]"),
+        ("lint:\n  blocks: 5\n", "5"),
+        ("lint:\n  blocks: true\n", "true"),
+        ("lint:\n  blocks:\n", "null"),
+    ];
+    for (config, expected) in cases {
+        let error = parse_blocks_mode(config).expect_err("non-string value must reject");
+        let BlockError::UnknownMode { value } = &error else {
+            panic!("expected UnknownMode for {config:?}, got {error:?}");
+        };
+        assert_eq!(value, expected, "rendered value for {config:?}");
+        assert_eq!(
+            error.to_string(),
+            format!("unknown lint.blocks value \"{expected}\" (valid: strict, heuristic)"),
+            "error rendering for {config:?}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Strict-mode block validation: official parsers behind the lint.blocks
 // gate — merman-analysis for mermaid/gantt, katex-rs for katex/math;

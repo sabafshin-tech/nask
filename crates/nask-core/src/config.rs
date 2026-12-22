@@ -748,7 +748,7 @@ pub(crate) fn value_at_rendered(text: &str, segments: &[&str]) -> Option<String>
 }
 
 /// Render a YAML value compactly (scalars verbatim; sequences inline).
-fn render_value(value: &Value) -> String {
+pub(crate) fn render_value(value: &Value) -> String {
     match value {
         Value::Null => "null".to_string(),
         Value::Bool(flag) => flag.to_string(),

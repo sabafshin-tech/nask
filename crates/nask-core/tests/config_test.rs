@@ -866,6 +866,35 @@ fn candidate_validation_covers_every_loader() {
 }
 
 #[test]
+fn lint_blocks_non_string_value_is_a_loud_candidate_finding() {
+    let root = temp_vault("lint-blocks-non-string");
+    let vault = Vault::discover(&root).unwrap();
+
+    let findings =
+        config::validate_text(&vault, "lint:\n  blocks: {bogus: nope}\n", &annotations());
+    assert_eq!(
+        findings,
+        vec![
+            "lint.blocks: unknown lint.blocks value \"{...}\" (valid: strict, heuristic)"
+                .to_string()
+        ],
+        "a mapping lint.blocks value must be a loud finding"
+    );
+
+    let scalar = config::validate_text(&vault, "lint:\n  blocks: bogus\n", &annotations());
+    assert_eq!(
+        scalar,
+        vec![
+            "lint.blocks: unknown lint.blocks value \"bogus\" (valid: strict, heuristic)"
+                .to_string()
+        ],
+        "the scalar unknown value stays loud"
+    );
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
 fn conformance_writes_defaults_report_and_opts_into_block() {
     // The write-strictness opt-in: `conformance.writes: report | block`,
     // default `report`; an explicit `block` restores the write-time
