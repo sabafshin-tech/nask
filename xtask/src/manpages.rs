@@ -30,8 +30,9 @@
 //! default names the subcommand (`create <version>`) rather than the program.
 //!
 //! The `help` pseudo-command clap materialises during `build()` is not a
-//! nask command and gets no page — the same exclusion `clap_mangen`'s own
-//! `generate_to` makes by disabling it before the build.
+//! nask command and gets no page: the render disables the help subcommand
+//! before building the tree, and the recursion also skips a `help`
+//! subcommand should one be present.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -75,7 +76,7 @@ pub fn outputs() -> Vec<Page> {
 
 /// Render `cmd`, then recurse into its non-hidden subcommands.
 fn collect(cmd: &clap::Command, out: &mut Vec<Page>) {
-    let mut built = cmd.clone();
+    let mut built = cmd.clone().disable_help_subcommand(true);
     built.build();
     built = built.version(GOLDEN_VERSION);
     let subcommands: Vec<clap::Command> = built

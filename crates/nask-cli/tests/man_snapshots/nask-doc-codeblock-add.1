@@ -16,7 +16,7 @@ Expect\-version token for the doc\*(Aqs current bytes. Optional for this operati
 Insert before block n (1\-based); default appends at the end. Mutually exclusive with `\-\-section`
 .TP
 \fB\-\-lang\fR \fI<LANG>\fR
-Block language — REQUIRED (MD040 requires a fence language; see the list below, also enforced at parse time)
+Block language — the requirement is enforced by the MD040 element guard after parsing; the curated value list is validated at parse time
 .TP
 \fB\-\-section\fR \fI<PATH>\fR
 Root\-anchored section path to add the block at the end of (heading titles, `/`\-separated; a `/` inside a title is doubled). Mutually exclusive with `\-\-index`

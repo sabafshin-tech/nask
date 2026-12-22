@@ -94,8 +94,10 @@ pub struct DocLinkAddParams {
     #[serde(default)]
     #[arg(long, action = clap::ArgAction::SetTrue)]
     pub related: Option<bool>,
-    /// Heading path segments of the target section.
+    /// Heading path segments of the target section (required unless
+    /// `--related` is set).
     #[serde(default)]
+    #[arg(required_unless_present = "related")]
     pub path: Vec<String>,
 }
 
@@ -163,6 +165,7 @@ pub struct DocLinkEditParams {
     pub uri: Option<String>,
     /// Heading path segments of the target section.
     #[serde(default)]
+    #[arg(required = true)]
     pub path: Vec<String>,
 }
 
@@ -182,6 +185,7 @@ pub struct DocLinkRemoveParams {
     pub index: usize,
     /// Heading path segments of the target section.
     #[serde(default)]
+    #[arg(required = true)]
     pub path: Vec<String>,
 }
 
@@ -193,6 +197,7 @@ pub struct DocLinkListParams {
     pub id: String,
     /// Heading path segments of the target section.
     #[serde(default)]
+    #[arg(required = true)]
     pub path: Vec<String>,
 }
 
@@ -319,6 +324,7 @@ pub struct DocWikilinkAddParams {
     pub alias: Option<String>,
     /// Heading path segments of the target section.
     #[serde(default)]
+    #[arg(required = true)]
     pub path: Vec<String>,
 }
 
@@ -346,6 +352,7 @@ pub struct DocWikilinkEditParams {
     pub alias: Option<String>,
     /// Heading path segments of the target section.
     #[serde(default)]
+    #[arg(required = true)]
     pub path: Vec<String>,
 }
 
@@ -365,6 +372,7 @@ pub struct DocWikilinkRemoveParams {
     pub index: usize,
     /// Heading path segments of the target section.
     #[serde(default)]
+    #[arg(required = true)]
     pub path: Vec<String>,
 }
 
@@ -376,6 +384,7 @@ pub struct DocWikilinkListParams {
     pub id: String,
     /// Heading path segments of the target section.
     #[serde(default)]
+    #[arg(required = true)]
     pub path: Vec<String>,
 }
 
@@ -739,8 +748,11 @@ pub struct DocSectionAddParams {
     #[serde(default)]
     #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(["after", "end"]))]
     pub position: Option<String>,
-    /// Heading path segments of the section to insert after (required
-    /// with `after`; errors when the path resolves to nothing).
+    /// Heading path segments of the section to insert after. Required
+    /// with `after` (the default) and when `--position` is absent;
+    /// `--position end` is the only path-free form; a missing path
+    /// outside `end` is rejected with exit 2; errors when the path
+    /// resolves to nothing.
     #[serde(default)]
     pub path: Vec<String>,
 }
@@ -792,11 +804,11 @@ pub struct DocSectionMoveParams {
     pub expect_version: String,
     /// Heading path segments of the section to move (with its children).
     #[serde(default)]
-    #[arg(long = "from", value_name = "SEGMENT")]
+    #[arg(long = "from", value_name = "SEGMENT", required = true)]
     pub from: Vec<String>,
     /// Heading path segments of the section to move after.
     #[serde(default)]
-    #[arg(long = "to", value_name = "SEGMENT")]
+    #[arg(long = "to", value_name = "SEGMENT", required = true)]
     pub to: Vec<String>,
 }
 
@@ -814,6 +826,7 @@ pub struct DocSectionDeleteParams {
     /// Heading path segments of the section to delete (with its
     /// children).
     #[serde(default)]
+    #[arg(required = true)]
     pub path: Vec<String>,
 }
 
@@ -830,6 +843,7 @@ pub struct DocTableRowsParams {
     pub id: String,
     /// Heading path segments of the section containing the table.
     #[serde(default)]
+    #[arg(required = true)]
     pub path: Vec<String>,
 }
 
@@ -853,6 +867,7 @@ pub struct DocTableInsertRowParams {
     pub row: Vec<String>,
     /// Heading path segments of the section containing the table.
     #[serde(default)]
+    #[arg(required = true)]
     pub path: Vec<String>,
 }
 
@@ -875,6 +890,7 @@ pub struct DocTableInsertColumnParams {
     pub values: Vec<String>,
     /// Heading path segments of the section containing the table.
     #[serde(default)]
+    #[arg(required = true)]
     pub path: Vec<String>,
 }
 
@@ -906,6 +922,7 @@ pub struct DocItemAddParams {
     pub bullet: String,
     /// Heading path segments of the target section.
     #[serde(default)]
+    #[arg(required = true)]
     pub path: Vec<String>,
 }
 
@@ -936,6 +953,7 @@ pub struct DocCalloutAddParams {
     pub text: String,
     /// Heading path segments of the target section.
     #[serde(default)]
+    #[arg(required = true)]
     pub path: Vec<String>,
 }
 

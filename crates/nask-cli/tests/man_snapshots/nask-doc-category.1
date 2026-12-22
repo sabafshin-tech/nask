@@ -21,8 +21,5 @@ Show the `category` of a research\-note doc
 .TP
 nask\-doc\-category\-set(1)
 Set the `category` of a research\-note doc; moves the file into `docs/research/<category>/` (keeping the filename) and refreshes the auto fields. The inbound references the move can relocate are rewritten to the moved file\*(Aqs own relative destination before the move; an id\-spelled reference is left byte\-identical, and a reference inside a managed `## Comments` span is never rewritten — when the move would have invalidated it, the report names the file. A failure after that batch is reported as a partial move with the completed phases and the version token to retry with. Any safe category name is allowed (`projects` is the default when unset at create)
-.TP
-nask\-doc\-category\-help(1)
-Print this message or the help of the given subcommand(s)
 .SH VERSION
 v0.0.0

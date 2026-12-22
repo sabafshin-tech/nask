@@ -1,5 +1,6 @@
 # Frozen porcelain grammars — root and restructured commands
-# Rendered clap long help; regenerate ONLY deliberately with
+# Rendered live clap --help selection (long help when present, short help otherwise);
+# regenerate ONLY deliberately with
 # UPDATE_SNAPSHOTS=1 cargo test -p nask --test cli_help_snapshot
 
 ===== nask  =====
@@ -98,7 +99,7 @@ Usage: nask vault info
        nask vault validate [OPTIONS] [PATH]...
        nask vault doctor [OPTIONS] [COMMAND]
        nask vault resources <COMMAND>
-       nask vault help [COMMAND]
+       nask vault help [COMMAND]...
 
 Options:
   -h, --help
@@ -231,6 +232,8 @@ List the served MCP resources — the CLI-only porcelain over the same listing t
 
 nask vault help:
 Print this message or the help of the given subcommand(s)
+  [COMMAND]...
+          Print help for the subcommand(s)
 
 ===== nask read =====
 Unified numbered read: the numbered lines of any target, with the current `version:` token for a
@@ -637,11 +640,8 @@ Commands:
   help          Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help
-          Print help
-
-  -V, --version
-          Print version
+  -h, --help     Print help
+  -V, --version  Print version
 
 ===== nask doc read =====
 Numbered read surface for the edit loop: 1-based lines in full-document coordinates with a
@@ -865,11 +865,8 @@ Commands:
   help        Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help
-          Print help
-
-  -V, --version
-          Print version
+  -h, --help     Print help
+  -V, --version  Print version
 
 ===== nask issue read =====
 Numbered read surface for the edit loop: the issue-scoped alias of the unified `read` surface.
@@ -910,74 +907,58 @@ Update an issue (title, status, priority, labels, ...)
 Usage: nask issue update [OPTIONS] --expect-version <EXPECT_VERSION> <ID>
 
 Arguments:
-  <ID>
-          Issue id
+  <ID>  Issue id
 
 Options:
       --expect-version <EXPECT_VERSION>
           Version token for the issue's current bytes (any surface that serves it works); the update
           is rejected with the current token when the issue has changed (mandatory — no internal
           fresh-version substitution)
-
       --title <TITLE>
           New issue title: the filename slug is regenerated from the new title (a collision within
           the status directory gets a `-2`, `-3`, … suffix) and the file moves to the new slug
           within its status directory, clearing a `SLUG-MISMATCH` left by a hand-edited title; a
           slug pinned at create time (`--slug`) does not persist across a retitle
-
       --type <ISSUE_TYPE>
           New issue type (Jira's "move" pattern): the current status is re-validated against the new
           type's machine; a mismatch is rejected with the allowed targets
-
       --status <STATUS>
           New status (open, `in_progress`, review, `needs_changes`, fix, `re_review`, integrate,
           blocked, deferred, closed)
-
       --parent <PARENT>
           Set or clear the parent issue (hierarchy link): the parent must exist (id aliases resolve
           to the canonical id) and must not be a leaf-type or trashed issue; the edge must not form
           a cycle. An empty value (`--parent ""`) clears a non-leaf issue's edge; clearing a
           leaf-type issue's parent is rejected (leaf types require a parent)
-
       --body-file <BODY_FILE>
           Read the replacement body from a file, or `-` for stdin (never argv) — the whole `##
           Description` content container is replaced: every sibling section inside it (for example
           `## Context` or `## Subtasks`) is destroyed, and only frontmatter, `## History`, and `##
           Comments` are protected; the replacement is refused unless `--allow-replace` is set
-
       --allow-replace
           Confirm the wholesale replacement: `--body-file` replaces the whole `## Description`
           content container and destroys every sibling section inside it; without this flag the
           replacement is refused (a section-scoped `edit` write or a relationships op is the
           non-destructive alternative)
-
       --priority <PRIORITY>
           New priority (`High`, `Medium`, `Low`, or `PriorityUnassigned`)
-
       --label <LABEL>
           Add a label (repeatable)
-
       --remove-label <REMOVE_LABEL>
           Remove a label (repeatable)
-
       --close <CLOSE>
           Close the issue with a single-line reason
-
       --reopen
           Reopen a closed issue
-
       --force
           Bypass the close guard-rails: allow closing with unchecked `## Subtasks` items or while an
           open blocker exists
-
       --field <KEY=VALUE>
           Extra frontmatter field `KEY=VALUE` (repeatable; values parse as YAML scalars; reserved
           keys are rejected loudly; declared `issue_fields:` mandatory fields must all be present
           after the update)
-
   -h, --help
           Print help
-
   -V, --version
           Print version
 
@@ -987,28 +968,20 @@ Check or un-check a subtask by 1-based index
 Usage: nask issue subtask set [OPTIONS] --expect-version <EXPECT_VERSION> <ID> <INDEX>
 
 Arguments:
-  <ID>
-          Issue id
-
-  <INDEX>
-          1-based subtask index within `## Subtasks` (checkbox items only)
+  <ID>     Issue id
+  <INDEX>  1-based subtask index within `## Subtasks` (checkbox items only)
 
 Options:
       --expect-version <EXPECT_VERSION>
           Version token for the issue's current bytes (mandatory — any surface that serves it works;
           even a no-op toggle validates the token)
-
       --done
           Mark the subtask done (`- [x]`; the default when neither flag is given)
-
       --undone
           Un-check the subtask (`- [ ]`)
-
       --reason <REASON>
           Reason recorded in the issue History
-
   -h, --help
           Print help
-
   -V, --version
           Print version
