@@ -561,7 +561,7 @@ fn read_side_template(
     };
     let source = match resolved {
         Ok(source) => source,
-        Err(TemplateError::NotFound(_)) => {
+        Err(TemplateError::NotFound { .. }) => {
             let valid = template_resource_names(vault, side).map_err(|source| {
                 ResourceReadError::Template {
                     side,

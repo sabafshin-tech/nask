@@ -1976,15 +1976,31 @@ pub enum IssueCommands {
         #[arg(long = "body-file")]
         body_file: Option<String>,
         /// Build the body from a bundled issue template (Built-in
-        /// templates: task, epic, bug, ...) or a user override
-        /// in `.nask/templates/issues/`; a template named after a
-        /// declared type infers that type; unknown names error loudly
+        /// templates: task, bug, feature, sub-issue, epic, chore,
+        /// qa-review, security-review; served at
+        /// `nask://template/issues/{name}`) or a user override in
+        /// `.nask/templates/issues/`. `--template` selects the body only
+        /// and is independent of `--type`: a template named after a
+        /// declared type infers that type when `--type` is omitted
+        /// (`--template epic` creates an `epic`); an explicit `--type`
+        /// overrides the inferred type while the template still renders;
+        /// a template not named after a declared type shapes only the
+        /// body. Without `--template` the body is empty unless
+        /// `--body-file` is given: `--type epic` alone creates a bare
+        /// epic, while `--type epic --template epic` creates a filled
+        /// typed body. Unknown names error loudly. Details:
+        /// `nask://guide/issues`
         #[arg(long, conflicts_with = "body_file")]
         template: Option<String>,
         /// Issue type (one of the vault's `types:`; default: the type
-        /// inferred from the template name when that name is a declared
-        /// type, else the vault default, `task`); an explicit value
-        /// always wins. Unknown types error listing the valid types
+        /// inferred from the `--template` name when that name is a
+        /// declared type, else the vault default, `task`). `--type` sets
+        /// the type only and does not select a template (unlike
+        /// `doc create --type`, which renders the type's template): an
+        /// explicit value overrides the inferred type while `--template`
+        /// still renders the body, so `--type epic` alone creates a bare
+        /// epic and `--type epic --template epic` creates a filled typed
+        /// body. Unknown types error listing the valid types
         #[arg(long = "type")]
         issue_type: Option<String>,
         /// Parent issue id (hierarchy link); the parent must exist and

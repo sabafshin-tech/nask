@@ -34,7 +34,7 @@ use crate::{NaskServer, field_args, read_issue_on_disk};
 impl NaskServer {
     /// Create an issue file under issues/.
     #[tool(
-        description = "Create an issue under issues/ from a bundled template or an explicit body, with type, parent, birth-state priority, and labels. Details: nask://guide/issues.",
+        description = "Create an issue under issues/ from a bundled template or an explicit body, with type, parent, birth-state priority, and labels. Type and template are independent: a template named after a declared type infers that type when `issue_type` is omitted (`template: \"epic\"` creates type `epic`); an explicit `issue_type` overrides the inferred type while the template still renders; omitting `template` leaves the body empty unless `body` is given (`issue_type: \"epic\"` alone creates a bare epic; add `template: \"epic\"` for a filled typed body). Details: nask://guide/issues.",
         annotations(
             read_only_hint = false,
             idempotent_hint = false,
@@ -487,17 +487,33 @@ pub struct IssueCreateArgs {
     /// Optional body for the `## Description` section.
     #[serde(default)]
     pub body: Option<String>,
-    /// Optional bundled issue template (Built-in templates: task, epic,
-    /// bug, ...) or a user override in `.nask/templates/issues/`;
-    /// mutually exclusive with `body`. A template named after a declared
-    /// type infers that type; an explicit `issue_type` always wins.
-    /// Unknown names error loudly.
+    /// Optional bundled issue template (Built-in templates: task, bug,
+    /// feature, sub-issue, epic, chore, qa-review, security-review;
+    /// served at `nask://template/issues/{name}`, guide at
+    /// `nask://guide/issues`) or a user override in
+    /// `.nask/templates/issues/`; mutually exclusive with `body`.
+    /// `template` selects the body only and is independent of
+    /// `issue_type`: a template named after a declared type infers that
+    /// type when `issue_type` is omitted (`template: "epic"` creates type
+    /// `epic`); an explicit `issue_type` overrides the inferred type
+    /// while the template still renders; a template not named after a
+    /// declared type leaves the type at the vault default. Omitting
+    /// `template` leaves the body empty unless `body` is given
+    /// (`issue_type: "epic"` alone creates a bare epic; add
+    /// `template: "epic"` for a filled typed body). Unknown names error
+    /// loudly.
     #[serde(default)]
     pub template: Option<String>,
     /// Issue type (one of the vault's configured `types:`; defaults to
-    /// the type inferred from the template name when that name is a
-    /// declared type, else the vault default, `task`). An explicit value
-    /// always wins. Unknown types error listing the valid types.
+    /// the type inferred from the `template` name when that name is a
+    /// declared type, else the vault default, `task`). `issue_type` sets
+    /// the type only and does not select a template (`doc_create`'s
+    /// `doc_type` selects the template to render; `issue_type` does
+    /// not): an explicit value overrides the inferred type while
+    /// `template` still renders the body, so `issue_type: "epic"` alone
+    /// creates a bare epic and `issue_type: "epic"` with
+    /// `template: "epic"` creates a filled typed body. Unknown types
+    /// error listing the valid types.
     #[serde(default)]
     pub issue_type: Option<String>,
     /// Parent issue id (hierarchy link). The parent must exist and must

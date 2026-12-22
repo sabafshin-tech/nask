@@ -2158,7 +2158,7 @@ fn render_create_content(
                 }
                 template_body = body_source;
             }
-            Err(TemplateError::NotFound(name))
+            Err(TemplateError::NotFound { name, .. })
                 if !crate::schema::builtin_schema()
                     .doc_types
                     .contains_key(doc_type) =>

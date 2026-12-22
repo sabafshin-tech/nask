@@ -48,6 +48,31 @@ bypasses the template. `nask vault doctor` warns on every pairing gap (a
 manifest without a template, an orphan template directory) and
 `vault doctor fix` normalizes legacy flat templates into the split layout.
 
+## Issue templates and type
+
+Issue templates are selected by name with `--template <name>` (MCP
+`template`) and shape only the issue body: they are independent of the
+issue `type`. A template named after a declared type infers that
+type when `--type` is omitted (`--template epic` creates an `epic`); an
+explicit `--type` overrides the inferred type while the template still
+renders; a template not named after a declared type shapes only the body
+and leaves the type at the vault default. Without `--template` the body
+is empty unless `--body-file` is given: `--type epic` alone creates a
+bare epic, and `--type epic --template epic` creates a filled typed body.
+
+Doc templates are selected by type: `doc create --type <t>` renders the
+template for type `<t>` at `.nask/templates/docs/<t>/<t>.md`; there is no
+separate template-name flag on `doc create`.
+
+The bundled issue templates are `task`, `bug`, `feature`, `sub-issue`,
+`epic`, `chore`, `qa-review`, and `security-review`. Template resources
+are side-scoped: issue templates use
+`nask://template/issues/{name}` and doc templates use
+`nask://template/docs/{name}`; the unqualified template leaf with no
+side segment is retired. Keeping the two registries separate means a
+user doc template and a bundled issue template can share a name without
+one shadowing the other.
+
 ## Rendering
 
 Templates are minijinja sources rendered with a context of `title`, `id`,
