@@ -121,9 +121,9 @@ the subdir — `projects` by default), `experiment-report`,
 are NOT template-shaped (a repo's README class of files): no required
 sections, `title` optional, no backfill, no invented structure. Import
 with `nask doc import --raw <path>`; a declared `type` of another name
-is preserved verbatim as `original_type`. The invariant layer still
-applies (`type` + the auto fields), so the doc validates — it is simply
-not judged against a body skeleton.
+is preserved verbatim as `original_type`. `validate` does not enforce
+the invariant layer (`type` + the auto fields); the doc is simply not
+judged against a body skeleton.
 
 The `issue` type is deliberately NOT a doc type: the tracker owns
 issues, and issue files validate against the built-in issue spec

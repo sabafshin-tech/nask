@@ -10,10 +10,11 @@ status_exit_rules: {}
 index:
   auto: true
 # Built-in doc sections (doc_sections:): which auto sections a doc type gets —
-# history, comments, related. `default` applies to every type not listed; a
-# per-type block overrides individual sections. Missing keys default to enabled;
-# unknown section keys error loudly. Types whose templates carry their own
-# revision history declare `history: false` (research-brief, protocol).
+# history, comments, related (default on) and toc, numbering (default off).
+# `default` applies to every type not listed; a per-type block overrides
+# individual toggles over the resolved default, with built-in `history: false`
+# for protocol and research-brief. Missing keys use these defaults;
+# unknown section keys and unknown type names error loudly.
 doc_sections:
   default: {{}}
   research-brief:

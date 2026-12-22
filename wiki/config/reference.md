@@ -4,9 +4,12 @@ Every key `nask.yaml` can carry, generated from the same registry that drives
 `nask config list`. **Set** is the
 writeability verdict: `set` (scalar writes), `set-list` (`--add`/`--remove`),
 `file` (file authoring only), `read-only` (init-owned), or `rejected`.
-An unknown key is rejected: the top level and every closed block
-(`paths`, `archive`, `conformance`, `deps`, `index`, `lint`, `tools`,
-`git_links`, `graph`) accept only the keys listed here. The
+Unknown keys are rejected at the points that check them: `nask config check`,
+`nask vault doctor`, and config writes fail on an unknown key at the top
+level or inside every closed block (`paths`, `archive`, `conformance`,
+`deps`, `index`, `lint`, `tools`, `git_links`, `graph`). Ordinary commands
+load the recognised keys and proceed; `nask config list` reports
+unrecognised keys. The
 open-ended namespaces (`types`, `issue_fields`, `doc_types`,
 `doc_sections`, `managed_paths`, `status_oslc_state`,
 `tools.clients`) keep a tolerant child level — the child name is the
