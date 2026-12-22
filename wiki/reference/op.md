@@ -50,8 +50,10 @@ Batch rules (shared by every op):
   two-entity write, a fresh-snapshot line resolution, or a re-read of
   the target for the prose anchor). Under `dry_run` the delegated ops
   (`category_set`, the supersedes and deps pairs, the line trio) are
-  not simulated — the report says so; `search_replace` rejects
-  `dry_run` loudly (it applies through the single-op line seam).
+  not simulated — their `elements` report carries the not-simulated
+  note and no `ops` verdict is synthesised; `search_replace` rejects
+  `dry_run` loudly with the op-0 rejection envelope carrying the
+  target's current version (it applies through the single-op line seam).
 - `related_add` and the link/wikilink adds validate written targets
   against the vault-wide link-target context, resolved once per batch.
 
@@ -71,7 +73,8 @@ Batch rules (shared by every op):
   custom field is a no-op with an unchanged note.
 - `category_set` — `{category}`. Relocates a research-note doc into
   `docs/research/<category>/` (frontmatter + directory placement,
-  atomic). Delegated: runs alone; not simulated under `dry_run`.
+  atomic). Delegated: runs alone; not simulated under `dry_run`
+  (reported on `elements`, no `ops` verdict).
 
 ## Links & wikilinks (docs AND issues)
 
@@ -153,7 +156,8 @@ Batch rules (shared by every op):
   class, similarity score, and a `verify the edit` hint on the result;
   suggestions are advisory only, nothing fuzzy is applied. Multi-line
   content allowed; a trailing newline is not doubled. Delegated: runs
-  alone; not simulated under `dry_run`.
+  alone; not simulated under `dry_run` (reported on `elements`, no `ops`
+  verdict).
 - `line_replace` — `{anchor?, line?, content}`. Replaces the target
   line's full content; the line's termination is preserved. Same
   address resolution and protection rules as `line_insert`.
@@ -176,7 +180,11 @@ Batch rules (shared by every op):
   hint on the result. The result carries the same verification report as
   every other op (`reparse_ok`, `new_lint_findings`, link counts,
   `version`). Runs ALONE in its batch; `dry_run` is not supported for it
-  (rejected loudly). Protected-range guards apply: an anchor inside a
+  — a `dry_run: true` call rejects loudly with the op-0 rejection
+  envelope (`{applied: false, ops: [{op: 0, kind: "Update", ok: false,
+  reason, suggestion}], version}` carrying the target's current
+  version) before anchor resolution and token checks. Protected-range
+  guards apply: an anchor inside a
   managed History/Comments section or managed frontmatter is rejected,
   never edited.
 

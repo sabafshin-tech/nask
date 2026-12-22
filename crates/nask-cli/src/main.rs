@@ -1387,7 +1387,8 @@ struct UnifiedEditArgs<'a> {
     anchor_only: bool,
     /// JSON batch source: `-` (stdin) or `@path`.
     batch: Option<&'a str>,
-    /// Validate and report without writing.
+    /// Validate and report without writing. Delegated ops report on
+    /// `elements` with no `ops` verdict; `search_replace` rejects.
     dry_run: bool,
     /// Emit typed JSON.
     json: bool,
@@ -1513,12 +1514,10 @@ fn cmd_unified_edit(args: &UnifiedEditArgs<'_>) -> anyhow::Result<()> {
 }
 
 /// The `search_replace` routing tail of [`cmd_unified_edit`]: the prose
-/// fast-follow applies through the single-op line seam (no `--dry-run`),
-/// under the token-bound default or the `--anchor-only` opt-out.
+/// fast-follow applies through the single-op line seam, under the
+/// token-bound default or the `--anchor-only` opt-out. `--dry-run` is
+/// rejected loudly there with the op-0 rejection envelope.
 fn cmd_search_replace(vault: &crate::Vault, args: &UnifiedEditArgs<'_>) -> anyhow::Result<()> {
-    if args.dry_run {
-        anyhow::bail!("--dry-run is not supported for --kind search_replace (single-op seam)");
-    }
     // `search_replace` is anchor-only by construction: a selector would be
     // silently ignored, so it is argv over-acceptance — reject it loudly
     // rather than let a caller believe it took effect.
@@ -1535,15 +1534,7 @@ fn cmd_search_replace(vault: &crate::Vault, args: &UnifiedEditArgs<'_>) -> anyho
         anyhow::anyhow!("--kind search_replace needs --content (the replacement)")
     })?;
     let content = resolve_content_carrier(content)?;
-    render_search_replace(
-        vault,
-        args.target,
-        args.expect_version,
-        anchor,
-        &content,
-        args.anchor_only,
-        args.json,
-    );
+    render_search_replace(vault, args, anchor, &content);
     Ok(())
 }
 
@@ -1594,16 +1585,19 @@ fn residual_rejection(
 /// verification fields, and the resulting text (text-primary transport).
 /// With the `--anchor-only` opt-out the call routes to the anchor-only
 /// seam: no token means the live unique anchor is the freshness carrier;
-/// a supplied token is still enforced.
+/// a supplied token is still enforced. Under `--dry-run` the core seam
+/// rejects loudly with the op-0 envelope carrying the current version.
 fn render_search_replace(
     vault: &crate::Vault,
-    target: &str,
-    expect_version: &str,
+    args: &UnifiedEditArgs<'_>,
     anchor: &str,
     content: &str,
-    anchor_only: bool,
-    json: bool,
 ) {
+    let target = args.target;
+    let expect_version = args.expect_version;
+    let anchor_only = args.anchor_only;
+    let dry_run = args.dry_run;
+    let json = args.json;
     let outcome = if anchor_only {
         nask_core::unified::search_replace_anchor_only(
             vault,
@@ -1611,9 +1605,10 @@ fn render_search_replace(
             expect_version,
             anchor,
             content,
+            dry_run,
         )
     } else {
-        nask_core::unified::search_replace(vault, target, expect_version, anchor, content)
+        nask_core::unified::search_replace(vault, target, expect_version, anchor, content, dry_run)
     };
     match outcome {
         Ok(result) => {

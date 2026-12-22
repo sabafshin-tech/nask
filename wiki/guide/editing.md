@@ -40,7 +40,11 @@ validate before any write; a rejected batch is one JSON envelope
 (`{"applied": false, "error": ..., "ops": [<per-op verdicts>],
 "version": ...}`) naming each failing op by index, token, field, and
 expected shape — diagnose, do not retry blind. `dry_run: true`
-validates and reports without writing.
+validates and reports without writing: delegated ops (`category_set`,
+the supersedes and deps pairs, the line trio) are not simulated — their
+`elements` report carries the note and no `ops` verdict is synthesised —
+and `search_replace` rejects `dry_run` loudly with the op-0 rejection
+envelope carrying the target's current version.
 
 The guard is per-op-class: each operation belongs to one class, and the
 class fixes the rule. Coordinate splices, index-addressed ops

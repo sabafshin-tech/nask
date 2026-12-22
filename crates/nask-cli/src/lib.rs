@@ -217,8 +217,12 @@ pub enum Commands {
     /// protected managed range, bad range) exits nonzero with one
     /// structured `{op, kind, ok, reason?, suggestion?}` verdict per
     /// operation — typed JSON through `--json` — while writing zero
-    /// bytes. `--dry-run` validates and reports without writing. The MCP
-    /// counterpart is the `edit` tool.
+    /// bytes. `--dry-run` validates and reports without writing; the
+    /// delegated ops (`category_set`, the supersedes and deps pairs, the
+    /// line trio) are not simulated — their `elements` report says so and
+    /// no `ops` verdict is synthesised; `--kind search_replace` rejects
+    /// `--dry-run` with the op-0 rejection envelope carrying the target's
+    /// current version. The MCP counterpart is the `edit` tool.
     //
     // Stays CLI-local (see mcp EditArgs) — the CLI binds ops via flags
     // or a stdin/`@file` batch payload, the wire via a typed operations
@@ -277,7 +281,12 @@ pub enum Commands {
         /// "text"}`. Mutually exclusive with the single-op flags.
         #[arg(long, conflicts_with_all = ["kind", "range", "section", "content"])]
         batch: Option<String>,
-        /// Validate and report without writing anything.
+        /// Validate and report without writing anything. The delegated
+        /// ops (`category_set`, the supersedes and deps pairs, the line
+        /// trio) are not simulated — their `elements` report says so and
+        /// no `ops` verdict is synthesised; `--kind search_replace`
+        /// rejects `--dry-run` with the op-0 rejection envelope carrying
+        /// the target's current version.
         #[arg(long)]
         dry_run: bool,
         /// Emit typed JSON (field names match the MCP `edit` tool).

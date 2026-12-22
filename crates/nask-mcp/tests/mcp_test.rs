@@ -21264,11 +21264,10 @@ async fn edit_anchor_only_op_miss_and_ambiguity_reject_on_the_wire() -> anyhow::
 
 #[tokio::test]
 async fn edit_dry_run_search_replace_leaves_bytes_unchanged() -> anyhow::Result<()> {
-    // The `search_replace` fast-follow applies through the single-op
-    // line seam, which has no dry-run mode (the CLI rejects `--dry-run`
-    // for it). The MCP path must reject it the same way instead of
-    // silently writing — the rejection path plus the bytes-unchanged
-    // regression.
+    // `search_replace` rejects `dry_run` loudly through the op-0
+    // rejection envelope carrying the target's current version — both on
+    // the token-bound default and the anchor-only opt-out — and writes
+    // no bytes.
     let vault = Vault::init(&temp_vault("search-replace-dry"), "TEST")?;
     let (server_handle, client) = spawn_server(vault.clone()).await;
 
@@ -21286,32 +21285,386 @@ async fn edit_dry_run_search_replace_leaves_bytes_unchanged() -> anyhow::Result<
         .unwrap()
         .to_string();
     let version = read_version(&client, &doc_id).await?;
+    let path = doc_path(&vault.root, "dry-prose");
+    let before = fs::read_to_string(&path)?;
+
+    for anchor_only in [false, true] {
+        let mut request = json!({
+            "target": doc_id,
+            "dry_run": true,
+            "operations": [{"op": "search_replace", "anchor": "do not write me", "content": "written"}],
+        });
+        if anchor_only {
+            request["operations"][0]["anchor_only"] = json!(true);
+        } else {
+            request["expect_version"] = json!(version);
+        }
+        let rejected = client
+            .call_tool(CallToolRequestParams::new("edit").with_arguments(args(&request)))
+            .await?;
+        assert!(
+            rejected.is_error.unwrap_or(false),
+            "dry_run + search_replace must reject loudly: {}",
+            first_text(&rejected)
+        );
+        assert_eq!(
+            rejected.content.len(),
+            1,
+            "one text content block carries the envelope: {:?}",
+            rejected.content
+        );
+        assert!(
+            rejected.structured_content.is_none(),
+            "the rejection carries no structured content: {:?}",
+            rejected.structured_content
+        );
+        let envelope: serde_json::Value = serde_json::from_str(&first_text(&rejected))?;
+        assert_eq!(envelope["applied"], false, "{envelope}");
+        assert_eq!(envelope["version"], json!(version), "{envelope}");
+        assert_eq!(
+            envelope["ops"],
+            json!([{
+                "op": 0,
+                "kind": "Update",
+                "ok": false,
+                "reason": "dry_run is not supported for search_replace (the prose fast-follow applies through the single-op line seam)",
+                "suggestion": "drop dry_run to apply the replacement, or use a coordinate splice or element op for a simulated edit"
+            }]),
+            "anchor_only={anchor_only}: {envelope}"
+        );
+        assert_eq!(
+            fs::read_to_string(&path)?,
+            before,
+            "anchor_only={anchor_only}: no write on the dry-run rejection"
+        );
+    }
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn edit_search_replace_missing_token_returns_op_zero_envelope() -> anyhow::Result<()> {
+    // An omitted `expect_version` on the default `search_replace` class
+    // runs the typed precondition rejection through the op-0 envelope
+    // with the real current version.
+    let vault = Vault::init(&temp_vault("search-replace-missing-token"), "TEST")?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
+                "doc_type": "doc",
+                "title": "Missing Token",
+                "body": "# Missing Token\n\n## Summary\n\nsum\n\n## Context\n\nctx\n\n## Details\n\nbody line\n\n## Related\n\nrel\n",
+            }))),
+        )
+        .await?;
+    let doc_id = created.structured_content.expect("created")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let version = read_version(&client, &doc_id).await?;
+    let path = doc_path(&vault.root, "missing-token");
+    let before = fs::read_to_string(&path)?;
 
     let rejected = client
         .call_tool(
             CallToolRequestParams::new("edit").with_arguments(args(&json!({
                 "target": doc_id,
-                "expect_version": version,
-                "dry_run": true,
-                "operations": [{"op": "search_replace", "anchor": "do not write me", "content": "written"}],
+                "operations": [{"op": "search_replace", "anchor": "body line", "content": "x"}],
             }))),
         )
         .await?;
     assert!(
         rejected.is_error.unwrap_or(false),
-        "dry_run + search_replace must reject loudly: {}",
+        "the default requires a token: {}",
         first_text(&rejected)
     );
     assert!(
-        first_text(&rejected).contains("dry_run"),
-        "{}",
-        first_text(&rejected)
+        rejected.structured_content.is_none(),
+        "the rejection carries no structured content: {:?}",
+        rejected.structured_content
     );
-    let on_disk = fs::read_to_string(doc_path(&vault.root, "dry-prose"))?;
+    let envelope: serde_json::Value = serde_json::from_str(&first_text(&rejected))?;
+    assert_eq!(envelope["applied"], false, "{envelope}");
+    assert_eq!(envelope["version"], json!(version), "{envelope}");
+    let ops = envelope["ops"].as_array().expect("ops array");
+    assert_eq!(ops.len(), 1, "{envelope}");
+    assert_eq!(ops[0]["op"], 0, "{envelope}");
+    assert_eq!(ops[0]["kind"], "Update", "{envelope}");
+    assert_eq!(ops[0]["ok"], false, "{envelope}");
     assert!(
-        on_disk.contains("do not write me") && !on_disk.contains("written"),
-        "no write on the dry-run rejection: {on_disk}"
+        ops[0]["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("missing version token")),
+        "{envelope}"
     );
+    assert!(ops[0]["suggestion"].is_string(), "{envelope}");
+    assert_eq!(fs::read_to_string(&path)?, before, "no write");
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+fn assert_delegated_dry_run_payload(
+    payload: &serde_json::Value,
+    version: &str,
+    tag: &str,
+    note: &str,
+) {
+    assert_eq!(payload["dry_run"], true, "{payload}");
+    assert_eq!(payload["changed"], false, "{payload}");
+    assert_eq!(payload["version"], json!(version), "{payload}");
+    assert_eq!(
+        payload["ops"],
+        json!([]),
+        "no ops verdict is synthesised for a delegated op: {payload}"
+    );
+    assert!(
+        payload.get("verification").is_none(),
+        "a dry run carries no verification report: {payload}"
+    );
+    let elements = payload["elements"].as_array().expect("elements array");
+    assert_eq!(elements.len(), 1, "{payload}");
+    assert_eq!(elements[0]["op"], json!(tag), "{payload}");
+    assert_eq!(elements[0]["changed"], false, "{payload}");
+    assert_eq!(elements[0]["details"], json!([note]), "{payload}");
+}
+
+#[tokio::test]
+async fn edit_dry_run_delegated_category_set_reports_elements_note_without_moving()
+-> anyhow::Result<()> {
+    let vault = Vault::init(&temp_vault("dry-category-set"), "TEST")?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
+                "doc_type": "doc",
+                "title": "Category Dry",
+                "body": "# Category Dry\n\n## Summary\n\nsum\n\n## Context\n\nctx\n\n## Details\n\ndry\n\n## Related\n\nrel\n",
+            }))),
+        )
+        .await?;
+    let doc_id = created.structured_content.expect("created")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let version = read_version(&client, &doc_id).await?;
+    let path = doc_path(&vault.root, "category-dry");
+    let before = fs::read_to_string(&path)?;
+
+    let result = client
+        .call_tool(
+            CallToolRequestParams::new("edit").with_arguments(args(&json!({
+                "target": doc_id,
+                "expect_version": version,
+                "dry_run": true,
+                "operations": [{"op": "category_set", "category": "projects"}],
+            }))),
+        )
+        .await?;
+    assert!(!result.is_error.unwrap_or(false), "{}", first_text(&result));
+    let payload = result.structured_content.expect("structured payload");
+    assert_delegated_dry_run_payload(
+        &payload,
+        &version,
+        "category_set",
+        "dry run: category relocation not simulated",
+    );
+    assert_eq!(fs::read_to_string(&path)?, before);
+    assert!(
+        !vault
+            .docs_dir()
+            .join("research")
+            .join("category-dry.md")
+            .exists(),
+        "the dry run must not move the doc"
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn edit_dry_run_delegated_supersedes_reports_elements_note_without_writing()
+-> anyhow::Result<()> {
+    let vault = Vault::init(&temp_vault("dry-supersedes"), "TEST")?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+
+    let source = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
+                "doc_type": "doc",
+                "title": "Dry Source",
+                "body": "# Dry Source\n\n## Summary\n\nsum\n\n## Context\n\nctx\n\n## Details\n\nbody\n\n## Related\n\nrel\n",
+            }))),
+        )
+        .await?;
+    let source_id = source.structured_content.expect("source")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let target = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
+                "doc_type": "doc",
+                "title": "Dry Target",
+                "body": "# Dry Target\n\n## Summary\n\nsum\n\n## Context\n\nctx\n\n## Details\n\nbody\n\n## Related\n\nrel\n",
+            }))),
+        )
+        .await?;
+    let target_id = target.structured_content.expect("target")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let version = read_version(&client, &source_id).await?;
+    let source_path = doc_path(&vault.root, "dry-source");
+    let target_path = doc_path(&vault.root, "dry-target");
+    let source_before = fs::read_to_string(&source_path)?;
+    let target_before = fs::read_to_string(&target_path)?;
+
+    for (op, tag, note) in [
+        (
+            "supersedes_add",
+            "supersedes_add",
+            "dry run: supersedes_add not simulated (the links seam writes both entities)",
+        ),
+        (
+            "supersedes_remove",
+            "supersedes_remove",
+            "dry run: supersedes_remove not simulated (the links seam writes both entities)",
+        ),
+    ] {
+        let result = client
+            .call_tool(
+                CallToolRequestParams::new("edit").with_arguments(args(&json!({
+                    "target": source_id,
+                    "expect_version": version,
+                    "dry_run": true,
+                    "operations": [{"op": op, "target": target_id}],
+                }))),
+            )
+            .await?;
+        assert!(!result.is_error.unwrap_or(false), "{}", first_text(&result));
+        let payload = result.structured_content.expect("structured payload");
+        assert_delegated_dry_run_payload(&payload, &version, tag, note);
+        assert_eq!(fs::read_to_string(&source_path)?, source_before);
+        assert_eq!(fs::read_to_string(&target_path)?, target_before);
+    }
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn edit_dry_run_delegated_deps_reports_elements_note_without_writing() -> anyhow::Result<()> {
+    let vault = Vault::init(&temp_vault("dry-deps"), "TEST")?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+
+    let source = client
+        .call_tool(
+            CallToolRequestParams::new("issue_create").with_arguments(args(&json!({
+                "title": "Dry Source",
+            }))),
+        )
+        .await?;
+    let source_id = source.structured_content.expect("source")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let blocker = client
+        .call_tool(
+            CallToolRequestParams::new("issue_create").with_arguments(args(&json!({
+                "title": "Dry Blocker",
+            }))),
+        )
+        .await?;
+    let blocker_id = blocker.structured_content.expect("blocker")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let version = read_version(&client, &source_id).await?;
+    let source_path = nask_core::issue::find_issue_path(&vault, &source_id)?;
+    let blocker_path = nask_core::issue::find_issue_path(&vault, &blocker_id)?;
+    let source_before = fs::read_to_string(&source_path)?;
+    let blocker_before = fs::read_to_string(&blocker_path)?;
+
+    for (op, tag, note) in [
+        (
+            "deps_add",
+            "deps_add",
+            "dry run: deps_add not simulated (the links seam writes both entities)",
+        ),
+        (
+            "deps_remove",
+            "deps_remove",
+            "dry run: deps_remove not simulated (the links seam writes both entities)",
+        ),
+    ] {
+        let result = client
+            .call_tool(
+                CallToolRequestParams::new("edit").with_arguments(args(&json!({
+                    "target": source_id,
+                    "expect_version": version,
+                    "dry_run": true,
+                    "operations": [{"op": op, "target": blocker_id}],
+                }))),
+            )
+            .await?;
+        assert!(!result.is_error.unwrap_or(false), "{}", first_text(&result));
+        let payload = result.structured_content.expect("structured payload");
+        assert_delegated_dry_run_payload(&payload, &version, tag, note);
+        assert_eq!(fs::read_to_string(&source_path)?, source_before);
+        assert_eq!(fs::read_to_string(&blocker_path)?, blocker_before);
+    }
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn edit_dry_run_delegated_line_reports_elements_note_without_writing() -> anyhow::Result<()> {
+    let vault = Vault::init(&temp_vault("dry-line"), "TEST")?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
+                "doc_type": "doc",
+                "title": "Line Dry",
+                "body": "# Line Dry\n\n## Summary\n\nsum\n\n## Context\n\nctx\n\n## Details\n\nbody line\n\n## Related\n\nrel\n",
+            }))),
+        )
+        .await?;
+    let doc_id = created.structured_content.expect("created")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let version = read_version(&client, &doc_id).await?;
+    let path = doc_path(&vault.root, "line-dry");
+    let before = fs::read_to_string(&path)?;
+
+    let result = client
+        .call_tool(
+            CallToolRequestParams::new("edit").with_arguments(args(&json!({
+                "target": doc_id,
+                "expect_version": version,
+                "dry_run": true,
+                "operations": [{"op": "line_insert", "anchor": "body line", "content": "dry line"}],
+            }))),
+        )
+        .await?;
+    assert!(!result.is_error.unwrap_or(false), "{}", first_text(&result));
+    let payload = result.structured_content.expect("structured payload");
+    assert_delegated_dry_run_payload(
+        &payload,
+        &version,
+        "line_insert",
+        "dry run: line edits are not simulated (the line seam re-reads the target)",
+    );
+    assert_eq!(fs::read_to_string(&path)?, before);
 
     teardown(server_handle, client).await;
     Ok(())
