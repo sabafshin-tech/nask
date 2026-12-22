@@ -14,12 +14,12 @@ A clean vault exits `0`; findings report their rule, severity, and line
 and exit `1`; a failure to run at all exits `2`. The human whole-vault
 form (no paths) prints at most 20 non-clean file reports plus the
 whole-set counts, with an omission pointer when the sample is cut; a
-scoped call naming paths prints every row, and `--json` is the uncapped
-canonical report. The scoped form takes paths, and `--findings-only`
-hides clean files. The vault-wide form covers the docs tree, the issues
-tree, and every resolvable registered file, and reports a stale register
-entry as a finding; a scoped form stays scoped to the paths it names.
-The loop is create → fill → validate → fix findings → re-validate clean.
+scoped call takes paths, prints every row, and with `--findings-only`
+hides clean files, while `--json` is the uncapped canonical report. The
+vault-wide form covers the docs tree, the issues tree, and every
+resolvable registered file, and reports a stale register entry as a
+finding; naming paths scopes the run to them. The loop is
+create → fill → validate → fix findings → re-validate clean.
 
 ## Finding classes
 

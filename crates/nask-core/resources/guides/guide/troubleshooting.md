@@ -7,7 +7,7 @@ common symptoms to their meaning and the action that clears them.
 | Symptom | Meaning | Recovery |
 | --- | --- | --- |
 | SECTIONS finding (missing required section) | the document is incomplete | `nask vault doctor fix` backfills, or add the section with the `section_add` op |
-| close-wall or transition error | the close or transition was attempted outside the machine's rules | a rule-listed source names the allowed targets; a rule-less source names the next sequence step and the close wall — walk the machine's sequence, or move through the escape hatch |
+| close-wall or transition error | the move was attempted outside the machine's rules | a rule-listed source names the allowed targets; a rule-less source names the next sequence step and the close wall — walk the machine's sequence, or move through the escape hatch |
 | stale version error on edit or update | the target changed under you | re-read for a fresh `version` token and retry with `expect_version` |
 | `precondition_required` on edit | a guarded op class received no token | re-read (`map` is the cheap path) and send `expect_version` |
 | anchor matched nothing | typo or drift | re-read the section; anchor on shorter, stable text |

@@ -15,8 +15,7 @@ override model are in [Nask doc types](nask://reference/doc-types) and
 type's template skeleton ships in the binary; a custom `doc_types:`
 type has none until you supply
 `.nask/templates/docs/<type>/<type>.md` or pass a body override
-(`--body-file`). A user template at
-`.nask/templates/docs/<type>/<type>.md` shadows the built-in of the
+(`--body-file`). A user template there shadows the built-in of the
 same name; [Configuring templates](nask://config/templates) documents
 the layout and pairing rule.
 
@@ -99,9 +98,8 @@ The register route (outside both content roots) runs a preflight that
 refuses before any byte: a type whose mandatory fields or required
 sections cannot exist in a frontmatter-free file, naming the field or
 section and both ways out, and a body carrying its own frontmatter
-block, because the register route persists the body alone. The
-docs-tree route does not apply that preflight: it accepts a body
-carrying its own frontmatter block and reports conformance findings
+block, because that route persists the body alone. The docs-tree route
+skips it and accepts such a body, reporting conformance findings
 through the normal loop.
 
 A created file may share its stem with a docs-tree document at any depth, a
@@ -147,9 +145,10 @@ A research-note belongs under its category directory, `docs/research/<category>/
 non-empty `type`, `title` when the declared type requires it, or an
 auto field (`id`, `created`, `updated`) — is treated as an existing
 nask doc and needs `--expect-version <token>` for its current bytes,
-`--dry-run` included. A file missing only a schema-declared mandatory
-field classifies as `AlreadyNote` and needs no token, and a foreign
-file with no `type` frontmatter needs no token. A converted doc whose type has a placement directory is
+`--dry-run` included. Neither a file missing only a schema-declared
+mandatory field (`AlreadyNote`) nor a foreign file with no `type`
+frontmatter needs a token. A converted doc whose type has a placement
+directory is
 relocated under that directory, and its inbound links are rewritten; a
 file already beneath its directory is converted in place.
 `skeleton_only: true` backfills the missing required sections
@@ -195,10 +194,10 @@ necessarily consecutive.
 
 ### Files that stay where they are
 
-A path outside the docs tree, outside the issues tree, and outside
-nask's storage set is not copied and not rewritten: `doc_import`
-records it in `managed_paths:` in `.nask/nask.yaml` and leaves every
-byte of the file as it is. A storage path is refused, never registered.
+A path outside the docs and issues trees and outside nask's storage set
+is not copied and not rewritten: `doc_import` records it in
+`managed_paths:` in `.nask/nask.yaml` and leaves every byte of the file
+as it is. A storage path is refused, never registered.
 `doc create --path` writes such a file too: the body comes from the
 type's template and the entry records the path. The
 result reports the route the file took — `frontmatter` inside the docs

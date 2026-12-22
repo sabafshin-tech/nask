@@ -109,12 +109,7 @@ The body is whole-container: `issue_update`'s body replaces the entire
 is normalised away and any sibling section inside the container (for
 example `## Context` or `## Subtasks`) is destroyed — so it is refused
 unless `allow_replace` is set. For a targeted change use a
-section-scoped edit or a relationships op instead. The managed sections
-(`## History`, `## Comments`, and `## Related` on docs and issues, plus
-`## Subtasks` on issues) and the managed frontmatter fields (identity,
-auto, and schema-declared fields — custom fields stay editable) are
-protected, and a type change re-validates the current status against
-the new type's machine.
+section-scoped edit or a relationships op instead. The managed sections (`## History`, `## Comments`, and `## Related` on docs and issues, plus `## Subtasks` on issues) and frontmatter fields (identity, auto, and schema-declared — custom fields stay editable) are protected, and a type change re-validates the current status against the new type's machine.
 
 ## Archive and reopen
 

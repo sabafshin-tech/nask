@@ -88,9 +88,8 @@ I built nask because I wanted one place for my notes and my work, and I wanted t
 
 - Documents are typed and schema-enforced: each declares a type in its
   frontmatter and is checked against that type's manifest, with findings
-  reported by rule and line — the human whole-vault report samples at
-  most 20 non-clean files plus an omission pointer, while a scoped call
-  or `--json` is uncapped.
+  reported by rule and line in scoped and `--json` runs (the whole-vault
+  summary is a sample — see [Quick start](#quick-start)).
 - Issues live in the repository with statuses, priorities, labels, and a
   parent/child hierarchy, and move through a status machine whose
   rejected transitions name the allowed targets for a rule-listed source
@@ -133,7 +132,7 @@ nask vault validate
 nask search "first"
 ```
 
-A clean vault reports `All 2 notes validated` and exits `0`; findings are reported with their rule and line. The human whole-vault report prints at most 20 non-clean file reports plus the whole-set counts and an omission pointer, while a scoped call or `--json` is uncapped. `nask init` prints two notices about skipped `.gitignore` files when the `docs/` and `issues/` trees do not exist yet: the first write into each tree creates the tree, and `nask vault doctor fix` writes the skipped files afterwards. The vault is usable without that step.
+A clean vault reports `All 2 notes validated` and exits `0`; findings report their rule and line. The human whole-vault report prints at most 20 non-clean file reports plus the whole-set counts and an omission pointer, while a scoped call or `--json` is uncapped. `nask init` prints two notices about skipped `.gitignore` files when the `docs/` and `issues/` trees do not exist yet: the first write into each tree creates the tree, and `nask vault doctor fix` writes the skipped files afterwards. The vault is usable without that step.
 
 Serve the vault to an MCP client over stdio, the default:
 

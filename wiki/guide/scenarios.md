@@ -2,10 +2,12 @@
 
 Three runnable walks, each exercising one part of the system. Run each
 walk in a fresh scratch vault (`nask init --prefix NASK`). Every
-command below is the CLI transport (`nask`); replace `<id>`,
+command below is the CLI transport (`nask`), and replace `<id>`,
 `<doc-id>`, `<issue-id>`, and `<token>` with the values printed by the
-preceding steps, and refresh `<token>` with
-`nask read <target> --mode version` after a write.
+preceding steps; refresh `<token>` with
+`nask read <target> --mode version` after a write. Each command exits
+`0` unless an expected exit says otherwise, and a write prints its
+result with a fresh `version:` line.
 
 ## Scenario 1: log a bug and walk it to done
 
@@ -19,8 +21,8 @@ archive/reopen ([Issues: statuses, transitions, and types](issues.md)).
    nask issue create --title "Log a bug" --template task
    ```
 
-   Expected: `<id> Log a bug`, exit `0`. The issue lands in
-   `issues/open/` as `<id>-log-a-bug.md`.
+   Expected: `<id> Log a bug`. The issue lands in `issues/open/` as
+   `<id>-log-a-bug.md`.
 
 2. Attempt a close from `open` and read the loud close-wall error
    naming the allowed targets.
@@ -41,8 +43,7 @@ archive/reopen ([Issues: statuses, transitions, and types](issues.md)).
    nask issue update <id> --status in_progress --expect-version <token>
    ```
 
-   Expected: `<id> Log a bug` and a new `version:` line after each;
-   exit `0`.
+   Expected: `<id> Log a bug` after each.
 
 4. Raise the subtask guard, then check every subtask off with the
    `subtask` op — an unchecked item blocks a `--close` (the refusal
@@ -57,8 +58,7 @@ archive/reopen ([Issues: statuses, transitions, and types](issues.md)).
 
    Expected: the close is refused with `Error: cannot close: 2
    subtask(s) unchecked (use --force to close anyway)` and exit `2`;
-   each toggle prints `<id> subtask N done: "<Sub-step N>"` and a new
-   `version:` line and exits `0`.
+   each toggle prints `<id> subtask N done: "<Sub-step N>"`.
 
 5. Close with a reason, then search the issues scope and confirm the
    archived record is found.
@@ -68,10 +68,9 @@ archive/reopen ([Issues: statuses, transitions, and types](issues.md)).
    nask issue query "Log a bug"
    ```
 
-   Expected: the close prints `<id> Log a bug` and a new `version:` line
-   (exit `0`); the query prints a row with
-   `issues/.archive/closed.jsonl#<id> (archived)` in the `PATH` column
-   (exit `0`).
+   Expected: the close prints `<id> Log a bug`; the query prints a row
+   with `issues/.archive/closed.jsonl#<id> (archived)` in the `PATH`
+   column.
 
 6. Reopen with `--reopen` and the current `--expect-version` token, and
    confirm the live file wins over the retained archive record.
@@ -81,9 +80,8 @@ archive/reopen ([Issues: statuses, transitions, and types](issues.md)).
    nask issue query "Log a bug"
    ```
 
-   Expected: the reopen prints `<id> Log a bug` and a new `version:` line
-   (exit `0`); the query prints the live path
-   `issues/open/<id>-log-a-bug.md` (exit `0`).
+   Expected: the reopen prints `<id> Log a bug`; the query prints the
+   live path `issues/open/<id>-log-a-bug.md`.
 
 ## Scenario 2: write a research note and clear conformance
 
@@ -98,8 +96,8 @@ forms ([Docs: types, templates, and conformance](docs.md)).
    ```
 
    Expected: the created path followed by
-   `key: docs/research/projects/transport-research.md (route: frontmatter)`;
-   exit `0`. `nask doc list` shows the assigned `<doc-id>`.
+   `key: docs/research/projects/transport-research.md (route: frontmatter)`.
+   `nask doc list` shows the assigned `<doc-id>`.
 
 2. Fill the placeholders in the created file and keep every section.
 
@@ -112,8 +110,7 @@ forms ([Docs: types, templates, and conformance](docs.md)).
    nask vault validate
    ```
 
-   Expected: `All 1 notes validated` (exit `0`); `deleted section
-   ["Sources"]` and a new `version:` line (exit `0`); then
+   Expected: `All 1 notes validated`; `deleted section ["Sources"]`; then
    `docs/research/projects/transport-research.md  SECTIONS  error  0:0  missing required section: \`Sources\``
    and exit `1`.
 
@@ -129,9 +126,8 @@ forms ([Docs: types, templates, and conformance](docs.md)).
 
    Expected: the doctor backfills `### Sources`, reports the empty
    `Sources` warning, and exits `1`; the line insert prints `inserted
-   line(s) after` and a new `version:` line (exit `0`); validation
-   prints `All 1 notes validated` and exits `0`. The leading newline
-   keeps the blank line MD022 expects below the heading.
+   line(s) after`; validation prints `All 1 notes validated`. The leading
+   newline keeps the blank line MD022 expects below the heading.
 
 5. Link the deciding issue from `## Related` as a wikilink and confirm
    with the `--mode slice --section` read view.
@@ -142,11 +138,10 @@ forms ([Docs: types, templates, and conformance](docs.md)).
    nask read <doc-id> --mode slice --section "Related" --all
    ```
 
-   Expected: issue creation prints `<issue-id> Pick the transport`
-   (exit `0`); the related add prints `added issue entry: -
-   [[<issue-id>]]` and a new `version:` line (exit `0`); the slice
+   Expected: issue creation prints `<issue-id> Pick the transport`; the
+   related add prints `added issue entry: - [[<issue-id>]]`; the slice
    prints the section map and the `--- slice ---` lines containing
-   `- [[<issue-id>]]` (exit `0`).
+   `- [[<issue-id>]]`.
 
 ## Scenario 3: surgical edit with anchor-first line surgery
 
@@ -161,10 +156,9 @@ recovery ([Editing: batches, line surgery, and tokens](editing.md)).
    nask read <doc-id> --mode full
    ```
 
-   Expected: the create prints the created path and key (exit `0`);
-   `nask doc list` shows `<doc-id>` as the `ID`; the read prints the
-   numbered lines with their `section:` paths and the `version:` token
-   (exit `0`).
+   Expected: the create prints the created path and key; `nask doc list`
+   shows `<doc-id>` as the `ID`; the read prints the numbered lines with
+   their `section:` paths and the `version:` token.
 
 2. Send a `line_replace` op whose anchor appears twice; observe the
    error listing candidate lines.
@@ -183,7 +177,7 @@ recovery ([Editing: batches, line surgery, and tokens](editing.md)).
    nask doc line replace <doc-id> --anchor '<Question 1>' --expect-version <token> -- "- Which transport is fastest? — it decides the rollout."
    ```
 
-   Expected: `replaced line` and a new `version:` line; exit `0`.
+   Expected: `replaced line`.
 
 4. Validate.
 
@@ -191,7 +185,7 @@ recovery ([Editing: batches, line surgery, and tokens](editing.md)).
    nask vault validate
    ```
 
-   Expected: `All 1 notes validated`; exit `0`.
+   Expected: `All 1 notes validated`.
 
 ## See also
 
