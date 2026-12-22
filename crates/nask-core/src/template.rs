@@ -84,8 +84,14 @@ use crate::vault::Vault;
 #[allow(clippy::module_name_repetitions)]
 pub enum TemplateError {
     /// No user template and no built-in template with this name.
-    #[error("template not found: {0}")]
-    NotFound(String),
+    #[error("template not found: {name} (valid: {valid})")]
+    NotFound {
+        /// The rejected template name.
+        name: String,
+        /// The comma-joined sorted valid template names for the side, or
+        /// `(none)` when the side has none.
+        valid: String,
+    },
     /// The template name is not a single normal path segment: empty,
     /// `.`, `..`, or containing `/`, `\`, `:`, or NUL.
     #[error(
@@ -523,7 +529,7 @@ pub fn resolve_template(vault: &Vault, template_name: &str) -> Result<String, Te
         vault,
         template_name,
         user_doc_template_path,
-        BUILTIN_TEMPLATES,
+        TemplateSide::Docs,
     )
 }
 
@@ -546,11 +552,11 @@ pub fn resolve_issue_template(vault: &Vault, template_name: &str) -> Result<Stri
         vault,
         template_name,
         user_issue_template_path,
-        BUILTIN_ISSUE_TEMPLATES,
+        TemplateSide::Issues,
     )
 }
 
-/// Shared lookup: user override first, then the given built-in table.
+/// Shared lookup: user override first, then the side's built-in table.
 /// The `disabled_templates:` list is validated EAGERLY, before the user
 /// shadow is consulted: an unknown name in the list is a
 /// loud config error whether or not a shadow exists — a lazy check would
@@ -563,7 +569,7 @@ fn resolve_from(
     vault: &Vault,
     template_name: &str,
     user_path: fn(&Vault, &str) -> Result<PathBuf, TemplateError>,
-    builtins: &[(&str, &str)],
+    side: TemplateSide,
 ) -> Result<String, TemplateError> {
     validate_template_name(template_name)?;
     // Eager config validation: parsed and checked before the shadow —
@@ -574,13 +580,35 @@ fn resolve_from(
         return fs::read_to_string(user_path).map_err(TemplateError::Io);
     }
     if disabled.iter().any(|name| name == template_name) {
-        return Err(TemplateError::NotFound(template_name.to_string()));
+        return Err(not_found(vault, side, template_name)?);
     }
-    builtins
+    match side
+        .builtin_templates()
         .iter()
         .find(|(name, _)| *name == template_name)
-        .map(|(_, source)| (*source).to_string())
-        .ok_or_else(|| TemplateError::NotFound(template_name.to_string()))
+    {
+        Some((_, source)) => Ok((*source).to_string()),
+        None => Err(not_found(vault, side, template_name)?),
+    }
+}
+
+/// Build a [`TemplateError::NotFound`] for `name` on `side`, listing the
+/// side's currently valid template names.
+fn not_found(
+    vault: &Vault,
+    side: TemplateSide,
+    name: &str,
+) -> Result<TemplateError, TemplateError> {
+    let valid = crate::resources::template_resource_names(vault, side)?;
+    let valid = if valid.is_empty() {
+        "(none)".to_string()
+    } else {
+        valid.join(", ")
+    };
+    Ok(TemplateError::NotFound {
+        name: name.to_string(),
+        valid,
+    })
 }
 
 /// The user doc-template path for `template_name`

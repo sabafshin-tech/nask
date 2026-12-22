@@ -22,6 +22,7 @@
     reason = "tests exercise failure paths and expect freely"
 )]
 
+use std::fmt::Write as _;
 use std::fs;
 
 use nask_core::doc;
@@ -48,6 +49,19 @@ fn bare_vault(dir: &std::path::Path) -> Vault {
         root: dir.to_path_buf(),
         prefix: "NASK".to_string(),
         paths: PathsConfig::default(),
+    }
+}
+
+/// The expected sorted valid-template list rendered as the error's
+/// list segment (`(none)` when empty).
+fn expected_valid_list(names: impl IntoIterator<Item = String>) -> String {
+    let mut names: Vec<String> = names.into_iter().collect();
+    names.sort();
+    names.dedup();
+    if names.is_empty() {
+        "(none)".to_string()
+    } else {
+        names.join(", ")
     }
 }
 
@@ -219,7 +233,7 @@ fn decision_adr_issue_template_is_removed() {
     let vault = bare_vault(&dir);
     assert!(matches!(
         template::resolve_issue_template(&vault, "decision-adr"),
-        Err(TemplateError::NotFound(_))
+        Err(TemplateError::NotFound { .. })
     ));
     fs::remove_dir_all(&dir).ok();
 }
@@ -348,7 +362,7 @@ fn legacy_issue_template_names_error_with_not_found() {
         assert!(
             matches!(
                 template::resolve_issue_template(&vault, legacy),
-                Err(TemplateError::NotFound(_))
+                Err(TemplateError::NotFound { .. })
             ),
             "{legacy} must not resolve to an issue template anymore"
         );
@@ -368,7 +382,7 @@ fn dropped_type_adjacent_templates_resolve_not_found() {
         assert!(
             matches!(
                 template::resolve_issue_template(&vault, dropped),
-                Err(TemplateError::NotFound(_))
+                Err(TemplateError::NotFound { .. })
             ),
             "{dropped} must not resolve to a bundled body anymore"
         );
@@ -675,9 +689,76 @@ fn ctx_includes_short_created_date() {
 fn unknown_template_errors_not_found() {
     let dir = temp_dir("unknown");
     let vault = bare_vault(&dir);
+    let valid = expected_valid_list(
+        template::builtin_doc_template_names()
+            .into_iter()
+            .map(str::to_string),
+    );
     match template::resolve_template(&vault, "nope") {
-        Err(TemplateError::NotFound(name)) => assert_eq!(name, "nope"),
+        Err(TemplateError::NotFound { name, valid }) => {
+            assert_eq!(name, "nope");
+            assert_eq!(
+                valid,
+                expected_valid_list(
+                    template::builtin_doc_template_names()
+                        .into_iter()
+                        .map(str::to_string)
+                )
+            );
+        }
         other => panic!("expected NotFound, got {other:?}"),
+    }
+    let err = template::resolve_template(&vault, "nope").expect_err("unknown doc template");
+    assert_eq!(
+        err.to_string(),
+        format!("template not found: nope (valid: {valid})")
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn unknown_issue_template_lists_enabled_builtins_and_shadows() {
+    let dir = temp_dir("unknown-issue-valid");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    write_nask_yaml(&dir, "disabled_templates:\n  - chore\n");
+    fs::create_dir_all(dir.join(".nask/templates/issues")).unwrap();
+    fs::write(
+        dir.join(".nask/templates/issues/custom-issue.md"),
+        "Custom body\n",
+    )
+    .unwrap();
+
+    let mut expected: Vec<String> = template::builtin_issue_template_names()
+        .into_iter()
+        .filter(|name| *name != "chore")
+        .map(str::to_string)
+        .collect();
+    expected.push("custom-issue".to_string());
+    let valid = expected_valid_list(expected);
+    let err = template::resolve_issue_template(&vault, "nope").expect_err("unknown issue template");
+    assert_eq!(
+        err.to_string(),
+        format!("template not found: nope (valid: {valid})")
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn unknown_issue_template_reports_none_when_no_template_names_remain() {
+    let dir = temp_dir("unknown-issue-none");
+    let vault = Vault::init(&dir, "NASK").unwrap();
+    let mut disabled = String::from("disabled_templates:\n");
+    for name in template::builtin_issue_template_names() {
+        writeln!(disabled, "  - {name}").expect("writing to a String cannot fail");
+    }
+    write_nask_yaml(&dir, &disabled);
+    for name in ["nope", "task"] {
+        let err = template::resolve_issue_template(&vault, name)
+            .expect_err("no issue template names remain");
+        assert_eq!(
+            err.to_string(),
+            format!("template not found: {name} (valid: (none))")
+        );
     }
     fs::remove_dir_all(&dir).ok();
 }
@@ -741,7 +822,7 @@ fn doc_shadow_never_resolves_from_issue_registry() {
         "---\nseverity: \"\"\n---\n\n# Incident\n"
     );
     match template::resolve_issue_template(&vault, "incident") {
-        Err(TemplateError::NotFound(name)) => assert_eq!(name, "incident"),
+        Err(TemplateError::NotFound { name, .. }) => assert_eq!(name, "incident"),
         other => panic!("doc shadow must not resolve on the issue side, got {other:?}"),
     }
     fs::remove_dir_all(&dir).ok();
@@ -765,7 +846,7 @@ fn issue_side_template_never_resolves_for_docs() {
         "Custom epic body\n"
     );
     match template::resolve_template(&vault, "epic") {
-        Err(TemplateError::NotFound(name)) => assert_eq!(name, "epic"),
+        Err(TemplateError::NotFound { name, .. }) => assert_eq!(name, "epic"),
         other => panic!("issue-side template must not resolve for docs, got {other:?}"),
     }
     fs::remove_dir_all(&dir).ok();
@@ -1219,7 +1300,7 @@ fn issue_doc_template_is_dropped() {
     );
     assert!(matches!(
         template::resolve_template(&vault, "issue"),
-        Err(TemplateError::NotFound(_))
+        Err(TemplateError::NotFound { .. })
     ));
     // The issue tracker keeps its per-type body templates.
     assert!(template::resolve_issue_template(&vault, "task").is_ok());
@@ -1433,11 +1514,11 @@ fn bug_report_doc_type_is_retired() {
     let vault = bare_vault(&dir);
     assert!(matches!(
         template::resolve_template(&vault, "bug-report"),
-        Err(TemplateError::NotFound(_))
+        Err(TemplateError::NotFound { .. })
     ));
     assert!(matches!(
         template::resolve_issue_template(&vault, "bug-report"),
-        Err(TemplateError::NotFound(_))
+        Err(TemplateError::NotFound { .. })
     ));
     // The issue template name stays `bug` and resolves to its body.
     let bug = template::resolve_issue_template(&vault, "bug").expect("bug issue template resolves");
@@ -1503,7 +1584,7 @@ fn retired_bug_report_resource_is_absent_without_a_shadow() {
     let vault = Vault::init(&dir, "NASK").unwrap();
     assert!(matches!(
         template::resolve_template(&vault, "bug-report"),
-        Err(TemplateError::NotFound(_))
+        Err(TemplateError::NotFound { .. })
     ));
     let doc_names =
         nask_core::resources::template_resource_names(&vault, template::TemplateSide::Docs)
@@ -2538,7 +2619,22 @@ fn disabled_template_hides_builtin() {
     write_nask_yaml(&dir, "disabled_templates:\n  - adr\n");
 
     match template::resolve_template(&vault, "adr") {
-        Err(TemplateError::NotFound(name)) => assert_eq!(name, "adr"),
+        Err(TemplateError::NotFound { name, valid }) => {
+            assert_eq!(name, "adr");
+            assert!(
+                !valid.split(", ").any(|name| name == "adr"),
+                "disabled template must be excluded from the valid list: {valid}"
+            );
+            assert_eq!(
+                valid,
+                expected_valid_list(
+                    template::builtin_doc_template_names()
+                        .into_iter()
+                        .filter(|name| *name != "adr")
+                        .map(str::to_string)
+                )
+            );
+        }
         other => panic!("expected NotFound for disabled template, got {other:?}"),
     }
     // doc create with the disabled type fails with the template error.
@@ -2578,7 +2674,7 @@ fn disabled_issue_template_hidden_from_issue_create() {
     write_nask_yaml(&dir, "disabled_templates:\n  - task\n");
 
     match template::resolve_issue_template(&vault, "task") {
-        Err(TemplateError::NotFound(name)) => assert_eq!(name, "task"),
+        Err(TemplateError::NotFound { name, .. }) => assert_eq!(name, "task"),
         other => panic!("expected NotFound, got {other:?}"),
     }
     assert!(

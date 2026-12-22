@@ -75,11 +75,21 @@ machine for that type; they are configured in the `types:` map of
 ## Creating and updating issues
 
 `issue_create` takes the type, a birth-state priority and labels, and
-an optional parent. A bundled template named after a declared type
-infers that type (`--template epic` creates an `epic`); an explicit
-type always wins, and every other template shapes only the body. The
-bundled issue templates are `task`, `bug`, `feature`, `sub-issue`,
-`epic`, `chore`, `qa-review`, and `security-review`.
+an optional parent. Type and template are independent: `--type` sets the
+issue's type and `--template` renders its body. A template named after a
+declared type infers that type when `--type` is omitted (`--template epic`
+creates an `epic`); an explicit `--type` overrides the inferred type
+while the template still renders (`--type bug --template epic` creates
+type `bug` with the epic body); a template not named after a declared
+type shapes only the body and leaves the type at the vault default.
+Without `--template` the body is empty unless `--body-file` is given:
+`--type epic` alone creates a bare epic, `--type epic --template epic`
+creates an epic with its filled body, and `--template epic` creates the
+same filled epic in one flag. Unlike `doc create --type adr`, which
+renders the `adr` type's template skeleton, `issue create --type epic`
+does not select a template. The bundled issue templates are `task`,
+`bug`, `feature`, `sub-issue`, `epic`, `chore`, `qa-review`, and
+`security-review`.
 
 `issue_update` changes type, status, priority, labels, parent, close,
 and reopen, and it carries the `subtask` op for `## Subtasks`

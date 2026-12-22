@@ -6031,10 +6031,15 @@ fn issue_create_with_template_uses_bundled_template() {
         .output()
         .unwrap();
     assert!(!missing.status.success());
+    let stderr = String::from_utf8_lossy(&missing.stderr);
+    let mut valid = nask_core::template::builtin_issue_template_names();
+    valid.sort_unstable();
     assert!(
-        String::from_utf8_lossy(&missing.stderr).contains("template not found: nope"),
-        "{}",
-        String::from_utf8_lossy(&missing.stderr)
+        stderr.contains(&format!(
+            "template not found: nope (valid: {})",
+            valid.join(", ")
+        )),
+        "{stderr}"
     );
     fs::remove_dir_all(&dir).ok();
 }
@@ -13578,7 +13583,21 @@ fn issue_create_help_mentions_builtin_templates_without_third_party_names() {
     let out = nask().args(["issue", "create", "--help"]).output().unwrap();
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout);
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(text.contains("Built-in templates"), "{text}");
+    let listing = nask_core::template::builtin_issue_template_names().join(", ");
+    assert!(
+        normalized.contains(&listing),
+        "issue create --help must list every built-in issue template in registry order: {text}"
+    );
+    assert!(
+        normalized.contains("nask://guide/issues"),
+        "issue create --help must point at the issues guide: {text}"
+    );
+    assert!(
+        normalized.contains("nask://template/issues/{name}"),
+        "issue create --help must point at the side-scoped template resources: {text}"
+    );
     // Third-party tool names must not leak into user-facing help. The
     // names are spelled with escapes so this test file itself stays clean
     // for the shipped-content grep.

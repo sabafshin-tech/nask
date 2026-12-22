@@ -9301,6 +9301,14 @@ async fn issue_create_tool_description_has_no_third_party_names() -> anyhow::Res
         .find(|tool| tool.name == "issue_create")
         .expect("issue_create tool");
     let description = tool.description.as_deref().unwrap_or_default().to_string();
+    let schema = serde_json::to_value(&tool.input_schema).expect("issue_create schema");
+    let template_description = schema["properties"]["template"]["description"]
+        .as_str()
+        .expect("template property description");
+    let template_normalized = template_description
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     // The template argument must be described generically — no third-party
     // tool names in user-facing tool metadata.
     assert!(
@@ -9308,8 +9316,27 @@ async fn issue_create_tool_description_has_no_third_party_names() -> anyhow::Res
         "issue_create description names third-party tooling: {description}"
     );
     assert!(
-        description.contains("Built-in templates") || description.contains("bundled"),
+        description.contains("bundled"),
         "issue_create description must mention built-in templates generically: {description}"
+    );
+    assert!(
+        description.contains("nask://guide/issues"),
+        "issue_create description must point at the issues guide: {description}"
+    );
+    let listing = nask_core::template::builtin_issue_template_names().join(", ");
+    assert!(
+        template_normalized.contains(&listing),
+        "issue_create template description must list every built-in issue template in registry \
+         order: {template_description}"
+    );
+    assert!(
+        template_description.contains("nask://guide/issues"),
+        "issue_create template description must point at the issues guide: {template_description}"
+    );
+    assert!(
+        template_description.contains("nask://template/issues/{name}"),
+        "issue_create template description must point at side-scoped template resources: \
+         {template_description}"
     );
     teardown(server_handle, client).await;
     Ok(())
@@ -12906,7 +12933,15 @@ async fn issue_create_template_cannot_see_doc_side_shadow() -> anyhow::Result<()
         first_text(&created)
     );
     let message = first_text(&created);
-    assert!(message.contains("template not found"), "{message}");
+    let mut valid = nask_core::template::builtin_issue_template_names();
+    valid.sort_unstable();
+    assert!(
+        message.contains(&format!(
+            "template not found: incident (valid: {})",
+            valid.join(", ")
+        )),
+        "{message}"
+    );
 
     teardown(server_handle, client).await;
     Ok(())

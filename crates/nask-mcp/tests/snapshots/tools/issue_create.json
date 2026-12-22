@@ -5,7 +5,7 @@
     "openWorldHint": false,
     "readOnlyHint": false
   },
-  "description": "Create an issue under issues/ from a bundled template or an explicit body, with type, parent, birth-state priority, and labels. Details: nask://guide/issues.",
+  "description": "Create an issue under issues/ from a bundled template or an explicit body, with type, parent, birth-state priority, and labels. Type and template are independent: a template named after a declared type infers that type when `issue_type` is omitted (`template: \"epic\"` creates type `epic`); an explicit `issue_type` overrides the inferred type while the template still renders; omitting `template` leaves the body empty unless `body` is given (`issue_type: \"epic\"` alone creates a bare epic; add `template: \"epic\"` for a filled typed body). Details: nask://guide/issues.",
   "inputSchema": {
     "$defs": {
       "Priority": {
@@ -61,7 +61,7 @@
       },
       "issue_type": {
         "default": null,
-        "description": "Issue type (one of the vault's configured `types:`; defaults to\nthe type inferred from the template name when that name is a\ndeclared type, else the vault default, `task`). An explicit value\nalways wins. Unknown types error listing the valid types.",
+        "description": "Issue type (one of the vault's configured `types:`; defaults to\nthe type inferred from the `template` name when that name is a\ndeclared type, else the vault default, `task`). `issue_type` sets\nthe type only and does not select a template (`doc_create`'s\n`doc_type` selects the template to render; `issue_type` does\nnot): an explicit value overrides the inferred type while\n`template` still renders the body, so `issue_type: \"epic\"` alone\ncreates a bare epic and `issue_type: \"epic\"` with\n`template: \"epic\"` creates a filled typed body. Unknown types\nerror listing the valid types.",
         "type": [
           "string",
           "null"
@@ -113,7 +113,7 @@
       },
       "template": {
         "default": null,
-        "description": "Optional bundled issue template (Built-in templates: task, epic,\nbug, ...) or a user override in `.nask/templates/issues/`;\nmutually exclusive with `body`. A template named after a declared\ntype infers that type; an explicit `issue_type` always wins.\nUnknown names error loudly.",
+        "description": "Optional bundled issue template (Built-in templates: task, bug,\nfeature, sub-issue, epic, chore, qa-review, security-review;\nserved at `nask://template/issues/{name}`, guide at\n`nask://guide/issues`) or a user override in\n`.nask/templates/issues/`; mutually exclusive with `body`.\n`template` selects the body only and is independent of\n`issue_type`: a template named after a declared type infers that\ntype when `issue_type` is omitted (`template: \"epic\"` creates type\n`epic`); an explicit `issue_type` overrides the inferred type\nwhile the template still renders; a template not named after a\ndeclared type leaves the type at the vault default. Omitting\n`template` leaves the body empty unless `body` is given\n(`issue_type: \"epic\"` alone creates a bare epic; add\n`template: \"epic\"` for a filled typed body). Unknown names error\nloudly.",
         "type": [
           "string",
           "null"
