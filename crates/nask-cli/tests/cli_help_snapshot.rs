@@ -195,9 +195,10 @@ const VAULT_PATHS: &[&[&str]] = &[
     &["vault", "doctor", "fix"],
 ];
 
-/// Render one subtree the way the live binary renders `nask <path> --help`.
+/// Render one subtree the way the live binary renders `nask <path> --help`
+/// at the pinned 100-column width.
 fn render_help(path: &[&str]) -> String {
-    let mut node = nask::cli_command().max_term_width(100);
+    let mut node = nask::cli_command().term_width(100);
     let mut bin_name = String::from("nask");
     for segment in path {
         // Build this level lazily as the parser does before descending, so
@@ -226,7 +227,10 @@ fn render_help(path: &[&str]) -> String {
 fn compose(label: &str, paths: &[&[&str]]) -> String {
     let mut out = String::new();
     writeln!(out, "# Frozen porcelain grammars — {label}").expect("write to String cannot fail");
-    out.push_str("# Rendered clap long help; regenerate ONLY deliberately with\n");
+    out.push_str(
+        "# Rendered live clap --help selection (long help when present, short help otherwise);\n",
+    );
+    out.push_str("# regenerate ONLY deliberately with\n");
     out.push_str("# UPDATE_SNAPSHOTS=1 cargo test -p nask --test cli_help_snapshot\n\n");
     for path in paths {
         writeln!(out, "===== nask {} =====", path.join(" ")).expect("write to String cannot fail");
@@ -486,6 +490,8 @@ fn live_help_matches_every_frozen_path() {
             let output = std::process::Command::new(env!("CARGO_BIN_EXE_nask"))
                 .current_dir(std::env::temp_dir())
                 .env_remove("NASK_VAULT")
+                .env_remove("COLUMNS")
+                .env_remove("LINES")
                 .args(*path)
                 .arg("--help")
                 .output()

@@ -1,5 +1,6 @@
 # Frozen porcelain grammars — frontmatter family
-# Rendered clap long help; regenerate ONLY deliberately with
+# Rendered live clap --help selection (long help when present, short help otherwise);
+# regenerate ONLY deliberately with
 # UPDATE_SNAPSHOTS=1 cargo test -p nask --test cli_help_snapshot
 
 ===== nask doc frontmatter =====
