@@ -12152,13 +12152,25 @@ async fn resources_listed_and_readable() -> anyhow::Result<()> {
     assert_eq!(dsl.ttl_ms, None);
     assert_eq!(doc_types.ttl_ms, None);
 
-    // Templates are advertised and readable, rendered with an empty context.
+    // Templates are advertised per side and readable, rendered with an
+    // empty context.
     let templates = client.list_all_resource_templates().await?;
-    assert_eq!(templates.len(), 1);
-    assert_eq!(templates[0].uri_template, "nask://template/{name}");
+    assert_eq!(templates.len(), 2);
+    assert_eq!(templates[0].uri_template, "nask://template/docs/{name}");
+    assert_eq!(templates[0].name, "Doc template");
+    assert_eq!(
+        templates[0].description.as_deref(),
+        Some("A built-in or user doc-side template, rendered with an empty context.")
+    );
+    assert_eq!(templates[1].uri_template, "nask://template/issues/{name}");
+    assert_eq!(templates[1].name, "Issue template");
+    assert_eq!(
+        templates[1].description.as_deref(),
+        Some("A built-in or user issue-side template, rendered with an empty context.")
+    );
 
     let adr = client
-        .read_resource(ReadResourceRequestParams::new("nask://template/adr"))
+        .read_resource(ReadResourceRequestParams::new("nask://template/docs/adr"))
         .await?;
     let adr_text = match &adr.contents[0] {
         ResourceContents::TextResourceContents { text, .. } => text.clone(),
@@ -12167,7 +12179,9 @@ async fn resources_listed_and_readable() -> anyhow::Result<()> {
     assert!(adr_text.contains("### Context"), "{adr_text}");
     // A bundled doc template is a concrete resource too.
     let runbook = client
-        .read_resource(ReadResourceRequestParams::new("nask://template/runbook"))
+        .read_resource(ReadResourceRequestParams::new(
+            "nask://template/docs/runbook",
+        ))
         .await?;
     let runbook_text = match &runbook.contents[0] {
         ResourceContents::TextResourceContents { text, .. } => text.clone(),
@@ -12179,7 +12193,9 @@ async fn resources_listed_and_readable() -> anyhow::Result<()> {
     );
     // Issue-side templates are concrete resources too.
     let epic = client
-        .read_resource(ReadResourceRequestParams::new("nask://template/epic"))
+        .read_resource(ReadResourceRequestParams::new(
+            "nask://template/issues/epic",
+        ))
         .await?;
     let epic_text = match &epic.contents[0] {
         ResourceContents::TextResourceContents { text, .. } => text.clone(),
@@ -12187,9 +12203,10 @@ async fn resources_listed_and_readable() -> anyhow::Result<()> {
     };
     assert!(epic_text.contains("### Definition of Done"), "{epic_text}");
 
-    // An unknown template is a protocol-level error, not a tool error.
+    // An unknown name on a valid side is a protocol-level error, not a
+    // tool error.
     let missing = client
-        .read_resource(ReadResourceRequestParams::new("nask://template/nope"))
+        .read_resource(ReadResourceRequestParams::new("nask://template/docs/nope"))
         .await;
     assert!(matches!(missing, Err(ServiceError::McpError(_))));
 
@@ -12432,17 +12449,42 @@ async fn listing_entries_carry_title_mime_type_and_annotations() -> anyhow::Resu
         "the later page ranks below the index"
     );
 
-    // Templates are markdown too; the effective schema stays YAML.
-    let template = listed
-        .resources
-        .iter()
-        .find(|resource| resource.uri.starts_with("nask://template/"))
-        .expect("a concrete template entry");
+    // Templates are side-scoped markdown with side titles and no protocol
+    // annotations.
+    let doc_template = find("nask://template/docs/adr");
+    assert_eq!(doc_template.name, "Doc template: adr");
     assert_eq!(
-        template.mime_type.as_deref(),
-        Some("text/markdown"),
-        "{template:?}"
+        doc_template.title.as_deref(),
+        Some("Doc template: adr"),
+        "{doc_template:?}"
     );
+    assert_eq!(
+        doc_template.description.as_deref(),
+        Some("A built-in or user doc-side template, rendered with an empty context.")
+    );
+    assert_eq!(
+        doc_template.mime_type.as_deref(),
+        Some("text/markdown"),
+        "{doc_template:?}"
+    );
+    assert!(doc_template.annotations.is_none(), "{doc_template:?}");
+    let issue_template = find("nask://template/issues/epic");
+    assert_eq!(issue_template.name, "Issue template: epic");
+    assert_eq!(
+        issue_template.title.as_deref(),
+        Some("Issue template: epic"),
+        "{issue_template:?}"
+    );
+    assert_eq!(
+        issue_template.description.as_deref(),
+        Some("A built-in or user issue-side template, rendered with an empty context.")
+    );
+    assert_eq!(
+        issue_template.mime_type.as_deref(),
+        Some("text/markdown"),
+        "{issue_template:?}"
+    );
+    assert!(issue_template.annotations.is_none(), "{issue_template:?}");
     assert_eq!(
         find("nask://schema").mime_type.as_deref(),
         Some("application/yaml")
@@ -12453,19 +12495,25 @@ async fn listing_entries_carry_title_mime_type_and_annotations() -> anyhow::Resu
 }
 
 /// The declared `completions`
-/// capability answers `ref/resource` requests — the advertised template
-/// variable completes to this vault's live template names, and any other
-/// `nask://` reference completes against the served resource URIs
-/// (page names included). Values are prefix-filtered by the partial
-/// input and capped at the protocol's 100-value maximum.
+/// capability answers `ref/resource` requests — each advertised template
+/// reference completes its `name` variable with that side's live
+/// template names, and any other `nask://` reference completes against
+/// the served resource URIs (page names included). Values are
+/// prefix-filtered by the partial input and capped at the protocol's
+/// 100-value maximum.
 #[tokio::test]
 async fn completions_serve_template_and_page_names() -> anyhow::Result<()> {
     let root = temp_vault("completions");
     let vault = Vault::init(&root, "TEST")?;
-    // A user shadow makes the template-name completion vault-aware.
+    // User shadows on both sides make template-name completion vault-aware.
     fs::create_dir_all(root.join(".nask/templates/docs/custom"))?;
     fs::write(
         root.join(".nask/templates/docs/custom/custom.md"),
+        "# {{ title }}\n",
+    )?;
+    fs::create_dir_all(root.join(".nask/templates/issues"))?;
+    fs::write(
+        root.join(".nask/templates/issues/epic.md"),
         "# {{ title }}\n",
     )?;
     let (server_handle, client) = spawn_server(vault).await;
@@ -12481,24 +12529,64 @@ async fn completions_serve_template_and_page_names() -> anyhow::Result<()> {
         "the server declares completions: {capabilities:?}"
     );
 
-    // 1) The advertised template variable completes to this vault's names.
-    let all = client
+    // 1) Each advertised template variable completes to its own side's names.
+    let docs = client
         .peer()
-        .complete_resource_argument("nask://template/{name}", "name", "", None)
+        .complete_resource_argument("nask://template/docs/{name}", "name", "", None)
         .await?;
-    assert!(all.values.contains(&"custom".to_string()), "{all:?}");
-    assert!(all.values.contains(&"adr".to_string()), "{all:?}");
-    assert!(all.values.len() <= 100, "{all:?}");
-    assert_eq!(all.has_more, Some(false), "{all:?}");
+    assert!(docs.values.contains(&"custom".to_string()), "{docs:?}");
+    assert!(docs.values.contains(&"adr".to_string()), "{docs:?}");
+    assert!(!docs.values.contains(&"task".to_string()), "{docs:?}");
+    assert!(!docs.values.contains(&"epic".to_string()), "{docs:?}");
+    assert!(docs.values.len() <= 100, "{docs:?}");
+    assert_eq!(docs.has_more, Some(false), "{docs:?}");
+
+    let issues = client
+        .peer()
+        .complete_resource_argument("nask://template/issues/{name}", "name", "", None)
+        .await?;
+    assert!(issues.values.contains(&"epic".to_string()), "{issues:?}");
+    assert!(issues.values.contains(&"bug".to_string()), "{issues:?}");
+    assert!(!issues.values.contains(&"custom".to_string()), "{issues:?}");
+    assert!(!issues.values.contains(&"adr".to_string()), "{issues:?}");
+    assert!(issues.values.len() <= 100, "{issues:?}");
+    assert_eq!(issues.has_more, Some(false), "{issues:?}");
 
     // 2) The client's typed prefix filters the set.
     let filtered = client
         .peer()
-        .complete_resource_argument("nask://template/{name}", "name", "cu", None)
+        .complete_resource_argument("nask://template/docs/{name}", "name", "cu", None)
         .await?;
     assert_eq!(filtered.values, vec!["custom".to_string()], "{filtered:?}");
+    let filtered_issues = client
+        .peer()
+        .complete_resource_argument("nask://template/issues/{name}", "name", "ep", None)
+        .await?;
+    assert_eq!(
+        filtered_issues.values,
+        vec!["epic".to_string()],
+        "{filtered_issues:?}"
+    );
 
-    // 3) Page names complete against the served URIs.
+    // 3) Retired, unknown-side, and wrong-argument template references
+    // complete to nothing.
+    for (uri_template, argument) in [
+        ("nask://template/{name}", "name"),
+        ("nask://template/foo/{name}", "name"),
+        ("nask://template/docs/{name}", "other"),
+        ("nask://template/{name}", "uri"),
+    ] {
+        let empty = client
+            .peer()
+            .complete_resource_argument(uri_template, argument, "", None)
+            .await?;
+        assert!(
+            empty.values.is_empty(),
+            "{uri_template}/{argument} must complete to nothing: {empty:?}"
+        );
+    }
+
+    // 4) Page names complete against the served URIs.
     let pages = client
         .peer()
         .complete_resource_argument("nask://", "uri", "nask://guide/", None)
@@ -12517,8 +12605,32 @@ async fn completions_serve_template_and_page_names() -> anyhow::Result<()> {
             .all(|value| value.starts_with("nask://guide/")),
         "{pages:?}"
     );
+    let template_uris = client
+        .peer()
+        .complete_resource_argument("nask://", "uri", "nask://template/", None)
+        .await?;
+    assert!(
+        template_uris
+            .values
+            .contains(&"nask://template/docs/adr".to_string()),
+        "{template_uris:?}"
+    );
+    assert!(
+        template_uris
+            .values
+            .contains(&"nask://template/issues/epic".to_string()),
+        "{template_uris:?}"
+    );
+    assert!(
+        template_uris
+            .values
+            .iter()
+            .all(|value| value.starts_with("nask://template/docs/")
+                || value.starts_with("nask://template/issues/")),
+        "{template_uris:?}"
+    );
 
-    // 4) A prompt reference carries no resource suggestions.
+    // 5) A prompt reference carries no resource suggestions.
     let prompts = client
         .peer()
         .complete_prompt_argument("vault_guide", "name", "", None)
@@ -12567,26 +12679,26 @@ async fn resources_list_includes_every_template() -> anyhow::Result<()> {
     );
 
     // Every built-in template — nask core types plus the bundled
-    // doc set and the issue set — is advertised as a concrete resource.
+    // doc set and the issue set — is advertised under its side.
     for (name, _) in nask_core::template::BUILTIN_TEMPLATES {
-        let uri = format!("nask://template/{name}");
+        let uri = format!("nask://template/docs/{name}");
         assert!(uris.contains(&uri), "missing template {name}: {uris:?}");
     }
     // Issue templates (hierarchy set + kept templates).
     for (name, _) in nask_core::template::BUILTIN_ISSUE_TEMPLATES {
-        let uri = format!("nask://template/{name}");
+        let uri = format!("nask://template/issues/{name}");
         assert!(
             uris.contains(&uri),
             "missing issue template {name}: {uris:?}"
         );
     }
-    // User templates from both split dirs are listed.
+    // User templates from both split dirs are listed under their sides.
     assert!(
-        uris.contains(&"nask://template/custom".to_string()),
+        uris.contains(&"nask://template/docs/custom".to_string()),
         "user doc template missing: {uris:?}"
     );
     assert!(
-        uris.contains(&"nask://template/epic".to_string()),
+        uris.contains(&"nask://template/issues/epic".to_string()),
         "user issue template missing: {uris:?}"
     );
     // A legacy flat `.nask/templates/*.md` file is NOT advertised (the
@@ -12597,9 +12709,127 @@ async fn resources_list_includes_every_template() -> anyhow::Result<()> {
         .iter()
         .map(|resource| resource.uri.clone())
         .collect();
+    for uri in [
+        "nask://template/flat",
+        "nask://template/docs/flat",
+        "nask://template/issues/flat",
+    ] {
+        assert!(
+            !uris.contains(&uri.to_string()),
+            "flat template must not be listed as {uri}: {uris:?}"
+        );
+    }
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn colliding_template_names_serve_and_list_per_side() -> anyhow::Result<()> {
+    let root = temp_vault("resource-collision");
+    let vault = Vault::init(&root, "TEST")?;
+    fs::create_dir_all(root.join(".nask/templates/docs/epic"))?;
+    fs::write(
+        root.join(".nask/templates/docs/epic/epic.md"),
+        "DOC-SIDE-EPIC-SHADOW\n",
+    )?;
+    fs::create_dir_all(root.join(".nask/templates/issues"))?;
+    fs::write(
+        root.join(".nask/templates/issues/adr.md"),
+        "ISSUE-SIDE-ADR-SHADOW\n",
+    )?;
+    let (server_handle, client) = spawn_server(vault).await;
+
+    let doc_epic = client
+        .read_resource(ReadResourceRequestParams::new("nask://template/docs/epic"))
+        .await?;
+    let doc_epic_text = match &doc_epic.contents[0] {
+        ResourceContents::TextResourceContents { text, .. } => text.clone(),
+        other => panic!("expected text resource, got {other:?}"),
+    };
+    assert_eq!(doc_epic_text, "DOC-SIDE-EPIC-SHADOW");
+
+    let issue_epic = client
+        .read_resource(ReadResourceRequestParams::new(
+            "nask://template/issues/epic",
+        ))
+        .await?;
+    let issue_epic_text = match &issue_epic.contents[0] {
+        ResourceContents::TextResourceContents { text, .. } => text.clone(),
+        other => panic!("expected text resource, got {other:?}"),
+    };
     assert!(
-        !uris.contains(&"nask://template/flat".to_string()),
-        "flat template must not be listed: {uris:?}"
+        issue_epic_text.contains("### Definition of Done"),
+        "{issue_epic_text}"
+    );
+    assert_ne!(doc_epic_text, issue_epic_text);
+
+    let doc_adr = client
+        .read_resource(ReadResourceRequestParams::new("nask://template/docs/adr"))
+        .await?;
+    let doc_adr_text = match &doc_adr.contents[0] {
+        ResourceContents::TextResourceContents { text, .. } => text.clone(),
+        other => panic!("expected text resource, got {other:?}"),
+    };
+    assert!(doc_adr_text.contains("### Context"), "{doc_adr_text}");
+
+    let issue_adr = client
+        .read_resource(ReadResourceRequestParams::new("nask://template/issues/adr"))
+        .await?;
+    let issue_adr_text = match &issue_adr.contents[0] {
+        ResourceContents::TextResourceContents { text, .. } => text.clone(),
+        other => panic!("expected text resource, got {other:?}"),
+    };
+    assert_eq!(issue_adr_text, "ISSUE-SIDE-ADR-SHADOW");
+
+    let listed = client.list_all_resources().await?;
+    for uri in [
+        "nask://template/docs/epic",
+        "nask://template/issues/epic",
+        "nask://template/docs/adr",
+        "nask://template/issues/adr",
+    ] {
+        let resource = listed
+            .iter()
+            .find(|resource| resource.uri == uri)
+            .unwrap_or_else(|| panic!("listing must carry {uri}"));
+        assert_eq!(
+            resource.mime_type.as_deref(),
+            Some("text/markdown"),
+            "{uri}"
+        );
+    }
+    let doc_epic_listed = listed
+        .iter()
+        .find(|resource| resource.uri == "nask://template/docs/epic")
+        .expect("docs/epic listed");
+    assert_eq!(doc_epic_listed.title.as_deref(), Some("Doc template: epic"));
+    let issue_epic_listed = listed
+        .iter()
+        .find(|resource| resource.uri == "nask://template/issues/epic")
+        .expect("issues/epic listed");
+    assert_eq!(
+        issue_epic_listed.title.as_deref(),
+        Some("Issue template: epic")
+    );
+
+    let docs_completion = client
+        .peer()
+        .complete_resource_argument("nask://template/docs/{name}", "name", "epic", None)
+        .await?;
+    assert_eq!(
+        docs_completion.values,
+        vec!["epic".to_string()],
+        "{docs_completion:?}"
+    );
+    let issues_completion = client
+        .peer()
+        .complete_resource_argument("nask://template/issues/{name}", "name", "epic", None)
+        .await?;
+    assert_eq!(
+        issues_completion.values,
+        vec!["epic".to_string()],
+        "{issues_completion:?}"
     );
 
     teardown(server_handle, client).await;
@@ -12818,21 +13048,21 @@ async fn disabled_templates_hidden_from_resources_unless_shadowed() -> anyhow::R
         .map(|resource| resource.uri.clone())
         .collect();
     assert!(
-        !uris.contains(&"nask://template/decision-log".to_string()),
+        !uris.contains(&"nask://template/docs/decision-log".to_string()),
         "disabled template must not be advertised: {uris:?}"
     );
     assert!(
-        uris.contains(&"nask://template/adr".to_string()),
+        uris.contains(&"nask://template/docs/adr".to_string()),
         "user shadow of a disabled built-in must stay listed: {uris:?}"
     );
     assert!(
-        uris.contains(&"nask://template/doc".to_string()),
+        uris.contains(&"nask://template/docs/doc".to_string()),
         "non-disabled template must stay listed: {uris:?}"
     );
     // Reading the shadow works; reading the unshadowed disabled template
     // errors.
     let shadow = client
-        .read_resource(ReadResourceRequestParams::new("nask://template/adr"))
+        .read_resource(ReadResourceRequestParams::new("nask://template/docs/adr"))
         .await?;
     let shadow_text = match &shadow.contents[0] {
         ResourceContents::TextResourceContents { text, .. } => text.clone(),
@@ -12976,15 +13206,115 @@ async fn missing_resource_is_invalid_params_under_2026_07_28() -> anyhow::Result
     let (server_handle, client) =
         spawn_server(Vault::init(&temp_vault("missing-resource"), "TEST")?).await;
 
+    for uri in [
+        "nask://does-not-exist",
+        "nask://template/docs/",
+        "nask://template/issues/",
+        "nask://template/docs/nope",
+        "nask://template/issues/nope",
+        "nask://template/nope",
+    ] {
+        let error = client
+            .read_resource(ReadResourceRequestParams::new(uri))
+            .await
+            .expect_err("missing resource should error");
+        let data = match error {
+            ServiceError::McpError(data) => data,
+            other => panic!("expected McpError for {uri}, got {other:?}"),
+        };
+        assert_eq!(data.code, ErrorCode::INVALID_PARAMS, "{uri}");
+        assert_eq!(
+            data.data,
+            Some(json!({ "uri": uri })),
+            "{uri}: missing/empty/unknown template errors carry the URI data"
+        );
+    }
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn template_config_error_is_invalid_params_without_data() -> anyhow::Result<()> {
+    let root = temp_vault("template-config-error");
+    let vault = Vault::init(&root, "TEST")?;
+    fs::write(
+        root.join(".nask/nask.yaml"),
+        "version: \"1\"\nprefix: TEST\ndisabled_templates:\n  - nope\n",
+    )?;
+    let (server_handle, client) = spawn_server(vault).await;
+
     let error = client
-        .read_resource(ReadResourceRequestParams::new("nask://does-not-exist"))
+        .read_resource(ReadResourceRequestParams::new("nask://template/docs/adr"))
         .await
-        .expect_err("missing resource should error");
-    let code = match error {
-        ServiceError::McpError(data) => data.code,
-        other => panic!("expected McpError, got: {other:?}"),
+        .expect_err("malformed disabled_templates must error");
+    let data = match error {
+        ServiceError::McpError(data) => data,
+        other => panic!("expected McpError, got {other:?}"),
     };
-    assert_eq!(code, ErrorCode::INVALID_PARAMS);
+    assert_eq!(data.code, ErrorCode::INVALID_PARAMS);
+    assert!(data.data.is_none(), "{:?}", data.data);
+    let message = data.message.to_string();
+    assert!(
+        message.contains("template docs/adr:"),
+        "the error names the side-scoped template: {message}"
+    );
+    assert!(
+        message.contains("disabled_templates"),
+        "the error carries the config failure: {message}"
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn invalid_named_user_templates_are_absent_from_mcp_listing_and_completion()
+-> anyhow::Result<()> {
+    let root = temp_vault("resource-invalid-names");
+    let vault = Vault::init(&root, "TEST")?;
+    fs::create_dir_all(root.join(".nask/templates/docs/a:b"))?;
+    fs::write(
+        root.join(".nask/templates/docs/a:b/a:b.md"),
+        "INVALID-DOC\n",
+    )?;
+    fs::create_dir_all(root.join(".nask/templates/issues"))?;
+    fs::write(
+        root.join(".nask/templates/issues/c:d.md"),
+        "INVALID-ISSUE\n",
+    )?;
+    let (server_handle, client) = spawn_server(vault).await;
+
+    let listed = client.list_all_resources().await?;
+    let uris: Vec<String> = listed.iter().map(|resource| resource.uri.clone()).collect();
+    for uri in ["nask://template/docs/a:b", "nask://template/issues/c:d"] {
+        assert!(!uris.contains(&uri.to_string()), "{uri}: {uris:?}");
+    }
+    let docs = client
+        .peer()
+        .complete_resource_argument("nask://template/docs/{name}", "name", "", None)
+        .await?;
+    assert!(!docs.values.contains(&"a:b".to_string()), "{docs:?}");
+    let issues = client
+        .peer()
+        .complete_resource_argument("nask://template/issues/{name}", "name", "", None)
+        .await?;
+    assert!(!issues.values.contains(&"c:d".to_string()), "{issues:?}");
+    for uri in ["nask://template/docs/a:b", "nask://template/issues/c:d"] {
+        let error = client
+            .read_resource(ReadResourceRequestParams::new(uri))
+            .await
+            .expect_err("invalid template name must be rejected");
+        match error {
+            ServiceError::McpError(data) => assert!(
+                data.message.to_string().contains("unknown resource"),
+                "{uri}: {}",
+                data.message
+            ),
+            other => panic!("expected McpError for {uri}, got {other:?}"),
+        }
+    }
 
     teardown(server_handle, client).await;
     Ok(())
@@ -19545,7 +19875,8 @@ async fn resource_get_reads_every_resource_kind_byte_identical_to_resources_read
         "nask://reference/query-dsl",
         "nask://reference/doc-types",
         "nask://schema",
-        "nask://template/adr",
+        "nask://template/docs/adr",
+        "nask://template/issues/epic",
     ] {
         // The tool read.
         let result = client
@@ -19591,7 +19922,16 @@ async fn resource_get_unknown_uri_is_loud_naming_valid_uris() -> anyhow::Result<
     let (server_handle, client) =
         spawn_server(Vault::init(&temp_vault("resource-get-loud"), "TEST")?).await;
 
-    for uri in ["nask://nope", "nask://template/nope", "nask://template/"] {
+    for uri in [
+        "nask://nope",
+        "nask://template/nope",
+        "nask://template/",
+        "nask://template/foo/nope",
+        "nask://template/docs/",
+        "nask://template/issues/",
+        "nask://template/docs/nope",
+        "nask://template/issues/nope",
+    ] {
         let result = client
             .call_tool(
                 CallToolRequestParams::new("resource_get")
@@ -19605,19 +19945,61 @@ async fn resource_get_unknown_uri_is_loud_naming_valid_uris() -> anyhow::Result<
             "{uri}: the error message must be loud, not empty"
         );
     }
-    // The unknown-family error names the valid URIs (the actionable part).
-    let result = client
+    // The unknown-family and retired-form errors name the valid URIs
+    // (the actionable part), including both side-scoped families.
+    for uri in ["nask://nope", "nask://template/nope", "nask://template/"] {
+        let result = client
+            .call_tool(
+                CallToolRequestParams::new("resource_get")
+                    .with_arguments(args(&json!({ "uri": uri }))),
+            )
+            .await?;
+        let message = first_text(&result);
+        for valid in [
+            "nask://guide",
+            "nask://schema",
+            "nask://template/docs/{name}",
+            "nask://template/issues/{name}",
+        ] {
+            assert!(
+                message.contains(valid),
+                "{uri}: unknown-URI error must name valid URIs; missing {valid}: {message}"
+            );
+        }
+    }
+    // Unknown names on a valid side name that side's valid set; empty
+    // side names report the empty-name error.
+    let unknown_docs = client
         .call_tool(
             CallToolRequestParams::new("resource_get")
-                .with_arguments(args(&json!({ "uri": "nask://nope" }))),
+                .with_arguments(args(&json!({ "uri": "nask://template/docs/nope" }))),
         )
         .await?;
-    let message = first_text(&result);
-    for valid in ["nask://guide", "nask://schema", "nask://template/{name}"] {
-        assert!(
-            message.contains(valid),
-            "unknown-URI error must name valid URIs; missing {valid}: {message}"
-        );
+    let message = first_text(&unknown_docs);
+    assert!(
+        message.contains("unknown docs template: nope; valid docs templates:"),
+        "{message}"
+    );
+    let unknown_issues = client
+        .call_tool(
+            CallToolRequestParams::new("resource_get")
+                .with_arguments(args(&json!({ "uri": "nask://template/issues/nope" }))),
+        )
+        .await?;
+    let message = first_text(&unknown_issues);
+    assert!(
+        message.contains("unknown issues template: nope; valid issues templates:"),
+        "{message}"
+    );
+    for uri in ["nask://template/docs/", "nask://template/issues/"] {
+        let empty = client
+            .call_tool(
+                CallToolRequestParams::new("resource_get")
+                    .with_arguments(args(&json!({ "uri": uri }))),
+            )
+            .await?;
+        let message = first_text(&empty);
+        assert!(message.contains("empty template name"), "{uri}: {message}");
     }
 
     teardown(server_handle, client).await;
@@ -19648,7 +20030,7 @@ async fn resource_get_ttl_fields_gate_on_protocol_version() -> anyhow::Result<()
     assert_eq!(structured["ttl_ms"], 300_000, "{:?}", structured["ttl_ms"]);
     assert_eq!(structured["cache_scope"], "public");
 
-    for uri in ["nask://schema", "nask://template/adr"] {
+    for uri in ["nask://schema", "nask://template/docs/adr"] {
         let result = client_2026
             .call_tool(
                 CallToolRequestParams::new("resource_get")
@@ -19753,7 +20135,8 @@ async fn resource_get_is_always_listed_regardless_of_client_capabilities() -> an
         .expect("the index serves text");
     for uri in [
         "nask://schema",
-        "nask://template/{name}",
+        "nask://template/docs/{name}",
+        "nask://template/issues/{name}",
         "nask://reference/op",
     ] {
         assert!(
@@ -24399,24 +24782,27 @@ async fn resource_reads_reject_invalid_template_names() -> anyhow::Result<()> {
     let absolute = outside.join("secret");
     let absolute = absolute.to_str().expect("scratch path is UTF-8");
     let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
-    let uris = [
-        format!("nask://template/{absolute}"),
-        "nask://template/..".to_string(),
-        "nask://template/.".to_string(),
-        "nask://template/a/b".to_string(),
-        "nask://template/a\\b".to_string(),
-        "nask://template/C:secret".to_string(),
-        "nask://template/a\0b".to_string(),
-    ];
+    let mut uris = Vec::new();
+    for side in ["docs", "issues"] {
+        uris.extend([
+            format!("nask://template/{side}/{absolute}"),
+            format!("nask://template/{side}/.."),
+            format!("nask://template/{side}/."),
+            format!("nask://template/{side}/a/b"),
+            format!("nask://template/{side}/a\\b"),
+            format!("nask://template/{side}/C:secret"),
+            format!("nask://template/{side}/a\0b"),
+        ]);
+    }
     for uri in &uris {
         let read = client
             .read_resource(ReadResourceRequestParams::new(uri.clone()))
             .await
-            .expect_err("resources/read must reject invalid template names");
+            .expect_err("resources/read must reject traversal-shaped template names");
         match read {
             ServiceError::McpError(data) => assert!(
-                data.message.to_string().contains("invalid template name"),
-                "resources/read {uri:?} error must be loud: {}",
+                data.message.to_string().contains("unknown resource"),
+                "resources/read {uri:?} error must be the unknown-resource error: {}",
                 data.message
             ),
             other => panic!("expected McpError for {uri:?}, got {other:?}"),
@@ -24434,7 +24820,7 @@ async fn resource_reads_reject_invalid_template_names() -> anyhow::Result<()> {
         );
         let message = first_text(&tool);
         assert!(
-            message.contains("invalid template name"),
+            message.contains("unknown resource"),
             "resource_get {uri:?} error must be loud: {message}"
         );
         assert!(
@@ -24448,13 +24834,29 @@ async fn resource_reads_reject_invalid_template_names() -> anyhow::Result<()> {
         "DOTTED-DOC-RESOURCE\n",
     )?;
     let dotted = client
-        .read_resource(ReadResourceRequestParams::new("nask://template/v1.2"))
+        .read_resource(ReadResourceRequestParams::new("nask://template/docs/v1.2"))
         .await?;
     let dotted_text = match &dotted.contents[0] {
         ResourceContents::TextResourceContents { text, .. } => text.clone(),
         other => panic!("expected text resource, got {other:?}"),
     };
     assert!(dotted_text.contains("DOTTED-DOC-RESOURCE"), "{dotted_text}");
+    let missing = client
+        .read_resource(ReadResourceRequestParams::new(
+            "nask://template/issues/v1.2",
+        ))
+        .await
+        .expect_err("issues/v1.2 has no shadow");
+    match missing {
+        ServiceError::McpError(data) => assert!(
+            data.message
+                .to_string()
+                .contains("unknown issues template: v1.2"),
+            "{}",
+            data.message
+        ),
+        other => panic!("expected McpError, got {other:?}"),
+    }
     teardown(server_handle, client).await;
     fs::remove_dir_all(&root).ok();
     fs::remove_dir_all(&outside).ok();

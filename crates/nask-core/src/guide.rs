@@ -21,7 +21,8 @@
 //!
 //! Link rules (both directions): the wiki source carries file-relative
 //! links (`./page.md`, `../family/page.md`) and keeps resource-only
-//! state reads (`nask://schema`, `nask://template/{name}`) as inline
+//! state reads (`nask://schema`, `nask://template/docs/{name}`,
+//! `nask://template/issues/{name}`) as inline
 //! code; the resource output carries `nask://` links for every page
 //! reference. A `nask://` markdown link in the wiki source is rejected
 //! by the renderer — the URI form is generated, never authored.
@@ -907,19 +908,28 @@ pub fn valid_uris_message() -> String {
         }
         message.push_str(page.uri);
     }
-    message.push_str(", nask://schema, nask://template/{name}");
+    message.push_str(", nask://schema, nask://template/docs/{name}, nask://template/issues/{name}");
     message
 }
 
 /// True when a `nask://` token names a served target: a registry page,
-/// the effective schema, or a template render.
+/// the effective schema, or a side-scoped template placeholder or
+/// built-in name.
 #[must_use]
 pub fn resolves_nask_token(token: &str) -> bool {
-    token == "nask://schema"
-        || token
-            .strip_prefix("nask://template/")
-            .is_some_and(|name| !name.is_empty())
-        || page_by_uri(token).is_some()
+    if token == "nask://schema" || page_by_uri(token).is_some() {
+        return true;
+    }
+    [
+        ("nask://template/docs/", crate::template::TemplateSide::Docs),
+        (
+            "nask://template/issues/",
+            crate::template::TemplateSide::Issues,
+        ),
+    ]
+    .into_iter()
+    .find_map(|(prefix, side)| token.strip_prefix(prefix).map(|name| (side, name)))
+    .is_some_and(|(side, name)| name == "{name}" || side.is_builtin(name))
 }
 
 /// Every `nask://` token in `text`, in order of appearance. Tokens run

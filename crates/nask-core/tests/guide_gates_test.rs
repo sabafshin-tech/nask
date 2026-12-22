@@ -264,6 +264,40 @@ fn served_bodies_and_shipped_prose_resolve_their_nask_tokens() {
     }
 }
 
+#[test]
+fn template_resource_liveness_is_side_scoped_and_builtin_aware() {
+    for token in [
+        "nask://template/docs/{name}",
+        "nask://template/issues/{name}",
+        "nask://template/docs/adr",
+        "nask://template/issues/epic",
+        "nask://template/docs/meeting",
+    ] {
+        assert!(
+            guide::resolves_nask_token(token),
+            "side-scoped built-in or placeholder token must resolve: {token}"
+        );
+    }
+    for token in [
+        "nask://template/{name}",
+        "nask://template/adr",
+        "nask://template/",
+        "nask://template/docs/",
+        "nask://template/issues/",
+        "nask://template/foo/adr",
+        "nask://template/docs/bug-report",
+        "nask://template/docs/task",
+        "nask://template/issues/adr",
+        "nask://template/docs/nope",
+        "nask://template/docs/a:b",
+    ] {
+        assert!(
+            !guide::resolves_nask_token(token),
+            "non-side-scoped or unknown token must not resolve: {token}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Config-key drift
 // ---------------------------------------------------------------------------

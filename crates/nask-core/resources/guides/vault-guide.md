@@ -92,6 +92,7 @@ discovered from the working directory at server start.
 ## See also
 
 - `nask://schema` — the effective doc-type schema of this vault.
-- `nask://template/{name}` — a rendered template skeleton.
+- `nask://template/docs/{name}` — a rendered doc template skeleton.
+- `nask://template/issues/{name}` — a rendered issue-body template skeleton.
 - `resource_get` — fetch any served resource by URI; the CLI face is
   `nask resource get <uri>`.

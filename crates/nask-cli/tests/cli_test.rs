@@ -25940,7 +25940,7 @@ fn resource_get_serves_schema_template_dsl_and_doc_types() {
 
     let adr = nask()
         .current_dir(&dir)
-        .args(["resource", "get", "nask://template/adr"])
+        .args(["resource", "get", "nask://template/docs/adr"])
         .output()
         .unwrap();
     assert!(
@@ -25950,6 +25950,19 @@ fn resource_get_serves_schema_template_dsl_and_doc_types() {
     );
     let adr_text = String::from_utf8_lossy(&adr.stdout);
     assert!(adr_text.contains("### Context"), "{adr_text}");
+
+    let epic = nask()
+        .current_dir(&dir)
+        .args(["resource", "get", "nask://template/issues/epic"])
+        .output()
+        .unwrap();
+    assert!(
+        epic.status.success(),
+        "{}",
+        String::from_utf8_lossy(&epic.stderr)
+    );
+    let epic_text = String::from_utf8_lossy(&epic.stdout);
+    assert!(epic_text.contains("### Definition of Done"), "{epic_text}");
 
     let dsl = nask()
         .current_dir(&dir)
@@ -26002,6 +26015,18 @@ fn resource_get_accepts_bare_uri_without_scheme() {
         String::from_utf8_lossy(&out.stdout),
         nask_core::resources::VAULT_GUIDE
     );
+    let template = nask()
+        .current_dir(&dir)
+        .args(["resource", "get", "template/docs/adr"])
+        .output()
+        .unwrap();
+    assert!(
+        template.status.success(),
+        "bare template suffix: {}",
+        String::from_utf8_lossy(&template.stderr)
+    );
+    let template_text = String::from_utf8_lossy(&template.stdout);
+    assert!(template_text.contains("### Context"), "{template_text}");
     fs::remove_dir_all(&dir).ok();
 }
 
@@ -26017,9 +26042,42 @@ fn resource_get_unknown_uri_fails_loudly_naming_valid_uris() {
     assert!(!out.status.success(), "unknown uri must exit nonzero");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("unknown resource"), "{stderr}");
+    for valid in [
+        "nask://guide",
+        "nask://schema",
+        "nask://template/docs/{name}",
+        "nask://template/issues/{name}",
+    ] {
+        assert!(
+            stderr.contains(valid),
+            "error must name valid URIs; missing {valid}: {stderr}"
+        );
+    }
+    let retired = nask()
+        .current_dir(&dir)
+        .args(["resource", "get", "nask://template/adr"])
+        .output()
+        .unwrap();
+    assert!(!retired.status.success(), "retired URI must fail");
+    let retired_stderr = String::from_utf8_lossy(&retired.stderr);
     assert!(
-        stderr.contains("nask://guide"),
-        "error must name valid URIs: {stderr}"
+        retired_stderr.contains("unknown resource"),
+        "{retired_stderr}"
+    );
+    assert!(
+        retired_stderr.contains("nask://template/docs/{name}"),
+        "{retired_stderr}"
+    );
+    let unknown_side = nask()
+        .current_dir(&dir)
+        .args(["resource", "get", "nask://template/docs/nope"])
+        .output()
+        .unwrap();
+    assert!(!unknown_side.status.success(), "unknown name must fail");
+    let unknown_side_stderr = String::from_utf8_lossy(&unknown_side.stderr);
+    assert!(
+        unknown_side_stderr.contains("unknown docs template: nope; valid docs templates:"),
+        "{unknown_side_stderr}"
     );
     fs::remove_dir_all(&dir).ok();
 }
@@ -26072,7 +26130,10 @@ fn vault_resources_list_renders_the_registry_listing() {
         "nask://schema",
         "nask://guide/overview",
         "nask://reference/lint",
-        "nask://template/adr",
+        "nask://template/docs/adr",
+        "nask://template/issues/epic",
+        "Doc template: adr",
+        "Issue template: epic",
         "text/markdown",
     ] {
         assert!(
@@ -26080,6 +26141,10 @@ fn vault_resources_list_renders_the_registry_listing() {
             "the listing carries {fragment}: {text}"
         );
     }
+    assert!(
+        !text.contains("nask://template/adr"),
+        "the retired unqualified listing URI must not appear: {text}"
+    );
     assert!(text.contains("resources: "), "the summary line: {text}");
     fs::remove_dir_all(&dir).ok();
 }
@@ -32998,14 +33063,17 @@ fn resource_get_rejects_invalid_template_names() {
     fs::write(outside.join("secret.md"), "SECRET-MARKER\n").unwrap();
     let absolute = outside.join("secret");
     let absolute = absolute.to_str().unwrap();
-    let uris = [
-        format!("nask://template/{absolute}"),
-        "nask://template/..".to_string(),
-        "nask://template/.".to_string(),
-        "nask://template/a/b".to_string(),
-        "nask://template/a\\b".to_string(),
-        "nask://template/C:secret".to_string(),
-    ];
+    let mut uris = Vec::new();
+    for side in ["docs", "issues"] {
+        uris.extend([
+            format!("nask://template/{side}/{absolute}"),
+            format!("nask://template/{side}/.."),
+            format!("nask://template/{side}/."),
+            format!("nask://template/{side}/a/b"),
+            format!("nask://template/{side}/a\\b"),
+            format!("nask://template/{side}/C:secret"),
+        ]);
+    }
     for uri in &uris {
         let out = nask()
             .current_dir(&dir)
@@ -33023,7 +33091,7 @@ fn resource_get_rejects_invalid_template_names() {
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(
-            String::from_utf8_lossy(&out.stderr).contains("invalid template name"),
+            String::from_utf8_lossy(&out.stderr).contains("unknown resource"),
             "resource {uri:?} must fail with a loud validation error: {combined}"
         );
         assert!(
@@ -33039,7 +33107,7 @@ fn resource_get_rejects_invalid_template_names() {
     .unwrap();
     let dotted = nask()
         .current_dir(&dir)
-        .args(["resource", "get", "nask://template/v1.2"])
+        .args(["resource", "get", "nask://template/docs/v1.2"])
         .output()
         .unwrap();
     assert!(
@@ -33051,6 +33119,20 @@ fn resource_get_rejects_invalid_template_names() {
         String::from_utf8_lossy(&dotted.stdout).contains("DOTTED-DOC-RESOURCE"),
         "{}",
         String::from_utf8_lossy(&dotted.stdout)
+    );
+    let wrong_side = nask()
+        .current_dir(&dir)
+        .args(["resource", "get", "nask://template/issues/v1.2"])
+        .output()
+        .unwrap();
+    assert!(
+        !wrong_side.status.success(),
+        "dotted name without an issue shadow must fail"
+    );
+    let wrong_side_stderr = String::from_utf8_lossy(&wrong_side.stderr);
+    assert!(
+        wrong_side_stderr.contains("unknown issues template: v1.2"),
+        "{wrong_side_stderr}"
     );
     fs::remove_dir_all(&dir).ok();
     fs::remove_dir_all(&outside).ok();

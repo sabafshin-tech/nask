@@ -103,6 +103,25 @@ fn live_tool_surface_pointers_resolve() {
 }
 
 #[test]
+fn template_pointers_are_side_scoped() {
+    for token in [
+        "nask://template/docs/{name}",
+        "nask://template/issues/{name}",
+    ] {
+        assert!(
+            guide::resolves_nask_token(token),
+            "the MCP surface template pointer must resolve: {token}"
+        );
+    }
+    for token in ["nask://template/adr", "nask://template/{name}"] {
+        assert!(
+            !guide::resolves_nask_token(token),
+            "retired unqualified template token must not resolve: {token}"
+        );
+    }
+}
+
+#[test]
 fn read_tool_wire_vocabulary_is_documented_in_the_wiki() {
     let tools = nask_mcp::NaskServer::tool_router().list_all();
     let read = tools

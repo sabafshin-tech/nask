@@ -50,7 +50,10 @@ use thiserror::Error;
 
 use crate::doc;
 use crate::guide;
-use crate::template::{TemplateError, ctx_for, render, resolve_issue_template, resolve_template};
+use crate::template::{
+    TemplateError, TemplateSide, ctx_for, render, resolve_issue_template, resolve_template,
+    validate_template_name,
+};
 use crate::vault::Vault;
 
 // The guide page bodies moved to the page registry ([`crate::guide`]),
@@ -269,8 +272,9 @@ impl ResourceEntry {
 /// The resource listing for one vault — THE single-source listing
 /// assembly: the effective schema, one entry per page-registry row (the
 /// guide, reference, and config pages — the same table the read
-/// dispatch serves from), and one entry per enabled/visible template
-/// name.
+/// dispatch serves from), then one entry per enabled/visible doc-side
+/// template name, then one entry per enabled/visible issue-side
+/// template name.
 ///
 /// # Errors
 ///
@@ -300,76 +304,96 @@ pub fn resource_listing(vault: &Vault) -> Result<Vec<ResourceEntry>, TemplateErr
             order_key: Some(page.priority),
         });
     }
-    for name in template_resource_names(vault)? {
-        entries.push(ResourceEntry {
-            uri: format!("nask://template/{name}"),
-            name: format!("{name} template"),
-            title: format!("{name} template"),
-            description: "A built-in or user template, rendered with an empty context.".to_string(),
-            mime_type: "text/markdown",
-            audience: None,
-            order_key: None,
-        });
+    for side in TemplateSide::ALL {
+        for name in template_resource_names(vault, side)? {
+            entries.push(ResourceEntry {
+                uri: format!("nask://template/{}/{name}", side.as_str()),
+                name: format!("{}: {name}", side.resource_label()),
+                title: format!("{}: {name}", side.resource_label()),
+                description: side.resource_description().to_string(),
+                mime_type: "text/markdown",
+                audience: None,
+                order_key: None,
+            });
+        }
     }
     Ok(entries)
 }
 
-/// This vault's concrete template resource names: the built-in doc and
-/// issue templates minus the disabled set, plus user shadows
-/// (deduplicated, sorted). Issue templates are resources too — every
-/// bundled issue body (`nask issue create --template <name>`) is
-/// readable; user documents shadows live in per-type subdirs
-/// (`docs/<name>/<name>.md`) and issue-side templates flat
-/// (`issues/<name>.md`).
+/// The concrete template resource names for one side (`docs` or
+/// `issues`): that side's built-in templates minus the disabled set,
+/// plus that side's valid user shadows, sorted ascending. The two sides
+/// are enumerated independently — a name on both sides appears on both
+/// sides.
+///
+/// User doc shadows live in per-type subdirs (`docs/<name>/<name>.md`)
+/// and issue-side shadows flat (`issues/<name>.md`); a shadow name that
+/// is not one normal path segment is skipped.
 ///
 /// # Errors
 ///
 /// [`TemplateError`] when the `disabled_templates:` config block is
 /// malformed.
-pub fn template_resource_names(vault: &Vault) -> Result<Vec<String>, TemplateError> {
+pub fn template_resource_names(
+    vault: &Vault,
+    side: TemplateSide,
+) -> Result<Vec<String>, TemplateError> {
     let disabled = crate::template::vault_disabled_templates(vault)?;
-    let mut names: Vec<String> = crate::template::BUILTIN_TEMPLATES
+    let mut names: Vec<String> = side
+        .builtin_templates()
         .iter()
         .map(|(name, _)| (*name).to_string())
         .filter(|name| !disabled.iter().any(|disabled| disabled == name))
         .collect();
-    for (name, _) in crate::template::BUILTIN_ISSUE_TEMPLATES {
-        if !names.iter().any(|existing| existing == name)
-            && !disabled.iter().any(|disabled| disabled == name)
-        {
-            names.push(name.to_string());
-        }
-    }
-    let user_docs_dir = vault.root.join(".nask").join("templates").join("docs");
-    if let Ok(entries) = fs::read_dir(&user_docs_dir) {
-        for entry in entries.flatten() {
-            let dir_path = entry.path();
-            if !dir_path.is_dir() {
-                continue;
+    match side {
+        TemplateSide::Docs => {
+            let user_docs_dir = vault.root.join(".nask").join("templates").join("docs");
+            if let Ok(entries) = fs::read_dir(&user_docs_dir) {
+                for entry in entries.flatten() {
+                    let dir_path = entry.path();
+                    if !dir_path.is_dir() {
+                        continue;
+                    }
+                    let Some(name) = dir_path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .map(str::to_string)
+                    else {
+                        continue;
+                    };
+                    if validate_template_name(&name).is_err() {
+                        continue;
+                    }
+                    if dir_path.join(format!("{name}.md")).is_file()
+                        && !names.iter().any(|existing| existing == &name)
+                    {
+                        names.push(name);
+                    }
+                }
             }
-            let Some(name) = dir_path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .map(str::to_string)
-            else {
-                continue;
-            };
-            if dir_path.join(format!("{name}.md")).is_file()
-                && !names.iter().any(|existing| existing == &name)
-            {
-                names.push(name);
-            }
         }
-    }
-    let user_issues_dir = vault.root.join(".nask").join("templates").join("issues");
-    if let Ok(entries) = fs::read_dir(&user_issues_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().is_some_and(|ext| ext == "md")
-                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-                && !names.iter().any(|name| name == stem)
-            {
-                names.push(stem.to_string());
+        TemplateSide::Issues => {
+            let user_issues_dir = vault.root.join(".nask").join("templates").join("issues");
+            if let Ok(entries) = fs::read_dir(&user_issues_dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if !path.is_file() || path.extension().is_none_or(|ext| ext != "md") {
+                        continue;
+                    }
+                    let Some(name) = path
+                        .file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .map(str::to_string)
+                    else {
+                        continue;
+                    };
+                    if validate_template_name(&name).is_err() {
+                        continue;
+                    }
+                    if !names.iter().any(|existing| existing == &name) {
+                        names.push(name);
+                    }
+                }
             }
         }
     }
@@ -393,13 +417,27 @@ pub enum ResourceReadError {
         /// The registry-derived list of valid URIs.
         valid: String,
     },
-    /// A `nask://template/` URI without a template name.
+    /// A side-scoped template URI without a template name.
     #[error("empty template name")]
     EmptyTemplateName,
-    /// The template could not be resolved (unknown/disabled name, io
+    /// A valid side has no template with that name (absent, disabled
+    /// without a shadow, or known only on the other side).
+    #[error("unknown {side} template: {name}; valid {side} templates: {valid}")]
+    UnknownTemplate {
+        /// The side-scoped family.
+        side: TemplateSide,
+        /// The requested template name.
+        name: String,
+        /// The comma-joined sorted valid template names for that side, or
+        /// `(none)`.
+        valid: String,
+    },
+    /// The template could not be resolved (invalid, disabled, or io
     /// error) or its source failed to render.
-    #[error("template {name}: {source}")]
+    #[error("template {side}/{name}: {source}")]
     Template {
+        /// The side-scoped family.
+        side: TemplateSide,
         /// The requested template name (the URI's trailing segment).
         name: String,
         /// The underlying resolution or render failure.
@@ -440,7 +478,8 @@ pub enum ResourceReadError {
 /// verbatim; runtime-rendered guide pages serve their mirror render
 /// transformed to registry links; the effective schema is the built-in
 /// manifest with the nask.yaml `doc_types:` overrides applied, as YAML;
-/// a template URI renders that template with an empty context.
+/// a side-scoped template URI renders that side's template with an empty
+/// context.
 ///
 /// Returns the body plus the resource's [`ResourceCaching`] class so
 /// callers can attach the caching hints without re-deriving
@@ -449,9 +488,12 @@ pub enum ResourceReadError {
 /// # Errors
 ///
 /// [`ResourceReadError::Unknown`] when the URI matches no served
-/// family; [`ResourceReadError::EmptyTemplateName`] for a bare
-/// `nask://template/`; [`ResourceReadError::Template`] when a template
-/// cannot be resolved or rendered; [`ResourceReadError::GuideRender`]
+/// family (including the retired unqualified template form and
+/// traversal-shaped names); [`ResourceReadError::EmptyTemplateName`] for
+/// a side-scoped template URI with no trailing name;
+/// [`ResourceReadError::UnknownTemplate`] when a valid side has no
+/// template of that name; [`ResourceReadError::Template`] when a
+/// template cannot be resolved or rendered; [`ResourceReadError::GuideRender`]
 /// when a runtime-rendered guide page's relative links fail to resolve
 /// through the registry; [`ResourceReadError::Schema`] /
 /// [`ResourceReadError::SchemaYaml`] when the effective schema cannot
@@ -474,40 +516,91 @@ pub fn read_resource_uri(
         };
         return Ok((body, page.caching));
     }
-    match uri {
-        "nask://schema" => {
-            // The EFFECTIVE schema: the built-in manifest with the
-            // nask.yaml doc_types: overrides applied —
-            // what the tools actually enforce, not the raw built-in.
-            let schema =
-                doc::load_schema(vault).map_err(|source| ResourceReadError::Schema { source })?;
-            let text = serde_yaml::to_string(&schema)
-                .map_err(|source| ResourceReadError::SchemaYaml { source })?;
-            Ok((text, ResourceCaching::VaultDerived))
+    if uri == "nask://schema" {
+        // The EFFECTIVE schema: the built-in manifest with the
+        // nask.yaml doc_types: overrides applied —
+        // what the tools actually enforce, not the raw built-in.
+        let schema =
+            doc::load_schema(vault).map_err(|source| ResourceReadError::Schema { source })?;
+        let text = serde_yaml::to_string(&schema)
+            .map_err(|source| ResourceReadError::SchemaYaml { source })?;
+        return Ok((text, ResourceCaching::VaultDerived));
+    }
+    for (prefix, side) in [
+        ("nask://template/docs/", TemplateSide::Docs),
+        ("nask://template/issues/", TemplateSide::Issues),
+    ] {
+        if let Some(name) = uri.strip_prefix(prefix) {
+            return read_side_template(vault, uri, side, name);
         }
-        _ if uri.starts_with("nask://template/") => {
-            let name = &uri["nask://template/".len()..];
-            if name.is_empty() {
-                return Err(ResourceReadError::EmptyTemplateName);
-            }
-            let source = resolve_template(vault, name)
-                .or_else(|_| resolve_issue_template(vault, name))
-                .map_err(|source| ResourceReadError::Template {
-                    name: name.to_string(),
-                    source,
-                })?;
-            let ctx = ctx_for("", "", "");
-            let rendered = render(&source, &ctx).map_err(|source| ResourceReadError::Template {
-                name: name.to_string(),
-                source,
-            })?;
-            Ok((rendered, ResourceCaching::VaultDerived))
-        }
-        _ => Err(ResourceReadError::Unknown {
+    }
+    Err(ResourceReadError::Unknown {
+        uri: uri.to_string(),
+        valid: crate::guide::valid_uris_message(),
+    })
+}
+
+fn read_side_template(
+    vault: &Vault,
+    uri: &str,
+    side: TemplateSide,
+    name: &str,
+) -> Result<(String, ResourceCaching), ResourceReadError> {
+    if name.is_empty() {
+        return Err(ResourceReadError::EmptyTemplateName);
+    }
+    if validate_template_name(name).is_err() {
+        return Err(ResourceReadError::Unknown {
             uri: uri.to_string(),
             valid: crate::guide::valid_uris_message(),
-        }),
+        });
     }
+    let resolved = match side {
+        TemplateSide::Docs => resolve_template(vault, name),
+        TemplateSide::Issues => resolve_issue_template(vault, name),
+    };
+    let source = match resolved {
+        Ok(source) => source,
+        Err(TemplateError::NotFound(_)) => {
+            let valid = template_resource_names(vault, side).map_err(|source| {
+                ResourceReadError::Template {
+                    side,
+                    name: name.to_string(),
+                    source,
+                }
+            })?;
+            let valid = if valid.is_empty() {
+                "(none)".to_string()
+            } else {
+                valid.join(", ")
+            };
+            return Err(ResourceReadError::UnknownTemplate {
+                side,
+                name: name.to_string(),
+                valid,
+            });
+        }
+        Err(TemplateError::InvalidName { .. }) => {
+            return Err(ResourceReadError::Unknown {
+                uri: uri.to_string(),
+                valid: crate::guide::valid_uris_message(),
+            });
+        }
+        Err(source) => {
+            return Err(ResourceReadError::Template {
+                side,
+                name: name.to_string(),
+                source,
+            });
+        }
+    };
+    let ctx = ctx_for("", "", "");
+    let rendered = render(&source, &ctx).map_err(|source| ResourceReadError::Template {
+        side,
+        name: name.to_string(),
+        source,
+    })?;
+    Ok((rendered, ResourceCaching::VaultDerived))
 }
 
 fn render_runtime_resource(

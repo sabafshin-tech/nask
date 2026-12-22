@@ -16,16 +16,19 @@ The server's instruction text is directive-shaped: the close wall, template-foll
   `validate`, `vault_info`, and the rest of the registry.
 - **Resources** are read-only context by URI: the guide and reference
   pages, the effective schema (`nask://schema`), and rendered templates
-  (`nask://template/{name}`). `resource_get` fetches any served resource
-  for clients that cannot read resources directly.
+  (`nask://template/docs/{name}` and `nask://template/issues/{name}`).
+  `resource_get` fetches any served resource for clients that cannot read
+  resources directly.
 - **Prompts** are user-invoked templates: `new_adr`, `triage_issue`,
   and `vault_guide` (a vault orientation prompt).
 
 The resource listing carries per-entry discovery metadata: a display title and MIME type (`text/markdown`; YAML for the effective schema), and page entries carry audience/priority annotations derived from the page registry, so tree and list UIs can order and label entries. The server declares the
-`completions` capability: the advertised template reference completes
-its `name` variable with this vault's live template names, and any
-other `nask://` reference completes with the served resource URIs —
-page names included — filtered by the typed prefix and capped at the
+`completions` capability: each advertised template reference
+completes its `name` variable with this vault's live template names —
+doc-side names for `nask://template/docs/{name}` and issue-side names
+for `nask://template/issues/{name}` — and any other non-template
+`nask://` reference completes with the served resource URIs — page
+names included — filtered by the typed prefix and capped at the
 protocol's 100-value maximum.
 
 ## Tool results

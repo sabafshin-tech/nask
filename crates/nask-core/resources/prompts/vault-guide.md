@@ -29,4 +29,5 @@ Comments and history entries attribute to the git-identity chain
 (NASK_ACTOR env, then the vault author: config, then git user.name).
 
 Resources: nask://guide, nask://schema, nask://reference/op,
-nask://reference/query-dsl, nask://template/{% raw %}{{name}}{% endraw %}.
+nask://reference/query-dsl, nask://template/docs/{name},
+nask://template/issues/{name}.

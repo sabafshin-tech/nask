@@ -43,8 +43,9 @@ pub struct ResourceGetArgs {
     /// `nask://reference/op` (the unified edit tool's element-op
     /// reference), `nask://reference/query-dsl` (the search grammar),
     /// `nask://reference/doc-types` (the built-in doc-type catalog and override
-    /// model), or `nask://template/{name}` (a rendered template
-    /// skeleton, e.g. `nask://template/adr`).
+    /// model), or `nask://template/docs/{name}` / `nask://template/issues/{name}`
+    /// (rendered doc or issue template skeletons, e.g.
+    /// `nask://template/docs/adr` and `nask://template/issues/epic`).
     pub uri: String,
 }
 

@@ -15,7 +15,7 @@
         "type": "boolean"
       },
       "uri": {
-        "description": "Resource URI to fetch: `nask://guide` (vault orientation +\ntool usage), `nask://schema` (the effective doc-type schema YAML),\n`nask://reference/op` (the unified edit tool's element-op\nreference), `nask://reference/query-dsl` (the search grammar),\n`nask://reference/doc-types` (the built-in doc-type catalog and override\nmodel), or `nask://template/{name}` (a rendered template\nskeleton, e.g. `nask://template/adr`).",
+        "description": "Resource URI to fetch: `nask://guide` (vault orientation +\ntool usage), `nask://schema` (the effective doc-type schema YAML),\n`nask://reference/op` (the unified edit tool's element-op\nreference), `nask://reference/query-dsl` (the search grammar),\n`nask://reference/doc-types` (the built-in doc-type catalog and override\nmodel), or `nask://template/docs/{name}` / `nask://template/issues/{name}`\n(rendered doc or issue template skeletons, e.g.\n`nask://template/docs/adr` and `nask://template/issues/epic`).",
         "type": "string"
       }
     },

@@ -9757,8 +9757,11 @@ fn disabled_templates_bug_report_config_is_refused_with_the_retired_name_remedy(
     assert!(err.to_string().contains(expected), "{err}");
     let err = nask_core::resources::resource_listing(&vault).expect_err("listing fails");
     assert!(err.to_string().contains(expected), "{err}");
-    let err =
-        nask_core::resources::template_resource_names(&vault).expect_err("template names fail");
+    let err = nask_core::resources::template_resource_names(
+        &vault,
+        nask_core::template::TemplateSide::Docs,
+    )
+    .expect_err("template names fail");
     assert!(err.to_string().contains(expected), "{err}");
 
     // A body override resolves no template and is unaffected.
@@ -9778,7 +9781,7 @@ fn disabled_templates_bug_report_config_is_refused_with_the_retired_name_remedy(
     assert!(
         listing
             .iter()
-            .any(|entry| entry.uri == "nask://template/doc"),
+            .any(|entry| entry.uri == "nask://template/docs/doc"),
         "the doc template is listed again"
     );
     let created = doc::create_doc(&vault, "doc", "Recovered", None).expect("create recovers");
