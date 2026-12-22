@@ -42,6 +42,7 @@
 //! the document, so every renderer mis-parses from the opening fence on.
 
 use crate::codeblock::{CodeBlock, codeblocks};
+use crate::config::render_value;
 use crate::lint::Severity;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -91,14 +92,15 @@ pub enum BlockParserMode {
 
 /// Parse the `lint.blocks` value from a nask.yaml document. A missing
 /// `lint:`/`blocks:` key (or an unparseable document) yields the
-/// [`BlockParserMode::Heuristic`] default; an explicit unknown value is a
-/// loud error listing the valid modes — matching the "unknown value →
-/// loud error" contract of the `lint.blocks` gate.
+/// [`BlockParserMode::Heuristic`] default; a present value that is not a
+/// string, or an explicit unknown string, is a loud error listing the
+/// valid modes — matching the "unknown value → loud error" contract of
+/// the `lint.blocks` gate.
 ///
 /// # Errors
 ///
-/// [`BlockError::UnknownMode`] when `lint.blocks` is not `strict` or
-/// `heuristic`.
+/// [`BlockError::UnknownMode`] when a present `lint.blocks` value is not
+/// `strict` or `heuristic` (a non-string value included).
 pub fn parse_blocks_mode(text: &str) -> Result<BlockParserMode, BlockError> {
     let Ok(mapping): Result<serde_yaml::Mapping, _> = serde_yaml::from_str(text) else {
         return Ok(BlockParserMode::Heuristic);
@@ -109,13 +111,15 @@ pub fn parse_blocks_mode(text: &str) -> Result<BlockParserMode, BlockError> {
     else {
         return Ok(BlockParserMode::Heuristic);
     };
-    let Some(value) = lint
-        .get(serde_yaml::Value::String("blocks".to_string()))
-        .and_then(serde_yaml::Value::as_str)
-    else {
+    let Some(blocks) = lint.get(serde_yaml::Value::String("blocks".to_string())) else {
         return Ok(BlockParserMode::Heuristic);
     };
-    match value {
+    let serde_yaml::Value::String(value) = blocks else {
+        return Err(BlockError::UnknownMode {
+            value: render_value(blocks),
+        });
+    };
+    match value.as_str() {
         "strict" => Ok(BlockParserMode::Strict),
         "heuristic" => Ok(BlockParserMode::Heuristic),
         other => Err(BlockError::UnknownMode {

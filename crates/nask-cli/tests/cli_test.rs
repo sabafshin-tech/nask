@@ -11599,6 +11599,31 @@ fn doctor_reports_lint_blocks_mode() {
         all.contains("unknown lint.blocks value"),
         "loud config error in: {all}"
     );
+
+    // A mapping value is also a loud doctor error, not a silent fallback.
+    fs::write(
+        &nask_yaml,
+        format!("{existing}lint:\n  blocks: {{bogus: nope}}\n"),
+    )
+    .unwrap();
+    let out = nask()
+        .current_dir(&dir)
+        .args(["vault", "doctor"])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "non-string lint.blocks config must make doctor unhealthy"
+    );
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        all.contains("unknown lint.blocks value \"{...}\""),
+        "loud mapping config error in: {all}"
+    );
     fs::remove_dir_all(&dir).ok();
 }
 
