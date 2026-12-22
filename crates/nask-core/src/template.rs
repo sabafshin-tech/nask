@@ -28,10 +28,12 @@
 //!   families — `research/` for research-brief/research-note/
 //!   experiment-report, `decision/` for decision/decision-brief/
 //!   decision-log — keep the dash-named files in one family subdir),
-//!   adapted to nask's format — `title: "{{ title }}"` and
-//!   `date: "{{ created_date }}"` placeholders, `status:` reduced to its
-//!   first (default) value, and title headings rendered from
-//!   `{{ title }}`. `meeting` is a registry alias of `session-note` (its
+//!   adapted to nask's format — `title: "{{ title }}"` and, where the
+//!   template declares one, a `date: "{{ created_date }}"` placeholder,
+//!   `status:` reduced to its first (default) value on templates that
+//!   declare a `status` field, and title headings rendered from
+//!   `{{ title }}`. The shape-free `raw` template carries only `title` and
+//!   `type`. `meeting` is a registry alias of `session-note` (its
 //!   canonical source).
 //! - [`BUILTIN_ISSUE_TEMPLATES`] (issue bodies, consumed via
 //!   `nask issue create --template <name>`): the per-default-type set

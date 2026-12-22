@@ -24,7 +24,7 @@ use crate::issue::{IssueStatus, Priority};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FieldKind {
-    /// Must be present and non-empty.
+    /// Must be present and non-null; an explicit empty string counts as present.
     Mandatory,
     /// May be absent.
     Optional,

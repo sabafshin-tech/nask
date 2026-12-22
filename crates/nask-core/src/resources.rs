@@ -261,7 +261,7 @@ impl ResourceEntry {
 
     /// The registry order key scaled into the protocol's `0.0..=1.0`
     /// attention range: the first page (key 10) reads 0.9, the last
-    /// page (48) 0.52. Lower order key, stronger suggestion.
+    /// page (49) 0.51. Lower order key, stronger suggestion.
     #[must_use]
     pub fn scaled_priority(&self) -> Option<f32> {
         self.order_key

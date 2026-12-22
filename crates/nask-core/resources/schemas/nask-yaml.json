@@ -202,7 +202,7 @@
     },
     "doc_sections": {
       "type": "object",
-      "description": "Which auto sections a doc type gets — history, comments, related, toc, numbering. `default` applies to every type not listed; a per-type block overrides individual sections. Unknown section keys are rejected; unknown type names are accepted (validated against the doc schema at use time).",
+      "description": "Which auto sections a doc type gets — history, comments, related, toc, numbering. `default` applies to every type not listed; a per-type block overrides individual toggles over the resolved layers (built-in defaults, then `default`, with built-in `history: false` for `protocol` and `research-brief`). Unknown section keys are rejected, and unknown type names are rejected: a type key must be a built-in doc type or one declared under `doc_types:`.",
       "properties": {
         "default": {
           "$ref": "#/definitions/section-toggles"
@@ -529,7 +529,7 @@
             "optional",
             "custom"
           ],
-          "description": "mandatory: must be present and non-empty; optional: may be absent; custom: any unconstrained value. kind: auto is rejected on user-declared fields: auto fields are tool-maintained and injected."
+          "description": "mandatory: must be present and non-null (a YAML null counts as missing; an explicit empty string counts as present); optional: may be absent; custom: any unconstrained value. kind: auto is rejected on user-declared fields: auto fields are tool-maintained and injected."
         },
         "field_type": {
           "type": "string",
@@ -567,7 +567,7 @@
             "optional",
             "custom"
           ],
-          "description": "mandatory: must be present and non-empty (enforced at issue create/update and by validate/lint); optional: may be absent; custom: any unconstrained value."
+          "description": "mandatory: must be present (enforced at issue create/update and by validate/lint; a YAML null counts as missing at validate/lint, and an explicit empty string counts as present); optional: may be absent; custom: any unconstrained value."
         },
         "field_type": {
           "type": "string",

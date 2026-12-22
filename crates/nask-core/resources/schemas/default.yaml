@@ -1351,7 +1351,7 @@ doc_types:
   # The lightweight management path for arbitrary documents that are
   # not template-shaped (the repo-root README class): no required
   # sections, title optional — `nask doc import --raw` writes this
-  # type. Validate still enforces the invariant layer (type + auto
+  # type. `validate` does not enforce the invariant layer (type + auto
   # fields); SECTIONS/backfill no-op for the type.
   raw:
     fields:
