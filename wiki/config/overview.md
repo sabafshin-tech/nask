@@ -1,8 +1,11 @@
 # Configuration overview
 
 `nask.yaml` lives at `.nask/nask.yaml` inside the vault and is the only
-configuration file nask reads for its own behaviour. Everything else is
-compiled into the binary as a default; the file is a delta on top of
+nask-owned configuration file. Lint and formatting also read a
+vault-root `.rumdl.toml`, the third-party ruleset whose supported
+override surface is described on the [conformance page](./conformance.md)
+and in the [lint reference](../reference/lint.md). Everything else is
+compiled into the binary as a default; `nask.yaml` is a delta on top of
 those defaults.
 
 ## Mental model
@@ -17,29 +20,31 @@ Precedence, per key: environment > file > default. The
 [Environment overrides](./environment.md) page carries the variable
 inventory, the exact semantics, and the shell forms.
 
-Unknown keys are strict by default. An unknown top-level key is loud:
-`nask config check` and `nask vault doctor` report it, and a
-`config set`/`unset` candidate carrying one is refused, so a misspelled
-block name or a stray key cannot leave a setting silently unapplied. The
-same holds inside a closed block (`paths`, `archive`, `conformance`,
-`deps`, `index`, `lint`, `tools`, `git_links`, `graph`). The open-ended
-namespaces are the exception: in `types`, `issue_fields`, `doc_types`,
-`doc_sections`, `managed_paths`, and `tools.clients` the child *name* is
-yours to choose — a type, field, toggle, client, or registered file
-path — so it stays tolerated, and the entry *shape* underneath is
-closed, with one exception: a `tools.clients.<id>`
-block tolerates an unknown sub-key, so a typo inside a client block
-passes silently. `status_oslc_state` is keyed by the core status names,
-not by a name you choose. There is no escape hatch for a tolerated
-top-level key: a config that uses a key this nask does not know fails loudly; the
-`version:` marker is reserved for a later format change.
+Unknown keys are rejected at the points that check them: `nask config
+check`, `nask vault doctor`, and a `config set`/`unset` candidate fail
+on an unknown key at the top level and inside every closed block
+(`paths`, `archive`, `conformance`, `deps`, `index`, `lint`, `tools`,
+`git_links`, `graph`), so a misspelled block name or a stray key cannot
+leave a setting silently unapplied. Ordinary commands load the
+recognised keys and proceed, and `nask config list` surfaces unknown
+top-level keys as an informational `unrecognized` row (`nask config
+check` reports the same key as a finding). The open-ended namespaces are
+the exception: in `types`, `issue_fields`, `doc_types`, `doc_sections`,
+`managed_paths`, and `tools.clients` the child *name* is yours to
+choose — a type, field, toggle, client, or registered file path — so it
+stays tolerated, and the entry *shape* underneath is closed, with one
+exception: a `tools.clients.<id>` block tolerates an unknown sub-key, so
+a typo inside a client block passes silently. `status_oslc_state` is
+keyed by the core status names, not by a name you choose. The
+`version:` marker records the config format and is reserved for a format
+change.
 
 ## Inspecting the surface
 
 | Command | What it answers |
 | --- | --- |
 | `nask config list` | Every known key with its resolved value and source (`default`/`file`/`env`), plus unknown top-level keys as an informational `unrecognized` row — `nask config check` reports the same key as a finding. |
-| `nask config get <KEY>` | One key: the resolved value and source (or `(unset; default: …)`) plus the version token; `--json` carries the full typed row (domain, kind, strictness, set-ability, default, effect, env, present, raw, version) and `--raw` prints the raw value. |
+| `nask config get <KEY>` | One key: the resolved value and source (or `(unset; default: …)`) plus the version token; `--json` carries the full typed row (`key`, `domain`, `kind`, `strictness`, `set_ability`, `default`, `effect`, `env`, `present`, `source`, `value`, `raw`, `dynamic`), with `version` added on the get envelope, and `--raw` prints the raw value. |
 | `nask config effective` | What nask actually enforces: the resolved status machine, archive policy, gating set, index/graph policy, and the effective schema type lists. |
 | `nask config where` | Discovery facts: vault root, config path, and the env overrides in effect. |
 | `nask config check` | Runs every loader against the current file; never writes. Exit 1 when a loader finds something. |
@@ -54,16 +59,18 @@ table.
 
 Two paths, by key class:
 
-- **Scalars** — `nask config set <KEY> <VALUE>` (and `unset`, plus
-  `--add`/`--remove` for list-managed keys such as
-  `disabled_templates`). Writes validate the RESULT with every loader,
-  patch the YAML losslessly (comments and untouched bytes outside the
-  edited region survive), write atomically, and require the version token
-  a read returned.
-- **Structured or layout-affecting keys** — `doc_types:`,
-  `issue_fields:`, `types:`, `tools:`, `paths:`, `projects:`,
-  `git_links.prefixes:`. `config set` refuses these with the reason;
-  edit `.nask/nask.yaml` directly (or `nask config edit`).
+- **Scalars** — `nask config set <KEY> <VALUE> --expect-version <token>`
+  (and `unset`, plus `--add`/`--remove` for list-managed keys such as
+  `disabled_templates`). `--expect-version` is mandatory, with the token
+  a read returned (`nask config list`, `nask config get`, `nask config
+  where`). Writes validate the RESULT with every loader, patch the YAML
+  losslessly (comments and untouched bytes outside the edited region
+  survive), and write atomically.
+- **Structured or layout-affecting keys** — every key the
+  [configuration reference](./reference.md) marks `file` in its `Set`
+  column (including `managed_paths`, the archive status lists, and
+  `status_oslc_state.<status>`). `config set` refuses these with the
+  reason; edit `.nask/nask.yaml` directly (or `nask config edit`).
 
 Write-safety properties, in order:
 
