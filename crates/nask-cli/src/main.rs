@@ -1109,20 +1109,7 @@ fn cmd_unified_read(args: &UnifiedReadArgs<'_>) -> anyhow::Result<()> {
             println!("version: {}", map.version);
         }
         nask_core::unified::ReadViewResult::Slice(slice) => {
-            render_map(&slice.map);
-            println!("target: {target}");
-            println!("version: {}", slice.version);
-            println!("--- slice ---");
-            for line in &slice.lines {
-                let mut row = format!("{:>6} |{}", line.number, line.text);
-                if let Some(section) = &line.section {
-                    let _ = write!(row, " [section: {section}]");
-                }
-                if line.protected {
-                    row.push_str(" [protected]");
-                }
-                print!("{row}{}", line.terminator);
-            }
+            render_slice(&slice, target);
         }
         nask_core::unified::ReadViewResult::Markdown(payload) => {
             // The document verbatim on stdout — no target/version
@@ -1328,7 +1315,40 @@ fn render_map(map: &[nask_core::unified::SectionMapEntry]) {
     }
 }
 
-/// The existing numbered-read human rendering, shared by the full view.
+/// Human rendering for the slice view: the map, target and version
+/// header, numbered lines with truncation markers, and the per-line cap
+/// note.
+fn render_slice(slice: &nask_core::unified::ReadSliceResult, target: &str) {
+    render_map(&slice.map);
+    println!("target: {target}");
+    println!("version: {}", slice.version);
+    println!("--- slice ---");
+    for line in &slice.lines {
+        let mut row = format!("{:>6} |{}", line.number, line.text);
+        if line.text_truncated {
+            row.push_str(" [truncated]");
+        }
+        if let Some(section) = &line.section {
+            let _ = write!(row, " [section: {section}]");
+        }
+        if line.protected {
+            row.push_str(" [protected]");
+        }
+        print!("{row}{}", line.terminator);
+    }
+    let capped = slice
+        .lines
+        .iter()
+        .filter(|line| line.text_truncated)
+        .count();
+    if capped > 0 {
+        emit_line_truncation_note(capped);
+    }
+}
+
+/// Human rendering for the numbered full view: numbered lines with
+/// truncation markers, the target and version footer, and stderr notes
+/// for capped lines and the line cap.
 fn render_numbered(read: &nask_core::unified::UnifiedRead) {
     for line in &read.lines {
         let mut row = format!("{:>6} |{}", line.number, line.text);
@@ -1349,11 +1369,7 @@ fn render_numbered(read: &nask_core::unified::UnifiedRead) {
         eprintln!("note: {note}");
     }
     if read.line_truncations > 0 {
-        eprintln!(
-            "note: {} line(s) capped at {} chars ([truncated] marks each); use --range LO HI to page a narrower window",
-            read.line_truncations,
-            nask_core::edit_batch::NUMBERED_READ_MAX_LINE_CHARS,
-        );
+        emit_line_truncation_note(read.line_truncations);
     }
     if read.truncated {
         eprintln!(
@@ -1362,6 +1378,15 @@ fn render_numbered(read: &nask_core::unified::UnifiedRead) {
             read.total_lines,
         );
     }
+}
+
+/// The per-line cap stderr note: the count of capped lines and the
+/// uncapped markdown recovery.
+fn emit_line_truncation_note(capped: usize) {
+    eprintln!(
+        "note: {capped} line(s) capped at {} chars ([truncated] marks each); use nask read --mode markdown for the uncapped canonical text",
+        nask_core::edit_batch::NUMBERED_READ_MAX_LINE_CHARS,
+    );
 }
 
 /// The unified edit surface arguments (single operation or JSON batch).
