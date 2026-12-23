@@ -383,7 +383,11 @@ pub struct UnifiedEditRequest {
     pub version: String,
     /// The operations, in document order, in snapshot coordinates.
     pub operations: Vec<UnifiedEditOp>,
-    /// Validate and report without writing anything.
+    /// Validate and report without writing anything. A changed batch
+    /// runs the same target-kind finalisation and artifact gate as an
+    /// apply, so its text and delta warnings are the artifact a write
+    /// would persist; the reported version stays the pre-edit snapshot
+    /// token.
     pub dry_run: bool,
     /// Response text policy: `false` (the wire
     /// default) omits the full document from the result — the version
@@ -490,11 +494,17 @@ pub struct UnifiedEditResult {
     /// vault graph could not be built — the counts then sit at their
     /// 0/0 initialization and must NOT be read as "no forward links".
     pub links_verified: bool,
-    /// The artifact findings the mutation INTRODUCED (the delta:
-    /// markdown, schema, and Error-severity conformance findings), as
-    /// structured warnings. Bounded: [`Self::warnings_count`] carries
-    /// the pre-truncation total and [`Self::warnings_truncated`] the
-    /// truncation flag. Omitted when empty.
+    /// Structured warnings attached to the result. For an applied edit
+    /// and a changed `dry_run` simulation, these are the artifact
+    /// findings the mutation introduced (the delta: markdown, schema,
+    /// and Error-severity conformance findings), computed on the
+    /// finalised candidate a write would persist. A delegated `dry_run`
+    /// also carries one structured `NOT-SIMULATED` warning per
+    /// delegated operation — not an artifact finding, because the
+    /// operation is neither simulated nor validated. Bounded:
+    /// [`Self::warnings_count`] carries the pre-truncation total and
+    /// [`Self::warnings_truncated`] the truncation flag. Omitted when
+    /// empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<crate::warning::Warning>,
     /// Total warnings before truncation; omitted when there are none.
