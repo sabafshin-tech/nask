@@ -1244,6 +1244,8 @@ pub enum DocCommands {
         json: bool,
     },
     /// List docs, optionally filtered by type
+    ///
+    /// Details: `nask://guide/search`
     //
     // Stays CLI-local (see mcp ListArgs) — the `doc_type` help text
     // differs per frontend by design, and the wire's `limit`/`offset`
@@ -2194,6 +2196,8 @@ pub enum IssueCommands {
         json: bool,
     },
     /// List issues, optionally filtered and sorted
+    ///
+    /// Details: `nask://guide/search`
     //
     // Stays CLI-local (see mcp ListArgs) — the wire's unified `list` is
     // wider at the parameter level: `offset` (both kinds) and the doc
@@ -2221,6 +2225,8 @@ pub enum IssueCommands {
     /// deleted, and unresolvable targets never block.
     ///
     /// The MCP counterpart is the `list` tool's `kind: ready` arm.
+    ///
+    /// Details: `nask://guide/search`
     Ready {
         /// Filter/sort/limit parameters over the same core seam as
         /// `issue list`: `--status`, `--sort` (default: severity,
@@ -2551,7 +2557,7 @@ pub enum IssueDepsCommands {
     },
 }
 
-/// `## Subtasks` checklist subcommands: list, set, undo.
+/// `## Subtasks` checklist subcommands: list, set.
 #[derive(Subcommand)]
 pub enum SubtaskCommands {
     /// List the `## Subtasks` checklist (index, state, text)
