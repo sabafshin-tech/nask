@@ -7,6 +7,8 @@ nask\-issue\-subtask\-set \- Check or un\-check a subtask by 1\-based index
 \fBnask issue subtask set\fR [\fB\-\-done\fR] [\fB\-\-undone\fR] [\fB\-\-reason\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-expect\-version\fR> <\fIID\fR> <\fIINDEX\fR>
 .SH DESCRIPTION
 Check or un\-check a subtask by 1\-based index
+.PP
+Index 1 on an issue that has no `## Subtasks` checklist creates the section with one empty item; any higher index then errors with a zero count.
 .SH OPTIONS
 .TP
 \fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
@@ -22,7 +24,7 @@ Un\-check the subtask (`\- [ ]`)
 Reason recorded in the issue History
 .TP
 \fB\-h\fR, \fB\-\-help\fR
-Print help
+Print help (see a summary with \*(Aq\-h\*(Aq)
 .TP
 \fB\-V\fR, \fB\-\-version\fR
 Print version
@@ -31,6 +33,6 @@ Print version
 Issue id
 .TP
 <\fIINDEX\fR>
-1\-based subtask index within `## Subtasks` (checkbox items only)
+1\-based subtask index within `## Subtasks` (checkbox items only); index 1 creates `## Subtasks` with an empty item when the issue has none
 .SH VERSION
 v0.0.0

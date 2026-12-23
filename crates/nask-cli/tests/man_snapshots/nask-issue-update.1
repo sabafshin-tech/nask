@@ -52,12 +52,17 @@ Bypass the close guard\-rails: allow closing with unchecked `## Subtasks` items 
 Extra frontmatter field `KEY=VALUE` (repeatable; values parse as YAML scalars; reserved keys are rejected loudly; declared `issue_fields:` mandatory fields must all be present after the update)
 .TP
 \fB\-h\fR, \fB\-\-help\fR
-Print help
+Print help (see a summary with \*(Aq\-h\*(Aq)
 .TP
 \fB\-V\fR, \fB\-\-version\fR
 Print version
 .TP
 <\fIID\fR>
 Issue id
+.SH EXTRA
+Examples:
+  nask issue update <id> \-\-status in_progress \-\-expect\-version <token>
+  nask issue update <id> \-\-close "done" \-\-expect\-version <token>
+  nask issue update <id> \-\-reopen \-\-expect\-version <token>
 .SH VERSION
 v0.0.0

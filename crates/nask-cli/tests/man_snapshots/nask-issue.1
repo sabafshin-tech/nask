@@ -7,10 +7,12 @@ nask\-issue \- Issue operations (in\-repo issue tracking)
 \fBnask issue\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
 .SH DESCRIPTION
 Issue operations (in\-repo issue tracking)
+.PP
+Details: `nask://guide/issues`
 .SH OPTIONS
 .TP
 \fB\-h\fR, \fB\-\-help\fR
-Print help
+Print help (see a summary with \*(Aq\-h\*(Aq)
 .TP
 \fB\-V\fR, \fB\-\-version\fR
 Print version
@@ -44,7 +46,7 @@ nask\-issue\-subtask(1)
 Manage the issue\*(Aqs `## Subtasks` checklist
 .TP
 nask\-issue\-comment(1)
-Manage the issue\*(Aqs threaded `## Comments` section (append\-only: add, list, show — the mirror of `doc comment`)
+Manage the issue\*(Aqs threaded `## Comments` section (add, list, show — the mirror of `doc comment`; `op: update` is wire\-only through the `comments` tool)
 .TP
 nask\-issue\-delete(1)
 Soft\-delete an issue (moves it to issues/.trash/)
@@ -53,7 +55,7 @@ nask\-issue\-archive(1)
 Compact closed issue files into the JSONL closed archive
 .TP
 nask\-issue\-related(1)
-`## Related` operations on an issue (add, remove, list) — the mirror of `doc related`: issue refs become `[[PREFIX\-xxxx]]` wikilinks, doc refs `[label](docs/...)` path links, urls allowed
+`## Related` operations on an issue (add, remove, list) — the mirror of `doc related`: issue refs become `[[PREFIX\-xxxx]]` wikilinks, doc refs `[label](path)` links in the canonical source\-relative form (`docs/...` accepted as input), urls allowed
 .TP
 nask\-issue\-supersedes(1)
 Frontmatter `supersedes` / `superseded_by` operations on an issue (add, remove, list) — ID\-based, validated, acyclic

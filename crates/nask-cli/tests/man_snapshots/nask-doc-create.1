@@ -7,6 +7,8 @@ nask\-doc\-create \- Create a typed doc from a template
 \fBnask doc create\fR [\fB\-\-category\fR] [\fB\-\-body\-file\fR] [\fB\-\-path\fR] [\fB\-\-field\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fB\-\-type\fR> <\fB\-\-title\fR>
 .SH DESCRIPTION
 Create a typed doc from a template
+.PP
+Details: `nask://guide/docs`
 .SH OPTIONS
 .TP
 \fB\-\-type\fR \fI<DOC_TYPE>\fR
@@ -28,9 +30,14 @@ Destination, vault\-root\-relative: a value ending in `.md` names the file, a va
 Extra frontmatter field `KEY=VALUE` (repeatable; values parse as YAML scalars — `sprint=12` is an int; reserved keys are rejected loudly; wins over template defaults)
 .TP
 \fB\-h\fR, \fB\-\-help\fR
-Print help
+Print help (see a summary with \*(Aq\-h\*(Aq)
 .TP
 \fB\-V\fR, \fB\-\-version\fR
 Print version
+.SH EXTRA
+Examples:
+  nask doc create \-\-type doc \-\-title "First document"
+  nask doc create \-\-type raw \-\-title "Agent guide" \-\-path AGENTS.md
+  nask doc create \-\-type research\-note \-\-title "Transport research" \-\-category tooling
 .SH VERSION
 v0.0.0

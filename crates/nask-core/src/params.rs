@@ -285,7 +285,7 @@ pub struct IssueListParams {
     #[serde(default = "default_issue_list_sort")]
     pub sort: String,
     /// Maximum number of results returned (the vault may contain more;
-    /// default: all)
+    /// default: all; 0 is rejected loudly)
     #[arg(long)]
     #[serde(default)]
     pub limit: Option<usize>,
@@ -713,8 +713,8 @@ pub struct DocSectionReadParams {
     /// Doc id, file stem, or path under docs/.
     pub id: String,
     /// Heading path segments (each segment is a heading title; a
-    /// section's range includes its children). Empty matches no section
-    /// and errors.
+    /// section's range includes its children). Empty returns the whole
+    /// document (root).
     #[serde(default)]
     pub path: Vec<String>,
 }

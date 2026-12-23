@@ -41,16 +41,17 @@ impl From<WorkflowChoice> for InitWorkflow {
 ///
 /// Docs and issues live as plain Markdown in one vault and one graph.
 /// Every MCP tool has a CLI counterpart; the CLI additionally carries
-/// host-side and porcelain leaves (`nask mcp`).
+/// host-side and porcelain leaves (`nask mcp`). The served guide index is
+/// `nask resource get nask://guide`.
 ///
 /// Exit codes (rg-style, documented per command where they differ):
-/// `0` success, `1` clean no-match / no links / lint findings, `2` any
-/// error.
+/// `0` success; `1` a check's negative outcome (no matches, findings,
+/// pending changes, no links); `2` any error; `141` stdout closed early
+/// by a broken pipe. Details: `nask://reference/cli`.
 #[derive(Parser)]
 #[command(
     name = "nask",
     version,
-    about,
     arg_required_else_help = true,
     subcommand_required = true,
     propagate_version = true
@@ -65,6 +66,8 @@ pub struct Cli {
 #[derive(Subcommand)]
 pub enum Commands {
     /// Initialize a Nask vault in the current repository
+    ///
+    /// Details: `nask://guide/getting-started`
     Init {
         /// Id prefix for generated doc ids (default NASK)
         #[arg(long)]
@@ -91,6 +94,8 @@ pub enum Commands {
     /// the editor JSON Schema; `edit` opens the file in `$EDITOR`.
     /// The MCP counterparts are the `config` (read) and `config_set`
     /// (mutation) tools.
+    ///
+    /// Details: `nask://config/overview`
     Config {
         /// The config subcommand to run.
         #[command(subcommand)]
@@ -138,6 +143,13 @@ pub enum Commands {
     /// targets only (a non-doc target has no auto-TOC subject). These
     /// are MCP-face views of the `read` tool (this CLI face covers the
     /// file-target modes).
+    ///
+    /// Details: `nask://reference/read`
+    #[command(after_long_help = r#"Examples:
+  nask read <target>
+  nask read <target> --mode map
+  nask read <target> --mode version | nask edit <target> --expect-version -
+  nask read <target> --mode slice --section "Related" --all"#)]
     //
     // Stays CLI-local (see params.rs / mcp ReadArgs) — field help texts
     // differ per frontend by design.
@@ -238,6 +250,12 @@ pub enum Commands {
     /// and no `ops` verdict is synthesised; `--kind search_replace`
     /// rejects `--dry-run` with the op-0 rejection envelope carrying the
     /// target's current version. The MCP counterpart is the `edit` tool.
+    ///
+    /// Details: `nask://reference/op`
+    #[command(after_long_help = r#"Examples:
+  nask edit <target> --expect-version <token> --range 30 32 --content "New text"
+  nask edit <target> --expect-version <token> --section "Example/Summary" --content @summary.md
+  nask edit <target> --expect-version <token> --kind search_replace --anchor "old" --content "new""#)]
     //
     // Stays CLI-local (see mcp EditArgs) — the CLI binds ops via flags
     // or a stdin/`@file` batch payload, the wire via a typed operations
@@ -286,8 +304,9 @@ pub enum Commands {
         /// similarity tolerant tier.
         #[arg(long)]
         anchor: Option<String>,
-        /// Replacement or insertion payload: positional, `-` for stdin,
-        /// or `@file` (never argv). Delete operations ignore it.
+        /// Replacement or insertion payload for `--content <CONTENT>`:
+        /// `-` for stdin, or `@file` (never argv). Delete operations
+        /// ignore it.
         #[arg(long = "content")]
         content: Option<String>,
         /// Multiple operations as a JSON array on stdin (`-`) or from a
@@ -351,12 +370,16 @@ pub enum Commands {
         json: bool,
     },
     /// Doc operations (typed Markdown documents)
+    ///
+    /// Details: `nask://guide/docs`
     Doc {
         /// The doc subcommand to run.
         #[command(subcommand)]
         command: DocCommands,
     },
     /// Issue operations (in-repo issue tracking)
+    ///
+    /// Details: `nask://guide/issues`
     Issue {
         /// The issue subcommand to run.
         #[command(subcommand)]
@@ -370,11 +393,18 @@ pub enum Commands {
     ///
     /// Exit codes: 0 = matches found, 1 = no matches, 2 = error
     /// (rg-style, CI-friendly).
+    ///
+    /// Details: `nask://reference/query-dsl`
+    #[command(after_long_help = r#"Examples:
+  nask search 'status:open'
+  nask search 'links:[[ARCH-0001]]'
+  nask search --explain 'section:"Design"'"#)]
     //
     // Stays CLI-local (see mcp SearchArgs) — same limit/query
     // divergence as `doc query`.
     Search {
-        /// Maximum number of results returned (the vault may contain more)
+        /// Maximum number of results returned (the vault may contain more;
+        /// 0 is rejected loudly)
         #[arg(long, default_value_t = 20)]
         limit: usize,
         /// Suppress the "(no matches)" message (exit code still reports)
@@ -387,7 +417,7 @@ pub enum Commands {
         #[arg(long)]
         explain: bool,
         /// Query DSL string: field:value, boolean AND/OR/NOT, parens,
-        /// phrase, section:"Title", links:\[\[id\]\], code:lang.
+        /// phrase, section:"Title", `links:[[id]]`, code:lang.
         /// Empty matches everything.
         query: String,
     },
@@ -397,6 +427,8 @@ pub enum Commands {
     /// `info` and `overview` are read-only reports; `index` manages the
     /// derived full-text search index. The group is the single home for
     /// operations that act on the vault as a whole.
+    ///
+    /// Details: `nask://guide/overview`
     #[command(
         flatten_help = true,
         arg_required_else_help = true,
@@ -409,6 +441,8 @@ pub enum Commands {
     },
     /// Run the MCP server — stdio by default, streamable HTTP with
     /// `--http`.
+    ///
+    /// Details: `nask://guide/mcp`
     Mcp {
         /// Serve over streamable HTTP instead of stdio.
         #[arg(long)]
@@ -438,14 +472,17 @@ pub enum Commands {
     ///
     /// `nask resource get <uri>` prints the actual served resource
     /// body — the 1:1 CLI counterpart of the MCP `resource_get` tool.
-    /// Note this is NOT the `schema` command, which prints the
+    /// Note this is NOT `nask config schema`, which prints the
     /// nask.yaml editor JSON Schema.
     Resource {
         /// The resource subcommand to run.
         #[command(subcommand)]
         command: ResourceCommands,
     },
-    /// Generate a shell completion script (bash, zsh, fish, powershell)
+    /// Generate a shell completion script (bash, elvish, fish, powershell,
+    /// zsh)
+    ///
+    /// Details: `nask://reference/cli`
     Completion {
         /// The shell to generate completion for
         #[arg(value_enum)]
@@ -462,6 +499,10 @@ pub enum VaultCommands {
     /// the auto-index toggle, and the effective workflow (status machine
     /// plus issue type map) — the CLI counterpart of the MCP
     /// `vault_info` tool (1:1 parity).
+    ///
+    /// This CLI face prints the human report only: it takes no `--json`
+    /// flag — the structured payload is served by the MCP `vault_info`
+    /// tool. Details: `nask://guide/overview`
     Info,
     /// Show the deterministic vault overview: doc-type and source
     /// counts, issue-status distribution, archive and orphan/dangling
@@ -513,9 +554,9 @@ pub enum VaultCommands {
     /// ids; `--no-exclude` also formats files matched by the `exclude`
     /// globs.
     Fmt {
-        /// Files to format (paths under docs/ or issues/, relative to
-        /// the vault root; a directory recurses). Default: every doc and
-        /// issue.
+        /// Files to format (a docs-tree, issues-tree or registered path,
+        /// relative to the vault root; a directory recurses). Default:
+        /// every doc and issue.
         #[arg(value_name = "PATH")]
         paths: Vec<PathBuf>,
         /// Report what would change without writing anything; exit 1
@@ -530,7 +571,8 @@ pub enum VaultCommands {
         #[arg(long)]
         dry_run: bool,
         /// Restrict the fix pass to these markdown rule ids
-        /// (comma-separated or repeated; canonical ids or aliases).
+        /// (comma-separated or repeated; canonical ids or aliases; an
+        /// unknown id is an error). Default: every active rule.
         #[arg(long, value_name = "ID", value_delimiter = ',')]
         rules: Vec<String>,
         /// Also format files matched by the vault `.rumdl.toml`
@@ -642,11 +684,20 @@ pub enum VaultCommands {
     /// (and the recommended way to ask "is this file fine?"); the
     /// whole-vault default prints at most 20 findings-carrying file
     /// reports plus the whole-set counts, with a truncation pointer, so
-    /// the default answer stays answerable.
+    /// the default answer stays answerable. `--json` is the uncapped
+    /// canonical report too — the sample cap applies to the human
+    /// default only.
     ///
     /// The MCP `validate` tool returns the same envelope
-    /// (`validated` / `violations` / `findings`) under the same sizing
-    /// rule.
+    /// (`validated` / `violations` / `findings`); its unscoped call
+    /// applies the same sample cap, with `findings_count` and
+    /// `findings_truncated` describing the whole set.
+    ///
+    /// Details: `nask://guide/validation`
+    #[command(after_long_help = r#"Examples:
+  nask vault validate
+  nask vault validate docs/guide/overview.md
+  nask vault validate --json --findings-only"#)]
     Validate {
         /// Files to validate and lint (a docs-tree, issues-tree or
         /// registered path, relative to the vault root; a directory
@@ -655,7 +706,9 @@ pub enum VaultCommands {
         /// reported as findings.
         #[arg(value_name = "PATH")]
         paths: Vec<PathBuf>,
-        /// Emit typed JSON (the same envelope as the MCP `validate` tool)
+        /// Emit typed JSON (the same envelope as the MCP `validate`
+        /// tool): the uncapped canonical report — the sample cap applies
+        /// to the human default only
         #[arg(long)]
         json: bool,
         /// JSON mode: keep only files with lint findings or failing blocks
@@ -674,6 +727,8 @@ pub enum VaultCommands {
     /// 1 = findings, 2 = error. `fix` applies the repair catalogue and
     /// exits 0 only when no findings remain (1 when any remain, 2 on
     /// error). The MCP counterpart of `fix` is the `doctor_fix` tool.
+    ///
+    /// Details: `nask://guide/validation`
     Doctor {
         /// Emit typed JSON (checks + repairs)
         #[arg(long)]
@@ -698,10 +753,14 @@ pub enum VaultResourcesCommands {
     /// pages from the page registry, the effective schema
     /// (`nask://schema`), and this vault's concrete template resources
     /// — the same entries the protocol's `resources/list` channel
-    /// serves, including each page's audience and priority.
+    /// serves.
+    ///
+    /// The default human output prints one `uri  title  mimeType` row
+    /// per entry; the `--json` entries carry the full listing fields,
+    /// including each page's audience and priority.
     List {
-        /// Emit typed JSON (the listing entries as served, plus the
-        /// entry count)
+        /// Emit typed JSON (the listing entries as served, including
+        /// audience and priority, plus the entry count)
         #[arg(long)]
         json: bool,
     },
@@ -715,6 +774,12 @@ pub enum VaultDoctorCommands {
     /// Exits 0 only when no findings remain after the repairs, 1 when
     /// findings remain, 2 on error. Every action is idempotent: a second
     /// run over the same state performs no content writes.
+    ///
+    /// Details: `nask://guide/validation`
+    #[command(after_long_help = r#"Examples:
+  nask vault doctor fix --dry-run
+  nask vault doctor fix
+  nask vault doctor fix --only sections"#)]
     Fix {
         /// Files to repair (paths under docs/ or issues/, relative to the
         /// vault root; a directory recurses). Paths select the document
@@ -878,7 +943,7 @@ pub enum VaultArchiveCommands {
         /// Print per-log counts, sizes, and dirty ratios instead of rows
         #[arg(long, conflicts_with_all = ["status", "project", "id", "since", "until"])]
         summary: bool,
-        /// Maximum rows printed (default: all)
+        /// Maximum rows printed (default: all; 0 is rejected loudly)
         #[arg(long, value_name = "N")]
         limit: Option<usize>,
         /// Skip this many rows before the limit
@@ -994,6 +1059,12 @@ pub enum ConfigCommands {
     /// reason — edit the file for those. The `--expect-version` token is
     /// the config file's current version, printed by `nask config list`,
     /// `nask config get` and `nask config where`.
+    ///
+    /// Details: `nask://config/overview`
+    #[command(after_long_help = r#"Examples:
+  nask config set index.auto false --expect-version <token>
+  nask config set conformance.strict true --expect-version <token>
+  nask config set disabled_templates adr --add --expect-version <token>"#)]
     Set {
         /// Dotted key, e.g. `index.auto`
         key: String,
@@ -1071,6 +1142,12 @@ pub enum ConfigCommands {
 #[derive(Subcommand)]
 pub enum DocCommands {
     /// Create a typed doc from a template
+    ///
+    /// Details: `nask://guide/docs`
+    #[command(after_long_help = r#"Examples:
+  nask doc create --type doc --title "First document"
+  nask doc create --type raw --title "Agent guide" --path AGENTS.md
+  nask doc create --type research-note --title "Transport research" --category tooling"#)]
     //
     // Stays CLI-local (see mcp DocCreateArgs) — `--body-file` (argv
     // transport rule) + `--field KEY=VALUE` pairs vs the wire's `body`
@@ -1183,8 +1260,8 @@ pub enum DocCommands {
     /// operators, and markdown-structure operators).
     ///
     /// Exit codes: 0 = matches found, 1 = no matches, 2 = error
-    /// (rg-style, like `query`). The scoped counterpart of `search`,
-    /// which searches docs and issues together.
+    /// (rg-style). The scoped counterpart of `search`, which searches
+    /// docs and issues together.
     //
     // Stays CLI-local (see mcp SearchArgs) — `limit`/`query` help texts
     // and positional-vs-defaulted shape differ per frontend by design,
@@ -1193,7 +1270,7 @@ pub enum DocCommands {
     // `scope` param.
     Query {
         /// Maximum number of results returned (the vault may contain
-        /// more)
+        /// more; 0 is rejected loudly)
         #[arg(long, default_value_t = 20)]
         limit: usize,
         /// Emit typed JSON (field names match the MCP tool outputs)
@@ -1203,7 +1280,7 @@ pub enum DocCommands {
         #[arg(long)]
         explain: bool,
         /// Query DSL string: field:value, boolean AND/OR/NOT, parens,
-        /// phrase, section:"Title", links:\[\[id\]\], code:lang.
+        /// phrase, section:"Title", `links:[[id]]`, code:lang.
         /// Empty matches everything.
         query: String,
     },
@@ -1274,8 +1351,8 @@ pub enum DocCommands {
         #[command(subcommand)]
         command: DocDetailsCommands,
     },
-    /// Manage the doc's threaded `## Comments` section (append-only:
-    /// add, list, show)
+    /// Manage the doc's threaded `## Comments` section (add, list, show
+    /// on the CLI; `op: update` is wire-only through the `comments` tool)
     Comment {
         /// The comment subcommand to run.
         #[command(subcommand)]
@@ -1358,8 +1435,8 @@ pub enum DocCommands {
     },
     /// Make foreign markdown files nask docs: adds the auto fields,
     /// preserves existing frontmatter keys and the body byte-for-byte (no
-    /// section backfill by default). Explicit opt-in — `doctor --fix`
-    /// never converts.
+    /// section backfill by default). Explicit opt-in — `nask vault
+    /// doctor fix` never converts.
     ///
     /// A path inside the docs tree takes the frontmatter route. A path
     /// outside both content roots is registered in place instead: nask
@@ -1433,9 +1510,9 @@ pub enum DocCommands {
     /// docs tree.
     ///
     /// An id-spelled reference is left byte-identical. A reference inside
-    /// a managed `## Comments` span is never rewritten: when the move
-    /// would have invalidated it, it is left as written and the report
-    /// names the file.
+    /// a managed `## History` or `## Comments` span is never rewritten:
+    /// when the move would have invalidated it, it is left as written and
+    /// the report names the file.
     ///
     /// The new stem must be a safe filename stem: lowercase ASCII alnum and
     /// hyphens only, no leading dot, no path separators. A destination
@@ -1447,7 +1524,10 @@ pub enum DocCommands {
     /// reported as a partial move with the completed phases and the
     /// version token to retry with. A per-file stale token on any
     /// inbound file blocks the rename before the first write, so the doc
-    /// stays at its original path with its inbound files unchanged.
+    /// stays at its original path with its inbound files unchanged. A
+    /// markdown destination that resolves to nothing before the move but
+    /// would resolve to a file after it stops the rename before its first
+    /// write.
     Rename {
         /// The op parameters (id, `new_stem` / `path`, version).
         #[command(flatten)]
@@ -1497,12 +1577,14 @@ pub enum DocCategoryCommands {
     /// the auto fields. The inbound references the move can relocate are
     /// rewritten to the moved file's own relative destination before the
     /// move; an id-spelled reference is left byte-identical, and a
-    /// reference inside a managed `## Comments` span is never rewritten —
-    /// when the move would have invalidated it, the report names the
-    /// file. A failure after that batch is reported as a partial move
-    /// with the completed phases and the version token to retry with. Any
-    /// safe category name is allowed (`projects` is the default when
-    /// unset at create).
+    /// reference inside a managed `## History` or `## Comments` span is
+    /// never rewritten — when the move would have invalidated it, the
+    /// report names the file. A markdown destination that resolves to
+    /// nothing before the move but would resolve to a file after it stops
+    /// the move before any write. A failure after that batch is reported
+    /// as a partial move with the completed phases and the version token
+    /// to retry with. Any safe category name is allowed (`projects` is the
+    /// default when unset at create).
     Set {
         /// The op parameters (id, version, category).
         #[command(flatten)]
@@ -1510,10 +1592,10 @@ pub enum DocCategoryCommands {
     },
 }
 
-/// Threaded doc comments (`## Comments`, append-only in v1): add a
-/// top-level comment or a nested reply, and list the thread (an
-/// index-only, windowed listing; bodies read back through `comment
-/// show`).
+/// Threaded doc comments (`## Comments`): add a top-level comment or a
+/// nested reply, and list the thread (an index-only, windowed listing;
+/// bodies read back through `comment show`; `op: update` on the
+/// `comments` tool replaces an existing comment body).
 #[derive(Subcommand)]
 pub enum DocCommentCommands {
     /// Append a comment (ids c1, c2, ...); --reply-to nests a reply under
@@ -2158,11 +2240,11 @@ pub enum IssueCommands {
     /// Search issues only (full-text + frontmatter filters)
     ///
     /// Exit codes: 0 = matches found, 1 = no matches, 2 = error
-    /// (rg-style, like `query`). The scoped counterpart of `search`,
-    /// which searches docs and issues together.
+    /// (rg-style). The scoped counterpart of `search`, which searches
+    /// docs and issues together.
     Query {
         /// Maximum number of results returned (the vault may contain
-        /// more)
+        /// more; 0 is rejected loudly)
         #[arg(long, default_value_t = 20)]
         limit: usize,
         /// Emit typed JSON (field names match the MCP tool outputs)
@@ -2172,11 +2254,15 @@ pub enum IssueCommands {
         #[arg(long)]
         explain: bool,
         /// Query DSL string: field:value, boolean AND/OR/NOT, parens,
-        /// phrase, section:"Title", links:\[\[id\]\], code:lang.
+        /// phrase, section:"Title", `links:[[id]]`, code:lang.
         /// Empty matches everything.
         query: String,
     },
     /// Update an issue (title, status, priority, labels, ...)
+    #[command(after_long_help = r#"Examples:
+  nask issue update <id> --status in_progress --expect-version <token>
+  nask issue update <id> --close "done" --expect-version <token>
+  nask issue update <id> --reopen --expect-version <token>"#)]
     //
     // Stays CLI-local (see mcp IssueUpdateArgs) — repeatable plain
     // flags + `--field KEY=VALUE` vs string-or-vec labels, tri-state
@@ -2270,8 +2356,9 @@ pub enum IssueCommands {
         #[command(subcommand)]
         command: SubtaskCommands,
     },
-    /// Manage the issue's threaded `## Comments` section (append-only:
-    /// add, list, show — the mirror of `doc comment`)
+    /// Manage the issue's threaded `## Comments` section (add, list, show
+    /// — the mirror of `doc comment`; `op: update` is wire-only through
+    /// the `comments` tool)
     Comment {
         /// The comment subcommand to run.
         #[command(subcommand)]
@@ -2319,7 +2406,9 @@ pub enum IssueCommands {
     },
     /// `## Related` operations on an issue (add, remove, list) — the
     /// mirror of `doc related`: issue refs become `[[PREFIX-xxxx]]`
-    /// wikilinks, doc refs `[label](docs/...)` path links, urls allowed.
+    /// wikilinks, doc refs `[label](path)` links in the canonical
+    /// source-relative form (`docs/...` accepted as input), urls
+    /// allowed.
     Related {
         /// The related subcommand to run.
         #[command(subcommand)]
@@ -2354,10 +2443,10 @@ pub enum IssueCommands {
     },
 }
 
-/// Threaded issue comments (`## Comments` after `## History`, append-only
-/// in v1): add a top-level comment or a nested reply, and list the thread
-/// — the mirror of [`DocCommentCommands`] with the same flags and id
-/// scheme (c1, c2, ...; replies c1-r1, c1-r2, ... one level deep).
+/// Threaded issue comments (`## Comments` after `## History`): add a
+/// top-level comment or a nested reply, and list the thread — the mirror
+/// of [`DocCommentCommands`] with the same flags and id scheme (c1, c2,
+/// ...; replies c1-r1, c1-r2, ... one level deep).
 #[derive(Subcommand)]
 pub enum IssueCommentCommands {
     /// Append a comment (ids c1, c2, ...); --reply-to nests a reply under
@@ -2472,6 +2561,10 @@ pub enum SubtaskCommands {
         params: nask_core::params::IssueRefParams,
     },
     /// Check or un-check a subtask by 1-based index
+    ///
+    /// Index 1 on an issue that has no `## Subtasks` checklist creates
+    /// the section with one empty item; any higher index then errors
+    /// with a zero count.
     //
     // Stays CLI-local (see mcp IssueSubtaskSetArgs) — tri-state
     // `--done`/`--undone` flags vs a single defaulted wire bool.
@@ -2484,7 +2577,8 @@ pub enum SubtaskCommands {
         #[arg(long = "expect-version")]
         expect_version: String,
         /// 1-based subtask index within `## Subtasks` (checkbox items
-        /// only)
+        /// only); index 1 creates `## Subtasks` with an empty item when
+        /// the issue has none
         index: usize,
         /// Mark the subtask done (`- [x]`; the default when neither
         /// flag is given)

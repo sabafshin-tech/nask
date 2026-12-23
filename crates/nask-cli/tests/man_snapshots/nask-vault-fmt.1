@@ -25,7 +25,7 @@ Print a unified diff for every changed file (implies `\-\-check`)
 Alias of `\-\-check`
 .TP
 \fB\-\-rules\fR \fI<ID>\fR
-Restrict the fix pass to these markdown rule ids (comma\-separated or repeated; canonical ids or aliases)
+Restrict the fix pass to these markdown rule ids (comma\-separated or repeated; canonical ids or aliases; an unknown id is an error). Default: every active rule
 .TP
 \fB\-\-no\-exclude\fR
 Also format files matched by the vault `.rumdl.toml` `exclude` globs
@@ -40,6 +40,6 @@ Print help (see a summary with \*(Aq\-h\*(Aq)
 Print version
 .TP
 [\fIPATH\fR]
-Files to format (paths under docs/ or issues/, relative to the vault root; a directory recurses). Default: every doc and issue
+Files to format (a docs\-tree, issues\-tree or registered path, relative to the vault root; a directory recurses). Default: every doc and issue
 .SH VERSION
 v0.0.0

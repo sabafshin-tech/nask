@@ -2,11 +2,11 @@
 .el .ds Aq '
 .TH NASK-DOC-IMPORT 1  "nask 0.0.0" "Nask Manual"
 .SH NAME
-nask\-doc\-import \- Make foreign markdown files nask docs: adds the auto fields, preserves existing frontmatter keys and the body byte\-for\-byte (no section backfill by default). Explicit opt\-in — `doctor \-\-fix` never converts
+nask\-doc\-import \- Make foreign markdown files nask docs: adds the auto fields, preserves existing frontmatter keys and the body byte\-for\-byte (no section backfill by default). Explicit opt\-in — `nask vault doctor fix` never converts
 .SH SYNOPSIS
 \fBnask doc import\fR [\fB\-\-dry\-run\fR] [\fB\-\-skeleton\-only\fR] [\fB\-\-raw\fR] [\fB\-\-type\fR] [\fB\-\-expect\-version\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIPATH\fR>
 .SH DESCRIPTION
-Make foreign markdown files nask docs: adds the auto fields, preserves existing frontmatter keys and the body byte\-for\-byte (no section backfill by default). Explicit opt\-in — `doctor \-\-fix` never converts.
+Make foreign markdown files nask docs: adds the auto fields, preserves existing frontmatter keys and the body byte\-for\-byte (no section backfill by default). Explicit opt\-in — `nask vault doctor fix` never converts.
 .PP
 A path inside the docs tree takes the frontmatter route. A path outside both content roots is registered in place instead: nask records it as a managed document, declares the requested `\-\-type` (default `raw`), and leaves every byte of the file as it is. The result reports the route it took. Re\-importing a registered path with a different `\-\-type` updates the entry\*(Aqs declared type and leaves the file untouched.
 .PP

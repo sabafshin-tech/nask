@@ -33,7 +33,7 @@ Usage: nask doc section read <ID> [PATH]...
 Arguments:
   <ID>       Doc id, file stem, or path under docs/
   [PATH]...  Heading path segments (each segment is a heading title; a section's range includes its
-             children). Empty matches no section and errors
+             children). Empty returns the whole document (root)
 
 Options:
   -h, --help     Print help

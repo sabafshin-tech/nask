@@ -2,15 +2,15 @@
 .el .ds Aq '
 .TH NASK 1  "nask 0.0.0" "Nask Manual"
 .SH NAME
-nask \- Nask CLI — typed Markdown knowledge base, one command per capability
+nask \- Nask — a typed Markdown knowledge base for your repo
 .SH SYNOPSIS
 \fBnask\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
 .SH DESCRIPTION
 Nask — a typed Markdown knowledge base for your repo.
 .PP
-Docs and issues live as plain Markdown in one vault and one graph. Every MCP tool has a CLI counterpart; the CLI additionally carries host\-side and porcelain leaves (`nask mcp`).
+Docs and issues live as plain Markdown in one vault and one graph. Every MCP tool has a CLI counterpart; the CLI additionally carries host\-side and porcelain leaves (`nask mcp`). The served guide index is `nask resource get nask://guide`.
 .PP
-Exit codes (rg\-style, documented per command where they differ): `0` success, `1` clean no\-match / no links / lint findings, `2` any error.
+Exit codes (rg\-style, documented per command where they differ): `0` success; `1` a check\*(Aqs negative outcome (no matches, findings, pending changes, no links); `2` any error; `141` stdout closed early by a broken pipe. Details: `nask://reference/cli`.
 .SH OPTIONS
 .TP
 \fB\-h\fR, \fB\-\-help\fR
@@ -57,6 +57,6 @@ nask\-resource(1)
 Fetch a served MCP resource by URI via the `get` subcommand
 .TP
 nask\-completion(1)
-Generate a shell completion script (bash, zsh, fish, powershell)
+Generate a shell completion script (bash, elvish, fish, powershell, zsh)
 .SH VERSION
 v0.0.0

@@ -12,13 +12,15 @@ The default scope is every doc, issue and resolvable `managed_paths:` register f
 .PP
 The gate is the aggregate of both channels: 0 = no violations and no findings, 1 = at least one violation or finding, 2 = error. Findings are stated in the human output when they exist. `\-\-schema\-only` restores the schema\-only gate (findings are still reported).
 .PP
-Payload sizing: naming a `PATH` is the uncapped canonical report (and the recommended way to ask "is this file fine?"); the whole\-vault default prints at most 20 findings\-carrying file reports plus the whole\-set counts, with a truncation pointer, so the default answer stays answerable.
+Payload sizing: naming a `PATH` is the uncapped canonical report (and the recommended way to ask "is this file fine?"); the whole\-vault default prints at most 20 findings\-carrying file reports plus the whole\-set counts, with a truncation pointer, so the default answer stays answerable. `\-\-json` is the uncapped canonical report too — the sample cap applies to the human default only.
 .PP
-The MCP `validate` tool returns the same envelope (`validated` / `violations` / `findings`) under the same sizing rule.
+The MCP `validate` tool returns the same envelope (`validated` / `violations` / `findings`); its unscoped call applies the same sample cap, with `findings_count` and `findings_truncated` describing the whole set.
+.PP
+Details: `nask://guide/validation`
 .SH OPTIONS
 .TP
 \fB\-\-json\fR
-Emit typed JSON (the same envelope as the MCP `validate` tool)
+Emit typed JSON (the same envelope as the MCP `validate` tool): the uncapped canonical report — the sample cap applies to the human default only
 .TP
 \fB\-\-findings\-only\fR
 JSON mode: keep only files with lint findings or failing blocks (clean\-file reports are omitted; the `validated` count is unchanged)
@@ -34,5 +36,10 @@ Print version
 .TP
 [\fIPATH\fR]
 Files to validate and lint (a docs\-tree, issues\-tree or registered path, relative to the vault root; a directory recurses). Default: every doc, issue and resolvable `managed_paths:` register file, with stale register entries reported as findings
+.SH EXTRA
+Examples:
+  nask vault validate
+  nask vault validate docs/guide/overview.md
+  nask vault validate \-\-json \-\-findings\-only
 .SH VERSION
 v0.0.0

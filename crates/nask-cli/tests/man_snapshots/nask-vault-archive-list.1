@@ -30,7 +30,7 @@ Upper bound on the effective `updated_at` (RFC3339 or `YYYY\-MM\-DD`; a date cov
 Print per\-log counts, sizes, and dirty ratios instead of rows
 .TP
 \fB\-\-limit\fR \fI<N>\fR
-Maximum rows printed (default: all)
+Maximum rows printed (default: all; 0 is rejected loudly)
 .TP
 \fB\-\-offset\fR \fI<N>\fR
 Skip this many rows before the limit

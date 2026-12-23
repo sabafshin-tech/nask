@@ -24,7 +24,7 @@ Only list the live children of this issue id. An id that names no issue, or one 
 Sort column: id, severity, priority, status, created, updated (default: severity, highest impact first)
 .TP
 \fB\-\-limit\fR \fI<LIMIT>\fR
-Maximum number of results returned (the vault may contain more; default: all)
+Maximum number of results returned (the vault may contain more; default: all; 0 is rejected loudly)
 .TP
 \fB\-\-label\fR \fI<LABEL>\fR
 Only list issues carrying this label (repeatable; matches any)

@@ -11,10 +11,12 @@ Search the knowledge base (docs + issues) with a DSL query.
 The DSL supports frontmatter\-field scoping, boolean operators, and markdown\-structure operators — the combined counterpart of `doc query` (docs only) and `issue query` (issues only).
 .PP
 Exit codes: 0 = matches found, 1 = no matches, 2 = error (rg\-style, CI\-friendly).
+.PP
+Details: `nask://reference/query\-dsl`
 .SH OPTIONS
 .TP
 \fB\-\-limit\fR \fI<LIMIT>\fR [default: 20]
-Maximum number of results returned (the vault may contain more)
+Maximum number of results returned (the vault may contain more; 0 is rejected loudly)
 .TP
 \fB\-\-quiet\fR
 Suppress the "(no matches)" message (exit code still reports)
@@ -32,6 +34,11 @@ Print help (see a summary with \*(Aq\-h\*(Aq)
 Print version
 .TP
 <\fIQUERY\fR>
-Query DSL string: field:value, boolean AND/OR/NOT, parens, phrase, section:"Title", links:\\[\\[id\\]\\], code:lang. Empty matches everything
+Query DSL string: field:value, boolean AND/OR/NOT, parens, phrase, section:"Title", `links:[[id]]`, code:lang. Empty matches everything
+.SH EXTRA
+Examples:
+  nask search \*(Aqstatus:open\*(Aq
+  nask search \*(Aqlinks:[[ARCH\-0001]]\*(Aq
+  nask search \-\-explain \*(Aqsection:"Design"\*(Aq
 .SH VERSION
 v0.0.0
