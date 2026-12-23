@@ -48,10 +48,18 @@ Batch rules (shared by every op):
   `line_remove`, and `search_replace` — must be the sole op of their
   batch: each writes outside the ordinary text chain (a file move, a
   two-entity write, a fresh-snapshot line resolution, or a re-read of
-  the target for the prose anchor). Under `dry_run` the delegated ops
-  (`category_set`, the supersedes and deps pairs, the line trio) are
-  not simulated — their `elements` report carries the not-simulated
-  note and no `ops` verdict is synthesised; `search_replace` rejects
+  the target for the prose anchor). Under `dry_run` a changed batch
+  finalises the candidate (target-kind preparation included) and reports
+  the same artifact delta warnings as an apply, refusing a newly
+  introduced finding under `conformance.writes: block`; the returned
+  text (when requested) is the post-prepare candidate and `version` stays
+  the pre-edit snapshot token. The delegated ops (`category_set`, the
+  supersedes and deps pairs, the line trio) are not simulated — each
+  emits one structured `NOT-SIMULATED` warning (`rule: "NOT-SIMULATED"`,
+  `severity: "warning"`, the target's vault-relative `path`, `line: 0`,
+  `column: 0`, `fix: "manual"`, and the op tag in `message`), its
+  `elements` report keeps `op` and `changed: false` with no details
+  note, and no `ops` verdict is synthesised; `search_replace` rejects
   `dry_run` loudly with the op-0 rejection envelope carrying the
   target's current version (it applies through the single-op line seam).
 - `related_add` and the link/wikilink adds validate written targets
@@ -73,8 +81,9 @@ Batch rules (shared by every op):
   custom field is a no-op with an unchanged note.
 - `category_set` — `{category}`. Relocates a research-note doc into
   `docs/research/<category>/` (frontmatter + directory placement,
-  atomic). Delegated: runs alone; not simulated under `dry_run`
-  (reported on `elements`, no `ops` verdict).
+  atomic). Delegated: runs alone; under `dry_run` emits one
+  `NOT-SIMULATED` warning on `warnings` (the `elements` report keeps
+  `changed: false`, no `ops` verdict).
 
 ## Links & wikilinks (docs AND issues)
 
@@ -156,12 +165,15 @@ Batch rules (shared by every op):
   class, similarity score, and a `verify the edit` hint on the result;
   suggestions are advisory only, nothing fuzzy is applied. Multi-line
   content allowed; a trailing newline is not doubled. Delegated: runs
-  alone; not simulated under `dry_run` (reported on `elements`, no `ops`
-  verdict).
+  alone; under `dry_run` emits one `NOT-SIMULATED` warning on `warnings`
+  (the `elements` report keeps `changed: false`, no `ops` verdict).
 - `line_replace` — `{anchor?, line?, content}`. Replaces the target
   line's full content; the line's termination is preserved. Same
-  address resolution and protection rules as `line_insert`.
-- `line_remove` — `{anchor?, line?}`. Removes the target line entirely.
+  address resolution, protection rules, and delegated dry-run warning
+  as `line_insert`.
+- `line_remove` — `{anchor?, line?}`. Removes the target line entirely;
+  delegated like the rest of the line trio (one `NOT-SIMULATED` warning
+  under `dry_run`).
 - Every line op routes through the protected-range-aware machinery: a
   line inside the managed History/Comments sections or a managed
   frontmatter field is rejected loudly. An anchor miss or ambiguity
@@ -264,25 +276,29 @@ SHA-256 `version` token — the same token the write boundary compares.
   kept in sync). Validated: the target resolves (archive-aware; deleted
   rejected), no self-links, no cycles (the error names the cycle path),
   and ADR chains stay monotonic. Re-adding an existing edge is a no-op.
-  Delegated: runs alone; the links seam writes both entities. On issues
-  a `supersedes: <id>` history entry is recorded.
+  Delegated: runs alone; the links seam writes both entities; under
+  `dry_run` emits one `NOT-SIMULATED` warning on `warnings`. On issues a
+  `supersedes: <id>` history entry is recorded.
 - `supersedes_remove` — `{target}`. The target leaves the source's
   `supersedes` and, when it still resolves, the source leaves the
   target's `superseded_by`. No-op when the edge is absent. Delegated:
-  runs alone.
+  runs alone; under `dry_run` emits one `NOT-SIMULATED` warning on
+  `warnings`.
 - `deps_add` — `{target}`. Writes `blocked_by: [target]` on the source
   and `blocks: [source]` on the target (both ID-based and kept in
   sync). Validated: the target resolves to a live or closed-archived
   issue — docs and deleted issues are rejected loudly (dependency edges
   are issue-to-issue) — and self-edges are rejected; other cycles are
   legal writes (`doctor` flags them). Re-adding an existing edge is a
-  no-op. Delegated: runs alone; the links seam writes both entities. On
+  no-op. Delegated: runs alone; the links seam writes both entities; under
+  `dry_run` emits one `NOT-SIMULATED` warning on `warnings`. On
   issues a `blocked_by: <id>` history entry is recorded (and
   `blocks: <id>` on the target).
 - `deps_remove` — `{target}`. The target leaves the source's
   `blocked_by` and, when it still resolves, the source leaves the
   target's `blocks`. No-op when the edge is absent. Delegated: runs
-  alone.
+  alone; under `dry_run` emits one `NOT-SIMULATED` warning on
+  `warnings`.
 - Comment writes are NOT element ops on this tool: append, reply, and
   body replacement travel through the MCP `comments` tool (`op: add` with
   `reply_to?`, `op: update` with a `comment_id` and a new `body`); the CLI

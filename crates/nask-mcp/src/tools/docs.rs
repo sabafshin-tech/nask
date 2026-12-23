@@ -167,7 +167,7 @@ impl NaskServer {
     // inputSchema property descriptions (EditArgs/EditOpArg docs) and
     // the nask://reference/op resource.
     #[tool(
-        description = "Unified versioned edit of any vault target: one batch of coordinate splices or typed element ops; rejections carry per-op verdicts. Under `dry_run`, delegated ops report on `elements` (not simulated); `search_replace` rejects with the op-0 envelope. Details: nask://reference/op.",
+        description = "Unified versioned edit of any vault target: one batch of coordinate splices or typed element ops; rejections carry per-op verdicts. `dry_run` finalises the candidate and reports apply's delta warnings (block mode refuses); delegated ops warn `NOT-SIMULATED`; `search_replace` rejects with the op-0 envelope. Details: nask://reference/op.",
         annotations(
             read_only_hint = false,
             idempotent_hint = false,
@@ -862,10 +862,14 @@ pub struct EditArgs {
     /// `deps_add`, `deps_remove`, `line_insert`, `line_replace`,
     /// `line_remove`, and `search_replace` must be the sole op of their
     /// batch (each writes
-    /// outside the ordinary text chain). The delegated ops
+    /// outside the ordinary text chain). Under `dry_run` the simulated
+    /// batch finalises the candidate and reports the same artifact delta
+    /// warnings as apply (block mode refuses a newly introduced finding);
+    /// the delegated ops
     /// (`category_set`, the supersedes and deps pairs, and the line
-    /// trio) are not simulated under `dry_run` — their not-simulated
-    /// note rides `elements` and no `ops` verdict is synthesised;
+    /// trio) are not simulated — each emits one structured
+    /// `NOT-SIMULATED` warning, its `elements` report keeps `changed:
+    /// false` with no details note, and no `ops` verdict is synthesised;
     /// `search_replace` rejects `dry_run` loudly with the op-0 rejection
     /// envelope carrying the target's current version.
     ///
@@ -888,12 +892,17 @@ pub struct EditArgs {
     #[schemars(schema_with = "edit_ops_arg_schema")]
     #[serde(deserialize_with = "deserialize_operations")]
     pub operations: Vec<serde_json::Value>,
-    /// Validate and report without writing anything. Text mutations
-    /// report their would-be result; the delegated ops (`category_set`,
-    /// the supersedes and deps pairs, the line trio) are not simulated —
-    /// their `elements` report says so and no `ops` verdict is
-    /// synthesised; `search_replace` rejects `dry_run` loudly with the
-    /// op-0 rejection envelope carrying the target's current version.
+    /// Validate and report without writing anything. A changed batch
+    /// returns the post-prepare candidate text and the same artifact
+    /// delta warnings as apply (under `conformance.writes: block` a
+    /// newly introduced finding refuses the simulation as it refuses the
+    /// write), under the pre-edit snapshot token. The delegated ops
+    /// (`category_set`, the supersedes and deps pairs, the line trio)
+    /// are not simulated — each emits one structured `NOT-SIMULATED`
+    /// warning, its `elements` report keeps `changed: false` with no
+    /// details note, and no `ops` verdict is synthesised;
+    /// `search_replace` rejects `dry_run` loudly with the op-0 rejection
+    /// envelope carrying the target's current version.
     #[serde(default)]
     pub dry_run: bool,
     /// Response text policy: the resulting document is OMITTED from a

@@ -27494,6 +27494,182 @@ fn edit_dry_run_single_splice_reports_the_pre_edit_version_and_writes_nothing() 
 }
 
 #[test]
+fn edit_dry_run_reports_the_same_conformance_delta_as_apply_and_blocks() {
+    let dir = temp_dir("edit-dry-run-delta");
+    init_ok(&dir);
+    create_doc_with_body(
+        &dir,
+        "doc",
+        "Delta Dry",
+        "# Delta Dry\n\n## Summary\n\nsum\n\n## Context\n\nctx\n\n## Details\n\nd\n\n## Related\n\nrel\n",
+    );
+    let path = docs_file(&dir, "delta-dry");
+    let version = cli_doc_version(&dir, "delta-dry.md");
+    let before = fs::read_to_string(&path).unwrap();
+
+    // Report mode: the dry run reports the SECTIONS delta apply reports.
+    let dry = nask()
+        .current_dir(&dir)
+        .args([
+            "edit",
+            "delta-dry",
+            "--expect-version",
+            &version,
+            "--kind",
+            "delete",
+            "--section",
+            "Delta Dry/Summary",
+            "--dry-run",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        dry.status.success(),
+        "dry-run: {}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    let dry_json: serde_json::Value = serde_json::from_slice(&dry.stdout).expect("dry JSON");
+    assert_eq!(dry_json["dry_run"], true, "{dry_json}");
+    assert_eq!(
+        dry_json["version"],
+        serde_json::json!(version),
+        "{dry_json}"
+    );
+    assert!(
+        dry_json["warnings"].as_array().is_some_and(|warnings| {
+            warnings.iter().any(|warning| {
+                warning["rule"] == "SECTIONS"
+                    && warning["message"]
+                        .as_str()
+                        .is_some_and(|message| message.contains("Summary"))
+            })
+        }),
+        "the SECTIONS delta rides the dry run: {dry_json}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "dry run writes nothing"
+    );
+
+    let applied = nask()
+        .current_dir(&dir)
+        .args([
+            "edit",
+            "delta-dry",
+            "--expect-version",
+            &version,
+            "--kind",
+            "delete",
+            "--section",
+            "Delta Dry/Summary",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        applied.status.success(),
+        "apply: {}",
+        String::from_utf8_lossy(&applied.stderr)
+    );
+    let applied_json: serde_json::Value =
+        serde_json::from_slice(&applied.stdout).expect("applied JSON");
+    assert_eq!(
+        dry_json["warnings"], applied_json["warnings"],
+        "the dry-run warnings equal apply's"
+    );
+    assert_eq!(dry_json["warnings_count"], applied_json["warnings_count"]);
+    assert_eq!(
+        dry_json["warnings_truncated"],
+        applied_json["warnings_truncated"]
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn edit_dry_run_refuses_under_block_mode_with_exit_two() {
+    let dir = temp_dir("edit-dry-run-block");
+    init_ok(&dir);
+    create_doc_with_body(
+        &dir,
+        "doc",
+        "Blocked Dry",
+        "# Blocked Dry\n\n## Summary\n\nsum\n\n## Context\n\nctx\n\n## Details\n\nd\n\n## Related\n\nrel\n",
+    );
+    let config_path = dir.join(".nask").join("nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}conformance:\n  writes: block\n"),
+    )
+    .unwrap();
+    let path = docs_file(&dir, "blocked-dry");
+    let version = cli_doc_version(&dir, "blocked-dry.md");
+    let before = fs::read_to_string(&path).unwrap();
+
+    let dry = nask()
+        .current_dir(&dir)
+        .args([
+            "edit",
+            "blocked-dry",
+            "--expect-version",
+            &version,
+            "--kind",
+            "delete",
+            "--section",
+            "Blocked Dry/Summary",
+            "--dry-run",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(dry.status.code(), Some(2), "block-mode dry run exits 2");
+    let envelope: serde_json::Value =
+        serde_json::from_slice(&dry.stdout).expect("dry-run rejection envelope");
+    assert_eq!(envelope["applied"], false, "{envelope}");
+    let error = envelope["error"].as_str().expect("error string");
+    assert!(
+        error.contains("missing required section") && error.contains("Summary"),
+        "the refusal names the rule: {envelope}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "a refused dry run writes zero bytes"
+    );
+
+    let applied = nask()
+        .current_dir(&dir)
+        .args([
+            "edit",
+            "blocked-dry",
+            "--expect-version",
+            &version,
+            "--kind",
+            "delete",
+            "--section",
+            "Blocked Dry/Summary",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(applied.status.code(), Some(2), "block-mode apply exits 2");
+    let applied_envelope: serde_json::Value =
+        serde_json::from_slice(&applied.stdout).expect("apply rejection envelope");
+    assert_eq!(
+        envelope, applied_envelope,
+        "the dry-run refusal envelope matches apply's"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "a refused apply writes zero bytes"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn edit_search_replace_dry_run_rejects_loudly_without_writing() {
     let dir = temp_dir("edit-search-replace-dry-run");
     init_ok(&dir);
