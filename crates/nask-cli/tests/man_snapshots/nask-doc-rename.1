@@ -10,11 +10,11 @@ Rename a doc to a new destination and update the inbound `wikilink/markdown_link
 .PP
 Exactly one of `\-\-new\-stem` / `\-\-path` is required. `\-\-new\-stem` lands a docs\-tree document in its type\*(Aqs directory with its sub\-path preserved, and a registered file in its current parent with its register key rewritten. `\-\-path` names the destination file verbatim (vault\-root\-relative, ending in `.md`); a rename may not cross the content\-root boundary between the register and the docs tree.
 .PP
-An id\-spelled reference is left byte\-identical. A reference inside a managed `## Comments` span is never rewritten: when the move would have invalidated it, it is left as written and the report names the file.
+An id\-spelled reference is left byte\-identical. A reference inside a managed `## History` or `## Comments` span is never rewritten: when the move would have invalidated it, it is left as written and the report names the file.
 .PP
 The new stem must be a safe filename stem: lowercase ASCII alnum and hyphens only, no leading dot, no path separators. A destination equal to the document\*(Aqs current path is a no\-op (returns the unchanged path).
 .PP
-The multi\-file operation is not atomic: the inbound references are rewritten before the rename, and a failure between the two is reported as a partial move with the completed phases and the version token to retry with. A per\-file stale token on any inbound file blocks the rename before the first write, so the doc stays at its original path with its inbound files unchanged.
+The multi\-file operation is not atomic: the inbound references are rewritten before the rename, and a failure between the two is reported as a partial move with the completed phases and the version token to retry with. A per\-file stale token on any inbound file blocks the rename before the first write, so the doc stays at its original path with its inbound files unchanged. A markdown destination that resolves to nothing before the move but would resolve to a file after it stops the rename before its first write.
 .SH OPTIONS
 .TP
 \fB\-\-new\-stem\fR \fI<NEW_STEM>\fR

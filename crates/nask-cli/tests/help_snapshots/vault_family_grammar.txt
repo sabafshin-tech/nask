@@ -9,6 +9,8 @@ Vault-scoped operator commands: facts, overview, index maintenance, validation, 
 `info` and `overview` are read-only reports; `index` manages the derived full-text search index. The
 group is the single home for operations that act on the vault as a whole.
 
+Details: `nask://guide/overview`
+
 Usage: nask vault info
        nask vault overview
        nask vault index <COMMAND>
@@ -30,7 +32,7 @@ Options:
 nask vault info:
 Show vault facts: root path, doc/issue counts (with the `managed_paths:` register breakdown), embedded-block parser mode, the auto-index toggle, and the effective workflow (status machine plus issue type map) — the CLI counterpart of the MCP `vault_info` tool (1:1 parity)
   -h, --help
-          Print help
+          Print help (see a summary with '-h')
 
   -V, --version
           Print version
@@ -72,7 +74,7 @@ Format markdown files with the fix-based engine: apply every available fix (mark
 
       --rules <ID>
           Restrict the fix pass to these markdown rule ids (comma-separated or repeated; canonical
-          ids or aliases)
+          ids or aliases; an unknown id is an error). Default: every active rule
 
       --no-exclude
           Also format files matched by the vault `.rumdl.toml` `exclude` globs
@@ -87,8 +89,8 @@ Format markdown files with the fix-based engine: apply every available fix (mark
           Print version
 
   [PATH]...
-          Files to format (paths under docs/ or issues/, relative to the vault root; a directory
-          recurses). Default: every doc and issue
+          Files to format (a docs-tree, issues-tree or registered path, relative to the vault root;
+          a directory recurses). Default: every doc and issue
 
 nask vault lint:
 Lint the vault (or specific files): markdown rules (rumdl `MD0xx`), embedded blocks (mermaid/katex/math/plantuml/gantt), and nask-native checks (frontmatter schema, doc conformance — SECTIONS + FRONTMATTER — wikilinks, issue layout, supersedes/related-issues and dependency-edge consistency, `<details>` blocks)
@@ -109,7 +111,8 @@ Lint the vault (or specific files): markdown rules (rumdl `MD0xx`), embedded blo
 nask vault validate:
 Validate the vault against the schema and lint it
       --json
-          Emit typed JSON (the same envelope as the MCP `validate` tool)
+          Emit typed JSON (the same envelope as the MCP `validate` tool): the uncapped canonical
+          report — the sample cap applies to the human default only
 
       --findings-only
           JSON mode: keep only files with lint findings or failing blocks (clean-file reports are
@@ -157,13 +160,19 @@ Print this message or the help of the given subcommand(s)
 ===== nask vault info =====
 Show vault facts: root path, doc/issue counts (with the `managed_paths:` register breakdown),
 embedded-block parser mode, the auto-index toggle, and the effective workflow (status machine plus
-issue type map) — the CLI counterpart of the MCP `vault_info` tool (1:1 parity)
+issue type map) — the CLI counterpart of the MCP `vault_info` tool (1:1 parity).
+
+This CLI face prints the human report only: it takes no `--json` flag — the structured payload is
+served by the MCP `vault_info` tool. Details: `nask://guide/overview`
 
 Usage: nask vault info
 
 Options:
-  -h, --help     Print help
-  -V, --version  Print version
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
 
 ===== nask vault overview =====
 Show the deterministic vault overview: doc-type and source counts, issue-status distribution,
@@ -323,7 +332,7 @@ Options:
           Print per-log counts, sizes, and dirty ratios instead of rows
 
       --limit <N>
-          Maximum rows printed (default: all)
+          Maximum rows printed (default: all; 0 is rejected loudly)
 
       --offset <N>
           Skip this many rows before the limit
@@ -478,8 +487,8 @@ Usage: nask vault fmt [OPTIONS] [PATH]...
 
 Arguments:
   [PATH]...
-          Files to format (paths under docs/ or issues/, relative to the vault root; a directory
-          recurses). Default: every doc and issue
+          Files to format (a docs-tree, issues-tree or registered path, relative to the vault root;
+          a directory recurses). Default: every doc and issue
 
 Options:
       --check
@@ -493,7 +502,7 @@ Options:
 
       --rules <ID>
           Restrict the fix pass to these markdown rule ids (comma-separated or repeated; canonical
-          ids or aliases)
+          ids or aliases; an unknown id is an error). Default: every active rule
 
       --no-exclude
           Also format files matched by the vault `.rumdl.toml` `exclude` globs
@@ -525,10 +534,14 @@ violation or finding, 2 = error. Findings are stated in the human output when th
 
 Payload sizing: naming a `PATH` is the uncapped canonical report (and the recommended way to ask "is
 this file fine?"); the whole-vault default prints at most 20 findings-carrying file reports plus the
-whole-set counts, with a truncation pointer, so the default answer stays answerable.
+whole-set counts, with a truncation pointer, so the default answer stays answerable. `--json` is the
+uncapped canonical report too — the sample cap applies to the human default only.
 
-The MCP `validate` tool returns the same envelope (`validated` / `violations` / `findings`) under
-the same sizing rule.
+The MCP `validate` tool returns the same envelope (`validated` / `violations` / `findings`); its
+unscoped call applies the same sample cap, with `findings_count` and `findings_truncated` describing
+the whole set.
+
+Details: `nask://guide/validation`
 
 Usage: nask vault validate [OPTIONS] [PATH]...
 
@@ -540,7 +553,8 @@ Arguments:
 
 Options:
       --json
-          Emit typed JSON (the same envelope as the MCP `validate` tool)
+          Emit typed JSON (the same envelope as the MCP `validate` tool): the uncapped canonical
+          report — the sample cap applies to the human default only
 
       --findings-only
           JSON mode: keep only files with lint findings or failing blocks (clean-file reports are
@@ -556,12 +570,19 @@ Options:
   -V, --version
           Print version
 
+Examples:
+  nask vault validate
+  nask vault validate docs/guide/overview.md
+  nask vault validate --json --findings-only
+
 ===== nask vault doctor =====
 Diagnose vault health, or repair it with the `fix` subcommand.
 
 The bare command runs every check and reports; exit 0 = healthy, 1 = findings, 2 = error. `fix`
 applies the repair catalogue and exits 0 only when no findings remain (1 when any remain, 2 on
 error). The MCP counterpart of `fix` is the `doctor_fix` tool.
+
+Details: `nask://guide/validation`
 
 Usage: nask vault doctor [OPTIONS] [COMMAND]
 
@@ -584,6 +605,8 @@ Repair the vault: apply the doctor repair catalogue.
 
 Exits 0 only when no findings remain after the repairs, 1 when findings remain, 2 on error. Every
 action is idempotent: a second run over the same state performs no content writes.
+
+Details: `nask://guide/validation`
 
 Usage: nask vault doctor fix [OPTIONS] [PATH]...
 
@@ -626,3 +649,8 @@ Options:
 
   -V, --version
           Print version
+
+Examples:
+  nask vault doctor fix --dry-run
+  nask vault doctor fix
+  nask vault doctor fix --only sections

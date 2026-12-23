@@ -8,11 +8,11 @@ nask\-doc\-query \- Search docs only (DSL query with field:value scoping, boolea
 .SH DESCRIPTION
 Search docs only (DSL query with field:value scoping, boolean operators, and markdown\-structure operators).
 .PP
-Exit codes: 0 = matches found, 1 = no matches, 2 = error (rg\-style, like `query`). The scoped counterpart of `search`, which searches docs and issues together.
+Exit codes: 0 = matches found, 1 = no matches, 2 = error (rg\-style). The scoped counterpart of `search`, which searches docs and issues together.
 .SH OPTIONS
 .TP
 \fB\-\-limit\fR \fI<LIMIT>\fR [default: 20]
-Maximum number of results returned (the vault may contain more)
+Maximum number of results returned (the vault may contain more; 0 is rejected loudly)
 .TP
 \fB\-\-json\fR
 Emit typed JSON (field names match the MCP tool outputs)
@@ -27,6 +27,6 @@ Print help (see a summary with \*(Aq\-h\*(Aq)
 Print version
 .TP
 <\fIQUERY\fR>
-Query DSL string: field:value, boolean AND/OR/NOT, parens, phrase, section:"Title", links:\\[\\[id\\]\\], code:lang. Empty matches everything
+Query DSL string: field:value, boolean AND/OR/NOT, parens, phrase, section:"Title", `links:[[id]]`, code:lang. Empty matches everything
 .SH VERSION
 v0.0.0

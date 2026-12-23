@@ -156,7 +156,8 @@ Options:
   -V, --version  Print version
 
 ===== nask doc comment =====
-Manage the doc's threaded `## Comments` section (append-only: add, list, show)
+Manage the doc's threaded `## Comments` section (add, list, show on the CLI; `op: update` is
+wire-only through the `comments` tool)
 
 Usage: nask doc comment <COMMAND>
 
@@ -214,7 +215,8 @@ Options:
 
 ===== nask issue related =====
 `## Related` operations on an issue (add, remove, list) — the mirror of `doc related`: issue refs
-become `[[PREFIX-xxxx]]` wikilinks, doc refs `[label](docs/...)` path links, urls allowed
+become `[[PREFIX-xxxx]]` wikilinks, doc refs `[label](path)` links in the canonical source-relative
+form (`docs/...` accepted as input), urls allowed
 
 Usage: nask issue related <COMMAND>
 
@@ -433,8 +435,8 @@ Options:
   -V, --version  Print version
 
 ===== nask issue comment =====
-Manage the issue's threaded `## Comments` section (append-only: add, list, show — the mirror of `doc
-comment`)
+Manage the issue's threaded `## Comments` section (add, list, show — the mirror of `doc comment`;
+`op: update` is wire-only through the `comments` tool)
 
 Usage: nask issue comment <COMMAND>
 

@@ -7,10 +7,12 @@ nask\-doc \- Doc operations (typed Markdown documents)
 \fBnask doc\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
 .SH DESCRIPTION
 Doc operations (typed Markdown documents)
+.PP
+Details: `nask://guide/docs`
 .SH OPTIONS
 .TP
 \fB\-h\fR, \fB\-\-help\fR
-Print help
+Print help (see a summary with \*(Aq\-h\*(Aq)
 .TP
 \fB\-V\fR, \fB\-\-version\fR
 Print version
@@ -53,7 +55,7 @@ nask\-doc\-details(1)
 Manage the doc\*(Aqs collapsible `<details>` blocks (list, add, edit, remove)
 .TP
 nask\-doc\-comment(1)
-Manage the doc\*(Aqs threaded `## Comments` section (append\-only: add, list, show)
+Manage the doc\*(Aqs threaded `## Comments` section (add, list, show on the CLI; `op: update` is wire\-only through the `comments` tool)
 .TP
 nask\-doc\-section(1)
 Heading\-path anchored section operations (read, add, move, delete)
@@ -86,7 +88,7 @@ nask\-doc\-category(1)
 Research\-note category operations: get, or set (which moves the file into `docs/research/<category>/`)
 .TP
 nask\-doc\-import(1)
-Make foreign markdown files nask docs: adds the auto fields, preserves existing frontmatter keys and the body byte\-for\-byte (no section backfill by default). Explicit opt\-in — `doctor \-\-fix` never converts
+Make foreign markdown files nask docs: adds the auto fields, preserves existing frontmatter keys and the body byte\-for\-byte (no section backfill by default). Explicit opt\-in — `nask vault doctor fix` never converts
 .TP
 nask\-doc\-rename(1)
 Rename a doc to a new destination and update the inbound `wikilink/markdown_link` references the move can relocate

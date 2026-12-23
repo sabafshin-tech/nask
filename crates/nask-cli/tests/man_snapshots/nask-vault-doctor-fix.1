@@ -9,6 +9,8 @@ nask\-vault\-doctor\-fix \- Repair the vault: apply the doctor repair catalogue
 Repair the vault: apply the doctor repair catalogue.
 .PP
 Exits 0 only when no findings remain after the repairs, 1 when findings remain, 2 on error. Every action is idempotent: a second run over the same state performs no content writes.
+.PP
+Details: `nask://guide/validation`
 .SH OPTIONS
 .TP
 \fB\-\-only\fR \fI<AREA>\fR
@@ -55,5 +57,10 @@ Print version
 .TP
 [\fIPATH\fR]
 Files to repair (paths under docs/ or issues/, relative to the vault root; a directory recurses). Paths select the document scope: only the `sections` area runs; combining paths with a vault\-level `\-\-only` area is an error
+.SH EXTRA
+Examples:
+  nask vault doctor fix \-\-dry\-run
+  nask vault doctor fix
+  nask vault doctor fix \-\-only sections
 .SH VERSION
 v0.0.0

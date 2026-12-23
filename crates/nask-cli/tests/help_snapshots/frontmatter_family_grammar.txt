@@ -142,11 +142,12 @@ Commands:
   set   Set the `category` of a research-note doc; moves the file into `docs/research/<category>/`
         (keeping the filename) and refreshes the auto fields. The inbound references the move can
         relocate are rewritten to the moved file's own relative destination before the move; an
-        id-spelled reference is left byte-identical, and a reference inside a managed `## Comments`
-        span is never rewritten — when the move would have invalidated it, the report names the
-        file. A failure after that batch is reported as a partial move with the completed phases and
-        the version token to retry with. Any safe category name is allowed (`projects` is the
-        default when unset at create)
+        id-spelled reference is left byte-identical, and a reference inside a managed `## History`
+        or `## Comments` span is never rewritten — when the move would have invalidated it, the
+        report names the file. A markdown destination that resolves to nothing before the move but
+        would resolve to a file after it stops the move before any write. A failure after that batch
+        is reported as a partial move with the completed phases and the version token to retry with.
+        Any safe category name is allowed (`projects` is the default when unset at create)
   help  Print this message or the help of the given subcommand(s)
 
 Options:
@@ -169,10 +170,12 @@ Options:
 Set the `category` of a research-note doc; moves the file into `docs/research/<category>/` (keeping
 the filename) and refreshes the auto fields. The inbound references the move can relocate are
 rewritten to the moved file's own relative destination before the move; an id-spelled reference is
-left byte-identical, and a reference inside a managed `## Comments` span is never rewritten — when
-the move would have invalidated it, the report names the file. A failure after that batch is
-reported as a partial move with the completed phases and the version token to retry with. Any safe
-category name is allowed (`projects` is the default when unset at create)
+left byte-identical, and a reference inside a managed `## History` or `## Comments` span is never
+rewritten — when the move would have invalidated it, the report names the file. A markdown
+destination that resolves to nothing before the move but would resolve to a file after it stops the
+move before any write. A failure after that batch is reported as a partial move with the completed
+phases and the version token to retry with. Any safe category name is allowed (`projects` is the
+default when unset at create)
 
 Usage: nask doc category set --expect-version <EXPECT_VERSION> <ID> <CATEGORY>
 
@@ -211,6 +214,8 @@ deps pairs, the line trio) are not simulated — each emits one structured `NOT-
 its `elements` report keeps `changed: false` with no details note, and no `ops` verdict is
 synthesised; `--kind search_replace` rejects `--dry-run` with the op-0 rejection envelope carrying
 the target's current version. The MCP counterpart is the `edit` tool.
+
+Details: `nask://reference/op`
 
 Usage: nask edit [OPTIONS] <TARGET>
 
@@ -254,8 +259,8 @@ Options:
           then the whitespace/ similarity tolerant tier
 
       --content <CONTENT>
-          Replacement or insertion payload: positional, `-` for stdin, or `@file` (never argv).
-          Delete operations ignore it
+          Replacement or insertion payload for `--content <CONTENT>`: `-` for stdin, or `@file`
+          (never argv). Delete operations ignore it
 
       --batch <BATCH>
           Multiple operations as a JSON array on stdin (`-`) or from a file (`@path`) — the batch
@@ -280,3 +285,8 @@ Options:
 
   -V, --version
           Print version
+
+Examples:
+  nask edit <target> --expect-version <token> --range 30 32 --content "New text"
+  nask edit <target> --expect-version <token> --section "Example/Summary" --content @summary.md
+  nask edit <target> --expect-version <token> --kind search_replace --anchor "old" --content "new"

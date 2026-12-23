@@ -1732,7 +1732,7 @@ fn single_edit_op(args: &UnifiedEditArgs<'_>) -> anyhow::Result<nask_core::unifi
         "delete" => nask_core::unified::UnifiedEditKind::Delete,
         other => {
             eprintln!(
-                "Error: unknown edit kind {other:?}; expected insert, update, replace, or delete"
+                "Error: unknown edit kind {other:?}; expected insert, update, replace, delete, or search_replace"
             );
             std::process::exit(2);
         }
@@ -1798,7 +1798,7 @@ fn parse_edit_batch_op(
         "delete" => nask_core::unified::UnifiedEditKind::Delete,
         other => {
             return Err(anyhow::anyhow!(
-                "edit batch element {index}: unknown edit kind {other:?}; expected insert, update, replace, or delete"
+                "edit batch element {index}: unknown edit kind {other:?}; expected insert, update, replace, delete, or search_replace"
             ));
         }
     };
@@ -3043,8 +3043,8 @@ fn cmd_doc_repair_links(moved_from: &str, moved_to: &str, dry_run: bool) -> anyh
 
 /// `doc rename`: move a doc to a new destination and update the inbound
 /// `wikilink/markdown_link` references the move can relocate (an id-spelled
-/// one is preserved; a managed `## Comments` span is never rewritten and
-/// the report names the file).
+/// one is preserved; a reference inside a managed `## History` or
+/// `## Comments` span is never rewritten and the report names the file).
 ///
 /// Exactly one of `--new-stem` / `--path` is required. `--new-stem` lands a
 /// docs-tree document in its type's directory with its sub-path preserved,
@@ -3056,7 +3056,9 @@ fn cmd_doc_repair_links(moved_from: &str, moved_to: &str, dry_run: bool) -> anyh
 /// The seam validates the token against the current doc before any rename or
 /// rewrite; per-file inbound-link rewrites are version-checked independently
 /// so a stale inbound file blocks the rename (the doc stays at its original
-/// path with the inbound links unchanged). The new stem must be a safe slug
+/// path with the inbound links unchanged). A markdown destination that
+/// resolves to nothing before the move but would resolve to a file after it
+/// stops the rename before its first write. The new stem must be a safe slug
 /// (lowercase alnum + hyphens); an unsafe stem fails loudly.
 fn cmd_doc_rename(
     id: &str,
@@ -3186,8 +3188,10 @@ fn print_partial_move(partial: &doc::PartialMove) {
 /// category), updates the frontmatter through the canonical write path,
 /// rewrites every inbound reference it can relocate to the moved file's
 /// own relative destination (an id-spelled one stays byte-identical; a
-/// managed `## Comments` span is never rewritten), and prints the
-/// moved-from/moved-to pair.
+/// reference inside a managed `## History` or `## Comments` span is
+/// never rewritten; a markdown destination that resolves to nothing
+/// before the move but would resolve to a file after it stops the move
+/// before any write), and prints the moved-from/moved-to pair.
 fn cmd_doc_category(command: DocCategoryCommands) -> anyhow::Result<()> {
     match command {
         DocCategoryCommands::Get { params } => {
@@ -4460,7 +4464,7 @@ fn cmd_query(params: &QueryParams<'_>) -> anyhow::Result<()> {
 
     // Reject limit = 0 early to avoid tantivy panic.
     if params.limit == 0 {
-        eprintln!("Error: limit must be >= 1");
+        eprintln!("Error: --limit must be at least 1");
         std::process::exit(2);
     }
 
@@ -5674,9 +5678,14 @@ fn cmd_vault_archive_list(args: &ArchiveListArgs) -> anyhow::Result<()> {
         return Ok(());
     }
     let status = match args.status.as_deref() {
-        Some(text) => Some(
-            IssueStatus::from_str(text).map_err(|_| anyhow::anyhow!("invalid status {text:?}"))?,
-        ),
+        Some(text) => Some(IssueStatus::from_str(text).map_err(|_| {
+            let valid = nask_core::issue::ALL_STATUSES
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            anyhow::anyhow!("invalid status {text:?} (valid: {valid})")
+        })?),
         None => None,
     };
     let filter = archive::ArchiveListFilter {
@@ -5862,7 +5871,7 @@ fn issue_listing(
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     if let Some(limit) = params.limit {
         if limit == 0 {
-            return Err(anyhow::anyhow!("limit must be >= 1"));
+            return Err(anyhow::anyhow!("--limit must be at least 1"));
         }
         issues.truncate(limit);
     }

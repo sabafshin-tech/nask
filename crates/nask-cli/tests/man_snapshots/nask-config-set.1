@@ -9,6 +9,8 @@ nask\-config\-set \- Set a scalar key (validate\-the\-result, lossless patch, to
 Set a scalar key (validate\-the\-result, lossless patch, token CAS)
 .PP
 `\-\-add` / `\-\-remove` manage list keys (e.g. `disabled_templates`). Structured and layout\-affecting keys (`doc_types:`, `tools:`, `paths:`, ...) are refused with the reason — edit the file for those. The `\-\-expect\-version` token is the config file\*(Aqs current version, printed by `nask config list`, `nask config get` and `nask config where`.
+.PP
+Details: `nask://config/overview`
 .SH OPTIONS
 .TP
 \fB\-\-add\fR
@@ -37,5 +39,10 @@ Dotted key, e.g. `index.auto`
 .TP
 <\fIVALUE\fR>
 The value (YAML scalar semantics) or the list item with `\-\-add`/`\-\-remove`
+.SH EXTRA
+Examples:
+  nask config set index.auto false \-\-expect\-version <token>
+  nask config set conformance.strict true \-\-expect\-version <token>
+  nask config set disabled_templates adr \-\-add \-\-expect\-version <token>
 .SH VERSION
 v0.0.0

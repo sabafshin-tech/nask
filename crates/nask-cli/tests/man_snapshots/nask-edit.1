@@ -9,6 +9,8 @@ nask\-edit \- Unified versioned edit: apply insert / update / replace / delete o
 Unified versioned edit: apply insert / update / replace / delete operations to any target, bound to an `expect\-version` token.
 .PP
 Operations address 1\-based line ranges (`\-\-range LO HI`) or a heading path (`\-\-section PATH...`, mutually exclusive), each carrying a `\-\-kind` (default `update`) and `\-\-content` (`\-` for stdin). The batch must carry the target\*(Aqs current token (any surface that serves it works; a stale token rejects loudly) — except the `search_replace` anchor\-only opt\-out (`\-\-anchor\-only`), where no token means the live unique anchor is the only freshness carrier and a supplied token is still enforced. Every operation is classified before anything is written: both outcomes print a per\-op verdict table, and a rejected batch (stale token, overlap, protected managed range, bad range) exits nonzero with one structured `{op, kind, ok, reason?, suggestion?}` verdict per operation — typed JSON through `\-\-json` — while writing zero bytes. `\-\-dry\-run` validates and reports without writing: a changed batch returns the post\-prepare candidate text and the same delta warnings as apply (under `conformance.writes: block` a newly introduced finding refuses the simulation as it refuses the write) under the pre\-edit snapshot version. The delegated ops (`category_set`, the supersedes and deps pairs, the line trio) are not simulated — each emits one structured `NOT\-SIMULATED` warning, its `elements` report keeps `changed: false` with no details note, and no `ops` verdict is synthesised; `\-\-kind search_replace` rejects `\-\-dry\-run` with the op\-0 rejection envelope carrying the target\*(Aqs current version. The MCP counterpart is the `edit` tool.
+.PP
+Details: `nask://reference/op`
 .SH OPTIONS
 .TP
 \fB\-\-expect\-version\fR \fI<EXPECT_VERSION>\fR
@@ -30,7 +32,7 @@ Root\-anchored section path selector for the operation (heading titles, matched 
 The unique anchor string for `\-\-kind search_replace` (prose fast\-follow): exact\-first, then the whitespace/ similarity tolerant tier
 .TP
 \fB\-\-content\fR \fI<CONTENT>\fR
-Replacement or insertion payload: positional, `\-` for stdin, or `@file` (never argv). Delete operations ignore it
+Replacement or insertion payload for `\-\-content <CONTENT>`: `\-` for stdin, or `@file` (never argv). Delete operations ignore it
 .TP
 \fB\-\-batch\fR \fI<BATCH>\fR
 Multiple operations as a JSON array on stdin (`\-`) or from a file (`@path`) — the batch form of the MCP `edit` tool\*(Aqs `operations` array. Each element: `{"kind", "range"|"section", "text"}`. Mutually exclusive with the single\-op flags
@@ -49,5 +51,10 @@ Print version
 .TP
 <\fITARGET\fR>
 Target reference: doc id/file stem/documented path, issue id, or a plain Markdown path under the vault
+.SH EXTRA
+Examples:
+  nask edit <target> \-\-expect\-version <token> \-\-range 30 32 \-\-content "New text"
+  nask edit <target> \-\-expect\-version <token> \-\-section "Example/Summary" \-\-content @summary.md
+  nask edit <target> \-\-expect\-version <token> \-\-kind search_replace \-\-anchor "old" \-\-content "new"
 .SH VERSION
 v0.0.0
