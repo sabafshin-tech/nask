@@ -21829,7 +21829,8 @@ fn assert_delegated_dry_run_payload(
     payload: &serde_json::Value,
     version: &str,
     tag: &str,
-    note: &str,
+    message: &str,
+    display_path: &str,
 ) {
     assert_eq!(payload["dry_run"], true, "{payload}");
     assert_eq!(payload["changed"], false, "{payload}");
@@ -21843,11 +21844,32 @@ fn assert_delegated_dry_run_payload(
         payload.get("verification").is_none(),
         "a dry run carries no verification report: {payload}"
     );
+    assert_eq!(
+        payload["warnings"],
+        json!([{
+            "rule": "NOT-SIMULATED",
+            "severity": "warning",
+            "path": display_path,
+            "line": 0,
+            "column": 0,
+            "message": message,
+            "fix": "manual",
+        }]),
+        "one structured not-simulated warning: {payload}"
+    );
+    assert_eq!(payload["warnings_count"], 1, "{payload}");
+    assert!(
+        payload.get("warnings_truncated").is_none(),
+        "the single warning is not truncated: {payload}"
+    );
     let elements = payload["elements"].as_array().expect("elements array");
     assert_eq!(elements.len(), 1, "{payload}");
     assert_eq!(elements[0]["op"], json!(tag), "{payload}");
     assert_eq!(elements[0]["changed"], false, "{payload}");
-    assert_eq!(elements[0]["details"], json!([note]), "{payload}");
+    assert!(
+        elements[0].get("details").is_none(),
+        "no free-text details note: {payload}"
+    );
 }
 
 #[tokio::test]
@@ -21889,7 +21911,8 @@ async fn edit_dry_run_delegated_category_set_reports_elements_note_without_movin
         &payload,
         &version,
         "category_set",
-        "dry run: category relocation not simulated",
+        "dry run: category_set not simulated — the category relocation is not validated or executed",
+        &nask_core::graph::vault_relative_path(&vault, &path),
     );
     assert_eq!(fs::read_to_string(&path)?, before);
     assert!(
@@ -21943,16 +21966,17 @@ async fn edit_dry_run_delegated_supersedes_reports_elements_note_without_writing
     let source_before = fs::read_to_string(&source_path)?;
     let target_before = fs::read_to_string(&target_path)?;
 
-    for (op, tag, note) in [
+    let source_display = nask_core::graph::vault_relative_path(&vault, &source_path);
+    for (op, tag, message) in [
         (
             "supersedes_add",
             "supersedes_add",
-            "dry run: supersedes_add not simulated (the links seam writes both entities)",
+            "dry run: supersedes_add not simulated — the links seam writes both entities",
         ),
         (
             "supersedes_remove",
             "supersedes_remove",
-            "dry run: supersedes_remove not simulated (the links seam writes both entities)",
+            "dry run: supersedes_remove not simulated — the links seam writes both entities",
         ),
     ] {
         let result = client
@@ -21967,7 +21991,7 @@ async fn edit_dry_run_delegated_supersedes_reports_elements_note_without_writing
             .await?;
         assert!(!result.is_error.unwrap_or(false), "{}", first_text(&result));
         let payload = result.structured_content.expect("structured payload");
-        assert_delegated_dry_run_payload(&payload, &version, tag, note);
+        assert_delegated_dry_run_payload(&payload, &version, tag, message, &source_display);
         assert_eq!(fs::read_to_string(&source_path)?, source_before);
         assert_eq!(fs::read_to_string(&target_path)?, target_before);
     }
@@ -22009,16 +22033,17 @@ async fn edit_dry_run_delegated_deps_reports_elements_note_without_writing() -> 
     let source_before = fs::read_to_string(&source_path)?;
     let blocker_before = fs::read_to_string(&blocker_path)?;
 
-    for (op, tag, note) in [
+    let source_display = nask_core::graph::vault_relative_path(&vault, &source_path);
+    for (op, tag, message) in [
         (
             "deps_add",
             "deps_add",
-            "dry run: deps_add not simulated (the links seam writes both entities)",
+            "dry run: deps_add not simulated — the links seam writes both entities",
         ),
         (
             "deps_remove",
             "deps_remove",
-            "dry run: deps_remove not simulated (the links seam writes both entities)",
+            "dry run: deps_remove not simulated — the links seam writes both entities",
         ),
     ] {
         let result = client
@@ -22033,7 +22058,7 @@ async fn edit_dry_run_delegated_deps_reports_elements_note_without_writing() -> 
             .await?;
         assert!(!result.is_error.unwrap_or(false), "{}", first_text(&result));
         let payload = result.structured_content.expect("structured payload");
-        assert_delegated_dry_run_payload(&payload, &version, tag, note);
+        assert_delegated_dry_run_payload(&payload, &version, tag, message, &source_display);
         assert_eq!(fs::read_to_string(&source_path)?, source_before);
         assert_eq!(fs::read_to_string(&blocker_path)?, blocker_before);
     }
@@ -22080,7 +22105,8 @@ async fn edit_dry_run_delegated_line_reports_elements_note_without_writing() -> 
         &payload,
         &version,
         "line_insert",
-        "dry run: line edits are not simulated (the line seam re-reads the target)",
+        "dry run: line_insert not simulated — the line seam re-reads the target",
+        &nask_core::graph::vault_relative_path(&vault, &path),
     );
     assert_eq!(fs::read_to_string(&path)?, before);
 
@@ -22088,9 +22114,347 @@ async fn edit_dry_run_delegated_line_reports_elements_note_without_writing() -> 
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// operator archive verb: MCP `issue_archive` parity
-// ---------------------------------------------------------------------------
+/// Wait for a fresh wall-clock second so two consecutive issue writes
+/// stamp the same `now` timestamp.
+async fn wait_for_fresh_second() {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock");
+    let into_second = elapsed.subsec_millis();
+    if into_second > 100 {
+        tokio::time::sleep(std::time::Duration::from_millis(u64::from(
+            1000 - into_second,
+        )))
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn edit_dry_run_element_simulation_reports_post_canonical_text() -> anyhow::Result<()> {
+    let vault = Vault::init(&temp_vault("dry-element-simulate"), "TEST")?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
+                "doc_type": "doc",
+                "title": "Dry Element",
+                "body": "# Dry Element\n\n## Summary\n\nsum\n\n## Context\n\nctx\n\n## Details\n\nd\n\n## Related\n\nrel\n",
+            }))),
+        )
+        .await?;
+    let doc_id = created.structured_content.expect("created")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let version = read_version(&client, &doc_id).await?;
+    let path = doc_path(&vault.root, "dry-element");
+    let before = fs::read_to_string(&path)?;
+    let operations = json!([
+        {"op": "section_add", "content": "## Added\n\nnew\n", "position": "end"}
+    ]);
+
+    let dry = client
+        .call_tool(
+            CallToolRequestParams::new("edit").with_arguments(args(&json!({
+                "target": doc_id,
+                "expect_version": version,
+                "operations": operations,
+                "dry_run": true,
+                "include_text": true,
+            }))),
+        )
+        .await?;
+    assert!(!dry.is_error.unwrap_or(false), "{}", first_text(&dry));
+    let payload = dry.structured_content.expect("structured payload");
+    assert_eq!(payload["dry_run"], true, "{payload}");
+    assert_eq!(payload["changed"], true, "{payload}");
+    assert_eq!(
+        payload["version"],
+        json!(version),
+        "the pre-edit snapshot token stays: {payload}"
+    );
+    let text = payload["text"].as_str().expect("text").to_string();
+    assert!(text.contains("## Added"), "{text}");
+    assert!(
+        text.contains(" updated"),
+        "the canonical preparation rides the candidate text: {text}"
+    );
+    assert_eq!(fs::read_to_string(&path)?, before, "dry run writes nothing");
+
+    let applied = client
+        .call_tool(
+            CallToolRequestParams::new("edit").with_arguments(args(&json!({
+                "target": doc_id,
+                "expect_version": version,
+                "operations": operations,
+                "dry_run": false,
+                "include_text": true,
+            }))),
+        )
+        .await?;
+    assert!(
+        !applied.is_error.unwrap_or(false),
+        "{}",
+        first_text(&applied)
+    );
+    let applied_payload = applied.structured_content.expect("applied payload");
+    assert_eq!(
+        applied_payload["text"],
+        json!(text),
+        "the dry-run text equals the persisted text"
+    );
+    assert_eq!(fs::read_to_string(&path)?, text);
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn edit_dry_run_issue_text_element_returns_rendered_apply_text() -> anyhow::Result<()> {
+    let vault = Vault::init(&temp_vault("dry-issue-element"), "TEST")?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    let issue_id = create_issue(&client, "Dry Issue Element", "## Context\n\nintro\n").await?;
+    let version = read_version(&client, &issue_id).await?;
+    let path = nask_core::issue::find_issue_path(&vault, &issue_id)?;
+    let before = fs::read_to_string(&path)?;
+    let operations = json!([
+        {"op": "section_add", "content": "## Added\n\nnew\n", "position": "end"}
+    ]);
+
+    wait_for_fresh_second().await;
+    let dry = client
+        .call_tool(
+            CallToolRequestParams::new("edit").with_arguments(args(&json!({
+                "target": issue_id,
+                "expect_version": version,
+                "operations": operations,
+                "dry_run": true,
+                "include_text": true,
+            }))),
+        )
+        .await?;
+    assert!(!dry.is_error.unwrap_or(false), "{}", first_text(&dry));
+    let payload = dry.structured_content.expect("structured payload");
+    assert_eq!(payload["target"], "issue", "{payload}");
+    assert_eq!(payload["dry_run"], true, "{payload}");
+    assert_eq!(payload["changed"], true, "{payload}");
+    assert_eq!(
+        payload["version"],
+        json!(version),
+        "the pre-edit snapshot token stays: {payload}"
+    );
+    let text = payload["text"].as_str().expect("text").to_string();
+    assert!(text.contains("## Added"), "{text}");
+    assert!(
+        text.contains("body: updated"),
+        "the rendered record carries the body history entry: {text}"
+    );
+    assert_eq!(fs::read_to_string(&path)?, before, "dry run writes nothing");
+
+    let applied = client
+        .call_tool(
+            CallToolRequestParams::new("edit").with_arguments(args(&json!({
+                "target": issue_id,
+                "expect_version": version,
+                "operations": operations,
+                "dry_run": false,
+                "include_text": true,
+            }))),
+        )
+        .await?;
+    assert!(
+        !applied.is_error.unwrap_or(false),
+        "{}",
+        first_text(&applied)
+    );
+    let applied_payload = applied.structured_content.expect("applied payload");
+    assert_eq!(
+        applied_payload["text"],
+        json!(text),
+        "the dry-run render equals the applied render"
+    );
+    assert_eq!(
+        payload["warnings"], applied_payload["warnings"],
+        "the warning delta matches apply's"
+    );
+    assert_eq!(fs::read_to_string(&path)?, text);
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn edit_dry_run_splice_matches_apply_conformance_delta_and_blocks() -> anyhow::Result<()> {
+    let vault = Vault::init(&temp_vault("dry-splice-delta"), "TEST")?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
+                "doc_type": "doc",
+                "title": "Delta Doc",
+                "body": "# Delta Doc\n\n## Summary\n\nsum\n\n## Context\n\nctx\n\n## Details\n\nd\n\n## Related\n\nrel\n",
+            }))),
+        )
+        .await?;
+    let doc_id = created.structured_content.expect("created")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let version = read_version(&client, &doc_id).await?;
+    let path = doc_path(&vault.root, "delta-doc");
+    let before = fs::read_to_string(&path)?;
+    let operations = json!([{"kind": "delete", "section": ["Delta Doc", "Summary"]}]);
+
+    let dry = client
+        .call_tool(
+            CallToolRequestParams::new("edit").with_arguments(args(&json!({
+                "target": doc_id,
+                "expect_version": version,
+                "operations": operations,
+                "dry_run": true,
+            }))),
+        )
+        .await?;
+    assert!(!dry.is_error.unwrap_or(false), "{}", first_text(&dry));
+    let dry_payload = dry.structured_content.expect("dry payload");
+    assert_eq!(dry_payload["dry_run"], true, "{dry_payload}");
+    assert_eq!(dry_payload["version"], json!(version), "{dry_payload}");
+    let warnings = dry_payload["warnings"].as_array().expect("warnings array");
+    assert!(
+        warnings.iter().any(|warning| {
+            warning["rule"] == "SECTIONS"
+                && warning["severity"] == "error"
+                && warning["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("Summary"))
+        }),
+        "the introduced SECTIONS finding rides the dry run: {dry_payload}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path)?,
+        before,
+        "dry run writes zero bytes"
+    );
+
+    let applied = client
+        .call_tool(
+            CallToolRequestParams::new("edit").with_arguments(args(&json!({
+                "target": doc_id,
+                "expect_version": version,
+                "operations": operations,
+                "dry_run": false,
+            }))),
+        )
+        .await?;
+    assert!(
+        !applied.is_error.unwrap_or(false),
+        "{}",
+        first_text(&applied)
+    );
+    let applied_payload = applied.structured_content.expect("applied payload");
+    assert_eq!(
+        dry_payload["warnings"], applied_payload["warnings"],
+        "the dry-run delta equals apply's field for field"
+    );
+    assert_eq!(
+        dry_payload["warnings_count"],
+        applied_payload["warnings_count"]
+    );
+    assert_eq!(
+        dry_payload["warnings_truncated"],
+        applied_payload["warnings_truncated"]
+    );
+    teardown(server_handle, client).await;
+
+    // Block mode: the dry run refuses as apply does — isError with the
+    // one rejection envelope, no structuredContent, zero bytes written.
+    let blocked_vault = Vault::init(&temp_vault("dry-splice-delta-block"), "TEST")?;
+    let (server_handle, client) = spawn_server(blocked_vault.clone()).await;
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("doc_create").with_arguments(args(&json!({
+                "doc_type": "doc",
+                "title": "Blocked Doc",
+                "body": "# Blocked Doc\n\n## Summary\n\nsum\n\n## Context\n\nctx\n\n## Details\n\nd\n\n## Related\n\nrel\n",
+            }))),
+        )
+        .await?;
+    let doc_id = created.structured_content.expect("created")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let config_path = blocked_vault.root.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&config_path)?;
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config.push_str("conformance:\n  writes: block\n");
+    fs::write(&config_path, config)?;
+    let version = read_version(&client, &doc_id).await?;
+    let path = doc_path(&blocked_vault.root, "blocked-doc");
+    let before = fs::read_to_string(&path)?;
+    let operations = json!([{"kind": "delete", "section": ["Blocked Doc", "Summary"]}]);
+
+    let dry = client
+        .call_tool(
+            CallToolRequestParams::new("edit").with_arguments(args(&json!({
+                "target": doc_id,
+                "expect_version": version,
+                "operations": operations,
+                "dry_run": true,
+            }))),
+        )
+        .await?;
+    assert!(
+        dry.is_error.unwrap_or(false),
+        "block mode must refuse the dry run"
+    );
+    assert!(
+        dry.structured_content.is_none(),
+        "the refusal carries no structured content: {:?}",
+        dry.structured_content
+    );
+    assert!(
+        first_text(&dry).contains("missing required section"),
+        "the refusal names the rule: {}",
+        first_text(&dry)
+    );
+    assert_eq!(
+        fs::read_to_string(&path)?,
+        before,
+        "refused dry run writes zero bytes"
+    );
+
+    let applied = client
+        .call_tool(
+            CallToolRequestParams::new("edit").with_arguments(args(&json!({
+                "target": doc_id,
+                "expect_version": version,
+                "operations": operations,
+                "dry_run": false,
+            }))),
+        )
+        .await?;
+    assert!(
+        applied.is_error.unwrap_or(false),
+        "block mode must refuse the apply"
+    );
+    assert!(applied.structured_content.is_none());
+    assert_eq!(
+        first_text(&dry),
+        first_text(&applied),
+        "the dry-run refusal envelope matches apply's"
+    );
+    assert_eq!(
+        fs::read_to_string(&path)?,
+        before,
+        "refused apply writes zero bytes"
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
 
 /// A vault whose archive policy leaves closed issue markdown files —
 /// the migrated-state analogue the operator archive verb compacts.

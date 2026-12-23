@@ -1516,10 +1516,6 @@ pub(crate) fn apply_batch_with_rules(
 ///
 /// Returns [`EditBatchError`] for stale snapshots, invalid batches, source
 /// validation failures, unsafe paths, or persistence errors.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one read-modify-write critical section under the per-target lock; the lock and persist discipline reads best unsplit"
-)]
 pub fn apply_batch_to_target(
     vault: &Vault,
     snapshot: &Snapshot,
@@ -1576,143 +1572,126 @@ pub fn apply_batch_to_target(
     if !result.changed {
         return Ok(result);
     }
+    let finalised = finalise_batch_artifact(vault, &current, &result, &rules, mode, &display_path)?;
+    write_checked(
+        current.path(),
+        current.text(),
+        &finalised.text,
+        &current.version,
+        &recovery_target,
+    )?;
+    result.text = finalised.text;
+    result.warnings = finalised.warnings;
+    result.history_entry = finalised.history_entry;
+    result.version = version_for(&result.text);
+    Ok(result)
+}
 
-    match current.kind() {
-        TargetKind::PlainMarkdown => {
-            persist_plain_bytes(
-                vault,
-                &current,
-                &mut result,
-                &rules,
-                mode,
-                &display_path,
-                &recovery_target,
-            )?;
-        }
+/// The finalised in-memory artifact of one changed batch: the bytes
+/// persistence writes, the artifact delta warnings they carry, and the
+/// canonical history action the write records.
+pub(crate) struct FinalisedArtifact {
+    /// The post-preparation bytes a write persists.
+    pub(crate) text: String,
+    /// The artifact delta warnings of those bytes under the write mode.
+    pub(crate) warnings: Vec<crate::warning::Warning>,
+    /// The canonical history action the write records, when one applies.
+    pub(crate) history_entry: Option<String>,
+}
+
+/// Finalise one changed batch on a non-archived snapshot without
+/// persisting it: plain and registered targets take the single-trailing-
+/// newline byte discipline; a managed docs-tree doc runs the canonical
+/// `prepare_doc_text`; a live issue records its batch edit entry and
+/// re-renders the record. The artifact gate then runs on the finalised
+/// bytes, so the payload describes the artifact a write would persist.
+///
+/// # Errors
+///
+/// Returns [`EditBatchError::Persist`] for preparation/parse failures and
+/// [`EditBatchError::InvalidOutput`] when the artifact gate refuses the
+/// finalised bytes.
+pub(crate) fn finalise_batch_artifact(
+    vault: &Vault,
+    snapshot: &Snapshot,
+    result: &BatchResult,
+    rules: &crate::lint::MarkdownRules,
+    mode: crate::conformance::ConformanceWrites,
+    display_path: &str,
+) -> Result<FinalisedArtifact, EditBatchError> {
+    let managed_doc = snapshot.kind() == TargetKind::ImportedDoc
+        && snapshot.protection_context().owns_managed_sections();
+    let prepared = match snapshot.kind() {
         // A registered doc is repository-authored: it owns no managed
         // tail and no frontmatter, so the canonical doc preparation
         // (unfold/refold, heading renumbering, the auto TOC and the auto
-        // History entry) must not run. It takes the plain byte
-        // discipline: the produced bytes, one trailing newline.
-        TargetKind::ImportedDoc if !current.protection_context().owns_managed_sections() => {
-            persist_plain_bytes(
-                vault,
-                &current,
-                &mut result,
-                &rules,
-                mode,
-                &display_path,
-                &recovery_target,
-            )?;
+        // History entry) must not run. It shares the plain byte
+        // discipline with plain Markdown: the produced bytes, one
+        // trailing newline.
+        TargetKind::PlainMarkdown => crate::doc::ensure_single_trailing_newline(&result.text),
+        TargetKind::ImportedDoc if !managed_doc => {
+            crate::doc::ensure_single_trailing_newline(&result.text)
         }
         TargetKind::ImportedDoc => {
             let written =
-                crate::doc::prepare_doc_text(vault, current.path(), current.text(), &result.text)
+                crate::doc::prepare_doc_text(vault, snapshot.path(), snapshot.text(), &result.text)
                     .map_err(|error| EditBatchError::Persist(error.to_string()))?;
-            let prepared = written.doc.to_markdown();
-            result.warnings = final_artifact_warnings(
-                vault,
-                &current.target,
-                current.text(),
-                &prepared,
-                &rules,
-                mode,
-                &result.addressed_spans,
-                &display_path,
-            )?;
-            write_checked(
-                current.path(),
-                current.text(),
-                &prepared,
-                &current.version,
-                &recovery_target,
-            )?;
-            result.text = prepared;
-            result.version = version_for(&result.text);
-            result.history_entry = history_entry_for_doc(current.text(), &result.text);
+            written.doc.to_markdown()
         }
         TargetKind::LiveIssue => {
             let mut parsed =
-                crate::issue::parse_issue(&current.path().display().to_string(), &result.text)
+                crate::issue::parse_issue(&snapshot.path().display().to_string(), &result.text)
                     .map_err(|error| EditBatchError::Persist(error.to_string()))?;
             let action = format!("batch edit: {} operation(s)", result.operation_count);
             parsed.record_change(&crate::issue::now_rfc3339(), &action);
             let rendered = crate::issue::render_issue(&parsed);
-            result.warnings = final_artifact_warnings(
+            let warnings = final_artifact_warnings(
                 vault,
-                &current.target,
-                current.text(),
+                &snapshot.target,
+                snapshot.text(),
                 &rendered,
-                &rules,
+                rules,
                 mode,
                 &result.addressed_spans,
-                &display_path,
+                display_path,
             )?;
-            write_checked(
-                current.path(),
-                current.text(),
-                &rendered,
-                &current.version,
-                &recovery_target,
-            )?;
-            result.text = rendered;
-            result.version = version_for(&result.text);
-            result.history_entry = Some(action);
+            return Ok(FinalisedArtifact {
+                text: rendered,
+                warnings,
+                history_entry: Some(action),
+            });
         }
         TargetKind::ArchivedIssue => {
-            // Routed to apply_batch_to_archived before the lock; kept
-            // exhaustive.
             return Err(EditBatchError::Snapshot(
                 "archived targets route through the archived critical section".to_string(),
             ));
         }
-    }
-    Ok(result)
-}
-
-/// Persist a batch's produced bytes under the plain discipline: exactly
-/// one trailing newline, the artifact gates re-run on the bytes that will
-/// persist, and no managed block written. Plain Markdown and a registered
-/// doc share it — both are repository-authored, so the write changes only
-/// what the caller asked for.
-fn persist_plain_bytes(
-    vault: &Vault,
-    current: &Snapshot,
-    result: &mut BatchResult,
-    rules: &crate::lint::MarkdownRules,
-    mode: crate::conformance::ConformanceWrites,
-    display_path: &str,
-    recovery_target: &str,
-) -> Result<(), EditBatchError> {
-    let prepared = crate::doc::ensure_single_trailing_newline(&result.text);
-    // The normalized text is what persists, so the artifact pass must
-    // run on it — the batch pass above ran on the pre-normalization
-    // output and can name a finding the normalization strips.
-    result.warnings = final_artifact_warnings(
+    };
+    let warnings = final_artifact_warnings(
         vault,
-        &current.target,
-        current.text(),
+        &snapshot.target,
+        snapshot.text(),
         &prepared,
         rules,
         mode,
         &result.addressed_spans,
         display_path,
     )?;
-    write_checked(
-        current.path(),
-        current.text(),
-        &prepared,
-        &current.version,
-        recovery_target,
-    )?;
-    result.text = prepared;
-    result.version = version_for(&result.text);
-    Ok(())
+    let history_entry = if managed_doc {
+        history_entry_for_doc(snapshot.text(), &prepared)
+    } else {
+        None
+    };
+    Ok(FinalisedArtifact {
+        text: prepared,
+        warnings,
+        history_entry,
+    })
 }
 
 /// The result of persisting a batch edit to an archived issue.
 #[derive(Clone, Copy)]
-enum ArchivedPersist {
+pub(crate) enum ArchivedPersist {
     /// The record was mutated in place (corrected record re-appended).
     Reappended,
     /// The record materialized to a markdown file (hybrid hydration).
@@ -1776,24 +1755,77 @@ fn apply_batch_to_archived(
     // same render) carry identical bytes — while the batch output's own
     // normalization (the parser's body trim) is not. Derive the
     // corrected record first, then run the artifact pass on its render.
-    let action = format!("batch edit: {} operation(s)", result.operation_count);
-    let (corrected, route) = corrected_archived_record(&record, &current, &result, &action)?;
-    let rendered = crate::issue::render_issue(&corrected);
-    result.warnings = final_artifact_warnings(
+    let finalised = finalise_archived_artifact(
         vault,
-        &current.target,
-        current.text(),
-        &rendered,
+        &current,
+        &record,
+        &result,
         &rules,
         mode,
-        &result.addressed_spans,
         &display_path,
     )?;
-    result.text = rendered;
+    result.text = finalised.artifact.text;
+    result.warnings = finalised.artifact.warnings;
+    result.history_entry = finalised.artifact.history_entry;
     result.version = version_for(&result.text);
-    result.history_entry = Some(action);
-    persist_archived_batch(vault, &corrected, route)?;
+    persist_archived_batch(vault, &finalised.corrected, finalised.route)?;
     Ok(result)
+}
+
+/// The finalised artifact of one changed archived-issue batch: the
+/// corrected record and its persistence route, plus the shared finalised
+/// payload.
+pub(crate) struct FinalisedArchivedArtifact {
+    /// The corrected record the archive store holds after the write.
+    pub(crate) corrected: crate::issue::Issue,
+    /// The persistence route the corrected record's body change implies.
+    pub(crate) route: ArchivedPersist,
+    /// The finalised payload fields: the record's render and its delta
+    /// warnings under the write mode.
+    pub(crate) artifact: FinalisedArtifact,
+}
+
+/// Finalise one changed archived-issue batch without persisting it: parse
+/// the batch output into the corrected record (carrying the stored slug),
+/// record its batch-history action, render the record, and run the
+/// artifact gate on that render.
+///
+/// # Errors
+///
+/// Returns [`EditBatchError::Persist`] when the edited render cannot be
+/// parsed into the record and [`EditBatchError::InvalidOutput`] when the
+/// artifact gate refuses the render.
+pub(crate) fn finalise_archived_artifact(
+    vault: &Vault,
+    snapshot: &Snapshot,
+    before_record: &crate::issue::Issue,
+    result: &BatchResult,
+    rules: &crate::lint::MarkdownRules,
+    mode: crate::conformance::ConformanceWrites,
+    display_path: &str,
+) -> Result<FinalisedArchivedArtifact, EditBatchError> {
+    let action = format!("batch edit: {} operation(s)", result.operation_count);
+    let (corrected, route) = corrected_archived_record(before_record, snapshot, result, &action)?;
+    let rendered = crate::issue::render_issue(&corrected);
+    let warnings = final_artifact_warnings(
+        vault,
+        &snapshot.target,
+        snapshot.text(),
+        &rendered,
+        rules,
+        mode,
+        &result.addressed_spans,
+        display_path,
+    )?;
+    Ok(FinalisedArchivedArtifact {
+        corrected,
+        route,
+        artifact: FinalisedArtifact {
+            text: rendered,
+            warnings,
+            history_entry: Some(action),
+        },
+    })
 }
 
 /// Derive the corrected record for an archived batch edit from the batch
@@ -2744,7 +2776,7 @@ pub(crate) fn lint_output_with_rules(
     reason = "the persist seam already threads vault/target/before/after/rules/mode/spans; \
               one struct would only rename the arguments"
 )]
-fn final_artifact_warnings(
+pub(crate) fn final_artifact_warnings(
     vault: &Vault,
     target: &Target,
     before: &str,

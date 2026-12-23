@@ -2873,12 +2873,16 @@ fn integrity_view(
 /// operation into the batch model, and apply it through the protected
 /// range machinery.
 ///
-/// With `dry_run` the batch is validated and the resulting text returned
-/// without writing (the reported `version` is the pre-edit snapshot
-/// token); otherwise the batch persists through the target's
-/// canonical write seam (`apply_batch_to_target`), which re-reads the
-/// bytes under the target lock (a concurrent writer surfaces as a stale
-/// version).
+/// With `dry_run` the batch is validated without writing and the
+/// resulting text is the finalised candidate a write would persist
+/// (target-kind preparation included): the payload's delta warnings are
+/// the same artifact findings an apply reports, and under
+/// `conformance.writes: block` a newly introduced finding refuses the
+/// simulation as it refuses the write. The reported `version` stays the
+/// pre-edit snapshot token. Without `dry_run` the batch persists through
+/// the target's canonical write seam (`apply_batch_to_target`), which
+/// re-reads the bytes under the target lock (a concurrent writer
+/// surfaces as a stale version).
 ///
 /// Every operation is classified before any write: on a
 /// failing batch the error is [`UnifiedEditError::Rejected`] carrying
@@ -2954,14 +2958,56 @@ fn edit_with_snapshot(
                 error.to_string(),
             ))
         })?;
-        let mut result: UnifiedEditResult = crate::edit_batch::apply_batch_with_rules(
+        let mut batch_result = crate::edit_batch::apply_batch_with_rules(
             snapshot,
             &batch,
             &rules,
             mode,
             &source_path,
-        )?
-        .into();
+        )?;
+        // A changed simulation mirrors apply's target-kind finalisation and
+        // artifact gate on the finalised candidate, so the reported text
+        // and delta warnings are the artifact a write would persist. An
+        // unchanged batch returns before finalisation, as apply does.
+        if batch_result.changed {
+            let finalised = match snapshot.target() {
+                Target::ArchivedIssue { id, .. } => {
+                    let record = crate::archive::read_archived(vault, id)
+                        .map_err(|error| {
+                            UnifiedEditError::Batch(crate::edit_batch::EditBatchError::Snapshot(
+                                error.to_string(),
+                            ))
+                        })?
+                        .ok_or_else(|| {
+                            UnifiedEditError::Batch(crate::edit_batch::EditBatchError::Snapshot(
+                                format!("archived issue {id} not found in the archive"),
+                            ))
+                        })?;
+                    crate::edit_batch::finalise_archived_artifact(
+                        vault,
+                        snapshot,
+                        &record,
+                        &batch_result,
+                        &rules,
+                        mode,
+                        &source_path,
+                    )?
+                    .artifact
+                }
+                _ => crate::edit_batch::finalise_batch_artifact(
+                    vault,
+                    snapshot,
+                    &batch_result,
+                    &rules,
+                    mode,
+                    &source_path,
+                )?,
+            };
+            batch_result.text = finalised.text;
+            batch_result.warnings = finalised.warnings;
+            batch_result.history_entry = finalised.history_entry;
+        }
+        let mut result: UnifiedEditResult = batch_result.into();
         result.dry_run = true;
         result.version = snapshot.version().to_string();
         result = result.with_edit_verification(
@@ -3154,6 +3200,32 @@ fn element_artifact_warnings(
     Ok(warnings)
 }
 
+/// The structured warning a delegated element op emits on a dry run: the
+/// operation is not simulated, so the result carries one `NOT-SIMULATED`
+/// warning naming the op tag and why it stayed unvalidated.
+fn delegated_dry_run_warning(
+    vault: &crate::vault::Vault,
+    target: &Target,
+    tag: &str,
+) -> crate::warning::Warning {
+    let reason = match tag {
+        "category_set" => "the category relocation is not validated or executed",
+        "supersedes_add" | "supersedes_remove" | "deps_add" | "deps_remove" => {
+            "the links seam writes both entities"
+        }
+        _ => "the line seam re-reads the target",
+    };
+    let display_path = crate::graph::vault_relative_path(vault, target.path());
+    crate::warning::Warning::new(
+        "NOT-SIMULATED",
+        crate::warning::WarningSeverity::Warning,
+        display_path,
+        0,
+        0,
+        format!("dry run: {tag} not simulated — {reason}"),
+    )
+}
+
 /// The byte spans an element batch explicitly addresses for replacement:
 /// each `comment_update` op addresses its comment's own body span in the
 /// pre-edit text. The conservation guard exempts headings whose start
@@ -3225,9 +3297,11 @@ fn element_addressed_titles(before: &str, ops: &[ElementOp]) -> Vec<String> {
 ///   their batch and execute through their own seams;
 /// - the vault-wide link-target context is resolved ONCE per batch
 ///   — only when some op consumes it — never per op;
-/// - `dry_run` honors text mutations without writing; delegated ops are
-///   not simulated (their `elements` report carries the not-simulated
-///   note and no `ops` verdict is synthesised).
+/// - `dry_run` honors text mutations without writing; a text candidate
+///   returned is the canonical prepared result. Delegated ops are not
+///   simulated: each emits one structured `NOT-SIMULATED` warning, its
+///   `elements` report keeps `op` and `changed: false` with no details
+///   note, and no `ops` verdict is synthesised.
 ///
 /// # Errors
 ///
@@ -3512,6 +3586,7 @@ fn edit_elements_pipeline(
     // findings to the payload's `warnings`; the strict mode rejects
     // whole-batch with zero bytes written.
     let mut warnings: Vec<crate::warning::Warning> = Vec::new();
+    let mut canonical_candidate: Option<String> = None;
     if text != snapshot_text {
         let rules = crate::lint::vault_markdown_rules(vault);
         let candidate = crate::doc::canonicalize_doc_text(vault, &path, &snapshot_text, &text)?;
@@ -3529,6 +3604,12 @@ fn edit_elements_pipeline(
             &rules,
             &addressing,
         )?;
+        canonical_candidate = Some(candidate);
+    }
+    if dry_run {
+        for op in ops.iter().filter(|op| op.delegated()) {
+            warnings.push(delegated_dry_run_warning(vault, &target, op.tag()));
+        }
     }
 
     // Delegated execution: the category move goes through its own checked
@@ -3561,7 +3642,7 @@ fn edit_elements_pipeline(
             slots[index] = Some(ElementOpReport {
                 op: "category_set".to_string(),
                 changed: false,
-                details: vec!["dry run: category relocation not simulated".to_string()],
+                details: Vec::new(),
                 keys: Vec::new(),
                 from: None,
                 to: None,
@@ -3616,10 +3697,7 @@ fn edit_elements_pipeline(
                 }
                 .to_string(),
                 changed: false,
-                details: vec![format!(
-                    "dry run: supersedes_{} not simulated (the links seam writes both entities)",
-                    if is_add { "add" } else { "remove" }
-                )],
+                details: Vec::new(),
                 keys: Vec::new(),
                 from: None,
                 to: None,
@@ -3665,10 +3743,7 @@ fn edit_elements_pipeline(
             slots[index] = Some(ElementOpReport {
                 op: tag.to_string(),
                 changed: false,
-                details: vec![
-                    "dry run: line edits are not simulated (the line seam re-reads the target)"
-                        .to_string(),
-                ],
+                details: Vec::new(),
                 keys: Vec::new(),
                 from: None,
                 to: None,
@@ -3715,7 +3790,9 @@ fn edit_elements_pipeline(
                 verification: None,
             });
         }
-        (None, None, None) if dry_run => (text, current_version, None),
+        (None, None, None) if dry_run => {
+            (canonical_candidate.unwrap_or(text), current_version, None)
+        }
         (None, None, None) if text != snapshot_text => {
             // The relaxed-tokenless call's internal in-call
             // CAS-RMW binds the write to the snapshot's token — the
@@ -4273,10 +4350,7 @@ fn edit_elements_issue(
                 }
                 .to_string(),
                 changed: false,
-                details: vec![format!(
-                    "dry run: supersedes_{} not simulated (the links seam writes both entities)",
-                    if is_add { "add" } else { "remove" }
-                )],
+                details: Vec::new(),
                 keys: Vec::new(),
                 from: None,
                 to: None,
@@ -4326,10 +4400,7 @@ fn edit_elements_issue(
             slots[index] = Some(ElementOpReport {
                 op: if is_add { "deps_add" } else { "deps_remove" }.to_string(),
                 changed: false,
-                details: vec![format!(
-                    "dry run: deps_{} not simulated (the links seam writes both entities)",
-                    if is_add { "add" } else { "remove" }
-                )],
+                details: Vec::new(),
                 keys: Vec::new(),
                 from: None,
                 to: None,
@@ -4375,10 +4446,7 @@ fn edit_elements_issue(
             slots[index] = Some(ElementOpReport {
                 op: tag.to_string(),
                 changed: false,
-                details: vec![
-                    "dry run: line edits are not simulated (the line seam re-reads the target)"
-                        .to_string(),
-                ],
+                details: Vec::new(),
                 keys: Vec::new(),
                 from: None,
                 to: None,
@@ -4445,6 +4513,11 @@ fn edit_elements_issue(
             &rules,
             &addressing,
         )?;
+    }
+    if dry_run {
+        for op in ops.iter().filter(|op| op.delegated()) {
+            warnings.push(delegated_dry_run_warning(vault, target, op.tag()));
+        }
     }
     // Persistence: the delegated path already wrote both entities; the
     // struct path persists once through the canonical writer (live) or

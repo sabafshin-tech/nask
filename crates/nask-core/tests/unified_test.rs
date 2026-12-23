@@ -1643,14 +1643,16 @@ fn edit_elements_line_ops_on_issue_targets_preserve_retired_semantics() {
 }
 
 /// Assert the shared delegated dry-run payload: no write, the pre-edit
-/// snapshot token, unchanged text, one `elements` report carrying the
-/// not-simulated note, and no synthesised `ops` verdict.
+/// snapshot token, unchanged text, one `elements` report with no details
+/// note, no synthesised `ops` verdict, and exactly one structured
+/// `NOT-SIMULATED` warning in the bounded warning set.
 fn assert_delegated_dry_run(
     outcome: &unified::ElementEditOutcome,
     tag: &str,
-    note: &str,
+    message: &str,
     version: &str,
     before_text: &str,
+    display_path: &str,
 ) {
     let result = &outcome.result;
     assert!(result.dry_run, "{tag}");
@@ -1675,7 +1677,26 @@ fn assert_delegated_dry_run(
     let report = &result.elements[0];
     assert_eq!(report.op, tag);
     assert!(!report.changed, "{tag}");
-    assert_eq!(report.details, vec![note.to_string()], "{tag}");
+    assert!(
+        report.details.is_empty(),
+        "{tag}: no free-text details note: {:?}",
+        report.details
+    );
+    assert_eq!(
+        result.warnings,
+        vec![nask_core::warning::Warning {
+            rule: "NOT-SIMULATED".to_string(),
+            severity: nask_core::warning::WarningSeverity::Warning,
+            path: display_path.to_string(),
+            line: 0,
+            column: 0,
+            message: message.to_string(),
+            fix: nask_core::warning::WarningFix::Manual,
+        }],
+        "{tag}: one structured not-simulated warning"
+    );
+    assert_eq!(result.warnings_count, 1, "{tag}");
+    assert!(!result.warnings_truncated, "{tag}");
     assert!(
         outcome.verification.is_none(),
         "{tag}: no verification report on a dry run"
@@ -1688,25 +1709,46 @@ fn edit_elements_line_ops_dry_run_is_not_simulated() {
     let path = write_doc(&vault, "example", &doc_text());
     let version = read_doc_version(&vault, "example");
     let before = doc_text();
+    let display_path = nask_core::graph::vault_relative_path(&vault, &path);
 
-    let outcome = unified::edit_elements(
-        &vault,
-        "example",
-        &version,
-        &[line_insert("body", "dry line")],
-        true,
-        true,
-    )
-    .expect("dry run reports");
-    assert_delegated_dry_run(
-        &outcome,
-        "line_insert",
-        "dry run: line edits are not simulated (the line seam re-reads the target)",
-        &version,
-        &before,
-    );
-    let text = fs::read_to_string(&path).expect("read");
-    assert_eq!(text, before, "dry runs write nothing");
+    for (op, tag) in [
+        (line_insert("body", "dry line"), "line_insert"),
+        (
+            ElementOp::LineReplace(LineReplaceOp {
+                anchor: Some("body".to_string()),
+                line: None,
+                content: "dry line".to_string(),
+            }),
+            "line_replace",
+        ),
+        (
+            ElementOp::LineRemove(LineRemoveOp {
+                anchor: Some("body".to_string()),
+                line: None,
+            }),
+            "line_remove",
+        ),
+    ] {
+        let outcome = unified::edit_elements(
+            &vault,
+            "example",
+            &version,
+            std::slice::from_ref(&op),
+            true,
+            true,
+        )
+        .expect("dry run reports");
+        assert_delegated_dry_run(
+            &outcome,
+            tag,
+            &format!("dry run: {tag} not simulated — the line seam re-reads the target"),
+            &version,
+            &before,
+            &display_path,
+        );
+        let text = fs::read_to_string(&path).expect("read");
+        assert_eq!(text, before, "dry runs write nothing");
+    }
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -1770,9 +1812,10 @@ fn edit_elements_category_set_dry_run_reports_and_does_not_move() {
     assert_delegated_dry_run(
         &outcome,
         "category_set",
-        "dry run: category relocation not simulated",
+        "dry run: category_set not simulated — the category relocation is not validated or executed",
         &version,
         &before,
+        &nask_core::graph::vault_relative_path(&vault, &path),
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), before);
     assert!(
@@ -1811,20 +1854,21 @@ fn edit_elements_supersedes_dry_run_reports_on_elements_without_writing() {
     let path = write_doc(&vault, "example", &doc_text());
     let version = read_doc_version(&vault, "example");
     let before = doc_text();
-    for (op, tag, note) in [
+    let display_path = nask_core::graph::vault_relative_path(&vault, &path);
+    for (op, tag, message) in [
         (
             ElementOp::SupersedesAdd(SupersedesAddOp {
                 target: "NASK-zzzzzz".to_string(),
             }),
             "supersedes_add",
-            "dry run: supersedes_add not simulated (the links seam writes both entities)",
+            "dry run: supersedes_add not simulated — the links seam writes both entities",
         ),
         (
             ElementOp::SupersedesRemove(SupersedesRemoveOp {
                 target: "NASK-zzzzzz".to_string(),
             }),
             "supersedes_remove",
-            "dry run: supersedes_remove not simulated (the links seam writes both entities)",
+            "dry run: supersedes_remove not simulated — the links seam writes both entities",
         ),
     ] {
         let outcome = unified::edit_elements(
@@ -1836,7 +1880,7 @@ fn edit_elements_supersedes_dry_run_reports_on_elements_without_writing() {
             true,
         )
         .expect("supersedes dry run reports without resolving the edge target");
-        assert_delegated_dry_run(&outcome, tag, note, &version, &before);
+        assert_delegated_dry_run(&outcome, tag, message, &version, &before, &display_path);
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
     }
     fs::remove_dir_all(&vault.root).ok();
@@ -1854,20 +1898,21 @@ fn edit_elements_issue_supersedes_dry_run_reports_on_elements_without_writing() 
         &nask_core::issue::read_issue(&vault, &issue.id).expect("read issue"),
     );
     let version = read_doc_version(&vault, &issue.id);
-    for (op, tag, note) in [
+    let display_path = nask_core::graph::vault_relative_path(&vault, &path);
+    for (op, tag, message) in [
         (
             ElementOp::SupersedesAdd(SupersedesAddOp {
                 target: "NASK-zzzzzz".to_string(),
             }),
             "supersedes_add",
-            "dry run: supersedes_add not simulated (the links seam writes both entities)",
+            "dry run: supersedes_add not simulated — the links seam writes both entities",
         ),
         (
             ElementOp::SupersedesRemove(SupersedesRemoveOp {
                 target: "NASK-zzzzzz".to_string(),
             }),
             "supersedes_remove",
-            "dry run: supersedes_remove not simulated (the links seam writes both entities)",
+            "dry run: supersedes_remove not simulated — the links seam writes both entities",
         ),
     ] {
         let outcome = unified::edit_elements(
@@ -1880,7 +1925,14 @@ fn edit_elements_issue_supersedes_dry_run_reports_on_elements_without_writing() 
         )
         .expect("issue supersedes dry run reports without resolving the edge target");
         assert_eq!(outcome.result.target, TargetKind::LiveIssue);
-        assert_delegated_dry_run(&outcome, tag, note, &version, &before_text);
+        assert_delegated_dry_run(
+            &outcome,
+            tag,
+            message,
+            &version,
+            &before_text,
+            &display_path,
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
     }
     fs::remove_dir_all(&vault.root).ok();
@@ -1898,20 +1950,21 @@ fn edit_elements_issue_deps_dry_run_reports_on_elements_without_writing() {
         &nask_core::issue::read_issue(&vault, &issue.id).expect("read issue"),
     );
     let version = read_doc_version(&vault, &issue.id);
-    for (op, tag, note) in [
+    let display_path = nask_core::graph::vault_relative_path(&vault, &path);
+    for (op, tag, message) in [
         (
             ElementOp::DepsAdd(DepsAddOp {
                 target: "NASK-zzzzzz".to_string(),
             }),
             "deps_add",
-            "dry run: deps_add not simulated (the links seam writes both entities)",
+            "dry run: deps_add not simulated — the links seam writes both entities",
         ),
         (
             ElementOp::DepsRemove(DepsRemoveOp {
                 target: "NASK-zzzzzz".to_string(),
             }),
             "deps_remove",
-            "dry run: deps_remove not simulated (the links seam writes both entities)",
+            "dry run: deps_remove not simulated — the links seam writes both entities",
         ),
     ] {
         let outcome = unified::edit_elements(
@@ -1924,7 +1977,14 @@ fn edit_elements_issue_deps_dry_run_reports_on_elements_without_writing() {
         )
         .expect("issue deps dry run reports without resolving the edge target");
         assert_eq!(outcome.result.target, TargetKind::LiveIssue);
-        assert_delegated_dry_run(&outcome, tag, note, &version, &before_text);
+        assert_delegated_dry_run(
+            &outcome,
+            tag,
+            message,
+            &version,
+            &before_text,
+            &display_path,
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
     }
     fs::remove_dir_all(&vault.root).ok();
@@ -1940,23 +2000,724 @@ fn edit_elements_issue_line_dry_run_reports_without_resolving_the_anchor() {
         &nask_core::issue::read_issue(&vault, &issue.id).expect("read issue"),
     );
     let version = read_doc_version(&vault, &issue.id);
-    let op = ElementOp::LineReplace(nask_core::element_ops::LineReplaceOp {
-        anchor: Some("no such anchor".to_string()),
-        line: None,
-        content: "x".to_string(),
-    });
-    let outcome = unified::edit_elements(&vault, &issue.id, &version, &[op], true, true)
+    let display_path = nask_core::graph::vault_relative_path(&vault, &path);
+    for (op, tag) in [
+        (
+            ElementOp::LineInsert(LineInsertOp {
+                anchor: Some("no such anchor".to_string()),
+                line: None,
+                content: "x".to_string(),
+                before: false,
+            }),
+            "line_insert",
+        ),
+        (
+            ElementOp::LineReplace(LineReplaceOp {
+                anchor: Some("no such anchor".to_string()),
+                line: None,
+                content: "x".to_string(),
+            }),
+            "line_replace",
+        ),
+        (
+            ElementOp::LineRemove(LineRemoveOp {
+                anchor: Some("no such anchor".to_string()),
+                line: None,
+            }),
+            "line_remove",
+        ),
+    ] {
+        let outcome = unified::edit_elements(
+            &vault,
+            &issue.id,
+            &version,
+            std::slice::from_ref(&op),
+            true,
+            true,
+        )
         .expect("line dry run does not resolve the anchor");
-    assert_eq!(outcome.result.target, TargetKind::LiveIssue);
-    assert_delegated_dry_run(
-        &outcome,
-        "line_replace",
-        "dry run: line edits are not simulated (the line seam re-reads the target)",
+        assert_eq!(outcome.result.target, TargetKind::LiveIssue);
+        assert_delegated_dry_run(
+            &outcome,
+            tag,
+            &format!("dry run: {tag} not simulated — the line seam re-reads the target"),
+            &version,
+            &before_text,
+            &display_path,
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// Splice simulate parity: the dry-run branch finalises the candidate the
+// way apply persists it, runs the artifact gate on those finalised bytes
+// (report-mode delta warnings, block-mode refusal), and returns the
+// post-prepare text under the pre-edit snapshot token.
+// ---------------------------------------------------------------------------
+
+/// A schema-conformant `doc` whose History timestamp sits in the future so
+/// the auto History stamp is deterministic (`last + 1s`) across the
+/// dry-run and apply passes of one test.
+fn deterministic_doc_text() -> String {
+    "---\nid: NASK-aaaaaa\ntype: doc\ntitle: Example\ncreated: now\nupdated: now\nowner: alice\n---\n\n# Example\n\n## Details\n\nbody\n\n## Summary\n\nsummary\n\n## Context\n\ncontext\n\n## Related\n\nrelated\n\n## History\n\n- 2999-01-01T00:00:00Z created\n".to_string()
+}
+
+fn delete_section_op(path: &[&str]) -> UnifiedEditOp {
+    UnifiedEditOp {
+        kind: unified::UnifiedEditKind::Delete,
+        text: String::new(),
+        range: None,
+        section: Some(path.iter().map(|segment| (*segment).to_string()).collect()),
+    }
+}
+
+fn set_conformance_writes(vault: &Vault, value: &str) {
+    let path = vault.root.join(".nask").join("nask.yaml");
+    let config = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{config}conformance:\n  writes: {value}\n")).unwrap();
+}
+
+/// Wait for the start of a fresh wall-clock second so two consecutive
+/// writes that stamp `now_rfc3339()` (issue records) land on the same
+/// timestamp.
+fn wait_for_fresh_second() {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock");
+    let into_second = elapsed.subsec_millis();
+    if into_second > 100 {
+        std::thread::sleep(std::time::Duration::from_millis(u64::from(
+            1000 - into_second,
+        )));
+    }
+}
+
+/// Copy one file from `source`'s vault root to `dest`'s root at the same
+/// relative path, so two vaults carry identical target bytes.
+fn copy_vault_file(source: &Vault, dest: &Vault, path: &std::path::Path) {
+    let relative = path.strip_prefix(&source.root).expect("path under vault");
+    let destination = dest.root.join(relative);
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::copy(path, destination).unwrap();
+}
+
+const REGISTERED_README: &str = "# Project\n\n## What Project is\n\ndesc\n\n## Highlights\n\n- one\n\n## Quick start\n\nrun\n\n## Documentation\n\ndocs\n\n## Feedback and participation\n\nfb\n\n## Status\n\nstable\n\n## Licence\n\nMIT\n";
+
+fn register_readme_as(vault: &Vault, doc_type: &str, text: &str) {
+    fs::write(vault.root.join("README.md"), text).unwrap();
+    let config_path = vault.root.join(".nask").join("nask.yaml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        format!("{config}managed_paths:\n  README.md: {doc_type}\n"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn splice_dry_run_reports_the_same_delta_as_apply_in_report_mode() {
+    let vaults = [
+        temp_vault("splice-report-dry"),
+        temp_vault("splice-report-apply"),
+    ];
+    for vault in &vaults {
+        write_doc(vault, "example", &deterministic_doc_text());
+    }
+    let dry_path = vaults[0].docs_dir().join("example.md");
+    let dry_before = fs::read_to_string(&dry_path).unwrap();
+    let version = read_doc_version(&vaults[0], "example");
+    let op = delete_section_op(&["Example", "Summary"]);
+    let dry = unified::edit(
+        &vaults[0],
+        &unified::UnifiedEditRequest {
+            target: "example".to_string(),
+            version: version.clone(),
+            operations: vec![op.clone()],
+            dry_run: true,
+            include_text: true,
+        },
+    )
+    .expect("dry run reports the conformance delta");
+    assert!(dry.dry_run);
+    assert!(dry.changed);
+    assert_eq!(dry.version, version, "pre-edit snapshot token");
+    assert!(
+        dry.warnings.iter().any(|warning| warning.rule == "SECTIONS"
+            && warning.message.contains("Summary")
+            && warning.fix == nask_core::warning::WarningFix::DoctorFix),
+        "the introduced SECTIONS finding rides the dry run: {:?}",
+        dry.warnings
+    );
+    assert_eq!(
+        fs::read_to_string(&dry_path).unwrap(),
+        dry_before,
+        "a dry run writes zero bytes"
+    );
+
+    let apply_version = read_doc_version(&vaults[1], "example");
+    let applied = unified::edit(
+        &vaults[1],
+        &unified::UnifiedEditRequest {
+            target: "example".to_string(),
+            version: apply_version,
+            operations: vec![op],
+            dry_run: false,
+            include_text: false,
+        },
+    )
+    .expect("apply reports the same delta");
+    assert_eq!(
+        dry.warnings, applied.warnings,
+        "warnings equal apply's field for field"
+    );
+    assert_eq!(dry.warnings_count, applied.warnings_count);
+    assert_eq!(dry.warnings_truncated, applied.warnings_truncated);
+
+    for vault in &vaults {
+        fs::remove_dir_all(&vault.root).ok();
+    }
+}
+
+#[test]
+fn splice_dry_run_reports_the_same_delta_on_a_registered_readme() {
+    let vaults = [
+        temp_vault("splice-registered-dry"),
+        temp_vault("splice-registered-apply"),
+    ];
+    for vault in &vaults {
+        register_readme_as(vault, "readme", REGISTERED_README);
+    }
+    let dry_path = vaults[0].root.join("README.md");
+    let dry_before = fs::read_to_string(&dry_path).unwrap();
+    let version = read_doc_version(&vaults[0], "./README.md");
+    let op = delete_section_op(&["Project", "Highlights"]);
+    let dry = unified::edit(
+        &vaults[0],
+        &unified::UnifiedEditRequest {
+            target: "./README.md".to_string(),
+            version,
+            operations: vec![op.clone()],
+            dry_run: true,
+            include_text: false,
+        },
+    )
+    .expect("dry run reports the registered delta");
+    assert!(dry.dry_run);
+    assert!(
+        dry.warnings
+            .iter()
+            .any(|warning| warning.rule == "SECTIONS" && warning.message.contains("Highlights")),
+        "the introduced SECTIONS finding rides the dry run: {:?}",
+        dry.warnings
+    );
+    assert_eq!(fs::read_to_string(&dry_path).unwrap(), dry_before);
+
+    let apply_version = read_doc_version(&vaults[1], "./README.md");
+    let applied = unified::edit(
+        &vaults[1],
+        &unified::UnifiedEditRequest {
+            target: "./README.md".to_string(),
+            version: apply_version,
+            operations: vec![op],
+            dry_run: false,
+            include_text: false,
+        },
+    )
+    .expect("apply reports the same registered delta");
+    assert_eq!(dry.warnings, applied.warnings);
+
+    for vault in &vaults {
+        fs::remove_dir_all(&vault.root).ok();
+    }
+}
+
+#[test]
+fn splice_dry_run_refuses_under_block_mode_as_apply_does() {
+    for registered in [false, true] {
+        let vaults = [
+            temp_vault(&format!("splice-block-dry-{registered}")),
+            temp_vault(&format!("splice-block-apply-{registered}")),
+        ];
+        for vault in &vaults {
+            if registered {
+                register_readme_as(vault, "readme", REGISTERED_README);
+            } else {
+                write_doc(vault, "example", &deterministic_doc_text());
+            }
+            set_conformance_writes(vault, "block");
+        }
+        let (target, op, path) = if registered {
+            (
+                "./README.md",
+                delete_section_op(&["Project", "Highlights"]),
+                vaults[0].root.join("README.md"),
+            )
+        } else {
+            (
+                "example",
+                delete_section_op(&["Example", "Summary"]),
+                vaults[0].docs_dir().join("example.md"),
+            )
+        };
+        let before = fs::read_to_string(&path).unwrap();
+        let version = read_doc_version(&vaults[0], target);
+        let dry_error = unified::edit(
+            &vaults[0],
+            &unified::UnifiedEditRequest {
+                target: target.to_string(),
+                version,
+                operations: vec![op.clone()],
+                dry_run: true,
+                include_text: false,
+            },
+        )
+        .expect_err("block mode refuses the dry run");
+        assert!(
+            matches!(dry_error, UnifiedEditError::Batch(_)),
+            "whole-batch InvalidOutput shape: {dry_error:?}"
+        );
+        assert!(
+            dry_error.to_string().contains("missing required section"),
+            "the refusal names the rule: {dry_error}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+
+        let apply_version = read_doc_version(&vaults[1], target);
+        let apply_error = unified::edit(
+            &vaults[1],
+            &unified::UnifiedEditRequest {
+                target: target.to_string(),
+                version: apply_version,
+                operations: vec![op],
+                dry_run: false,
+                include_text: false,
+            },
+        )
+        .expect_err("block mode refuses the apply");
+        assert_eq!(
+            dry_error.to_string(),
+            apply_error.to_string(),
+            "the dry-run refusal matches apply's"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+
+        for vault in &vaults {
+            fs::remove_dir_all(&vault.root).ok();
+        }
+    }
+}
+
+#[test]
+fn splice_dry_run_returns_the_post_prepare_text_apply_persists() {
+    let vaults = [
+        temp_vault("splice-text-dry"),
+        temp_vault("splice-text-apply"),
+    ];
+    for vault in &vaults {
+        write_doc(vault, "example", &deterministic_doc_text());
+    }
+    let dry_path = vaults[0].docs_dir().join("example.md");
+    let dry_before = fs::read_to_string(&dry_path).unwrap();
+    let version = read_doc_version(&vaults[0], "example");
+    let op = UnifiedEditOp::update_lines(14, 14, "planned body".to_string());
+    let dry = unified::edit(
+        &vaults[0],
+        &unified::UnifiedEditRequest {
+            target: "example".to_string(),
+            version: version.clone(),
+            operations: vec![op.clone()],
+            dry_run: true,
+            include_text: true,
+        },
+    )
+    .expect("dry run returns the candidate text");
+    let dry_text = dry.text.expect("include_text returns text");
+    assert!(
+        dry_text.contains("planned body"),
+        "the edit lands in the candidate: {dry_text}"
+    );
+    assert!(
+        dry_text.contains("2999-01-01T00:00:01Z updated"),
+        "the auto History entry is applied to the candidate: {dry_text}"
+    );
+    assert_eq!(dry.version, version, "the pre-edit snapshot token stays");
+    assert_eq!(fs::read_to_string(&dry_path).unwrap(), dry_before);
+
+    let apply_version = read_doc_version(&vaults[1], "example");
+    let applied = unified::edit(
+        &vaults[1],
+        &unified::UnifiedEditRequest {
+            target: "example".to_string(),
+            version: apply_version,
+            operations: vec![op],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .expect("apply returns the persisted text");
+    assert_eq!(
+        dry_text,
+        applied.text.expect("apply text"),
+        "the dry-run text is byte-identical to the persisted text"
+    );
+    assert_eq!(
+        fs::read_to_string(vaults[1].docs_dir().join("example.md")).unwrap(),
+        dry_text
+    );
+
+    for vault in &vaults {
+        fs::remove_dir_all(&vault.root).ok();
+    }
+}
+
+#[test]
+fn splice_dry_run_normalises_the_trailing_newline_on_registered_and_plain_targets() {
+    for registered in [false, true] {
+        let vaults = [
+            temp_vault(&format!("splice-newline-dry-{registered}")),
+            temp_vault(&format!("splice-newline-apply-{registered}")),
+        ];
+        for vault in &vaults {
+            if registered {
+                register_readme_as(vault, "raw", "# Readme\n\nBody.\n");
+            } else {
+                write_doc(vault, "plain-note", "# Plain\n\nbody\n");
+            }
+        }
+        let target = if registered {
+            "./README.md".to_string()
+        } else {
+            "docs/plain-note.md".to_string()
+        };
+        let path = if registered {
+            vaults[0].root.join("README.md")
+        } else {
+            vaults[0].docs_dir().join("plain-note.md")
+        };
+        let before = fs::read_to_string(&path).unwrap();
+        let version = read_doc_version(&vaults[0], &target);
+        let line = 3;
+        let op = UnifiedEditOp {
+            kind: unified::UnifiedEditKind::Replace,
+            text: "changed\n\n".to_string(),
+            range: Some((line, line)),
+            section: None,
+        };
+        let dry = unified::edit(
+            &vaults[0],
+            &unified::UnifiedEditRequest {
+                target: target.clone(),
+                version: version.clone(),
+                operations: vec![op.clone()],
+                dry_run: true,
+                include_text: true,
+            },
+        )
+        .expect("dry run on the byte-discipline target");
+        let dry_text = dry.text.expect("text");
+        assert!(
+            dry_text.ends_with("changed\n"),
+            "exactly one trailing newline: {dry_text:?}"
+        );
+        assert_eq!(dry.version, version);
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+
+        let apply_version = read_doc_version(&vaults[1], &target);
+        let applied = unified::edit(
+            &vaults[1],
+            &unified::UnifiedEditRequest {
+                target,
+                version: apply_version,
+                operations: vec![op],
+                dry_run: false,
+                include_text: true,
+            },
+        )
+        .expect("apply on the byte-discipline target");
+        assert_eq!(dry_text, applied.text.expect("apply text"));
+
+        for vault in &vaults {
+            fs::remove_dir_all(&vault.root).ok();
+        }
+    }
+}
+
+#[test]
+fn splice_dry_run_returns_the_rendered_live_issue_record() {
+    let vaults = [
+        temp_vault("splice-issue-text-dry"),
+        temp_vault("splice-issue-text-apply"),
+    ];
+    let issue =
+        nask_core::issue::create_issue(&vaults[0], "Dry issue parity", Some("first paragraph\n"))
+            .expect("create issue");
+    let path = nask_core::issue::find_issue_path(&vaults[0], &issue.id).expect("issue path");
+    copy_vault_file(&vaults[0], &vaults[1], &path);
+    let before = fs::read_to_string(&path).unwrap();
+    let rendered = nask_core::issue::render_issue(
+        &nask_core::issue::read_issue(&vaults[0], &issue.id).expect("read issue"),
+    );
+    let line = rendered
+        .lines()
+        .position(|text| text == "first paragraph")
+        .expect("body line")
+        + 1;
+    let version = read_doc_version(&vaults[0], &issue.id);
+    let op = UnifiedEditOp::update_lines(line, line, "planned paragraph".to_string());
+
+    wait_for_fresh_second();
+    let dry = unified::edit(
+        &vaults[0],
+        &unified::UnifiedEditRequest {
+            target: issue.id.clone(),
+            version: version.clone(),
+            operations: vec![op.clone()],
+            dry_run: true,
+            include_text: true,
+        },
+    )
+    .expect("dry run on the live issue");
+    let dry_text = dry.text.expect("text");
+    assert!(
+        dry_text.contains("planned paragraph"),
+        "the edit lands in the rendered record: {dry_text}"
+    );
+    assert!(
+        dry_text.contains("batch edit: 1 operation(s)"),
+        "the history action is applied to the rendered record: {dry_text}"
+    );
+    assert_eq!(dry.version, version, "the pre-edit snapshot token stays");
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+
+    let version_b = read_doc_version(&vaults[1], &issue.id);
+    let applied = unified::edit(
+        &vaults[1],
+        &unified::UnifiedEditRequest {
+            target: issue.id,
+            version: version_b,
+            operations: vec![op],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .expect("apply on the live issue");
+    assert_eq!(
+        dry_text,
+        applied.text.expect("apply text"),
+        "the dry-run record render equals the persisted render"
+    );
+
+    for vault in &vaults {
+        fs::remove_dir_all(&vault.root).ok();
+    }
+}
+
+#[test]
+fn splice_dry_run_returns_the_corrected_archived_record_render() {
+    let vaults = [
+        temp_vault("splice-archived-text-dry"),
+        temp_vault("splice-archived-text-apply"),
+    ];
+    let issue =
+        nask_core::issue::create_issue(&vaults[0], "Archived parity", Some("archived paragraph\n"))
+            .expect("create issue");
+    let mut closed = nask_core::issue::read_issue(&vaults[0], &issue.id).expect("read issue");
+    closed
+        .close("archived for parity", "2026-08-04T10:00:00Z", false)
+        .expect("close issue");
+    nask_core::issue::write_issue(&vaults[0], &closed).expect("write closed issue");
+    let archive_log = vaults[0].issues_dir().join(".archive").join("closed.jsonl");
+    let archive_before = fs::read_to_string(&archive_log).expect("archive log");
+    copy_vault_file(&vaults[0], &vaults[1], &archive_log);
+
+    let rendered = nask_core::issue::render_issue(
+        &nask_core::archive::read_archived(&vaults[0], &issue.id)
+            .expect("read archived")
+            .expect("archived record"),
+    );
+    let line = rendered
+        .lines()
+        .position(|text| text == "archived paragraph")
+        .expect("body line")
+        + 1;
+    let version = read_doc_version(&vaults[0], &issue.id);
+    let op = UnifiedEditOp::update_lines(line, line, "planned archived".to_string());
+
+    wait_for_fresh_second();
+    let dry = unified::edit(
+        &vaults[0],
+        &unified::UnifiedEditRequest {
+            target: issue.id.clone(),
+            version: version.clone(),
+            operations: vec![op.clone()],
+            dry_run: true,
+            include_text: true,
+        },
+    )
+    .expect("dry run on the archived issue");
+    let dry_text = dry.text.expect("text");
+    assert!(
+        dry_text.contains("planned archived"),
+        "the edit lands in the corrected record render: {dry_text}"
+    );
+    assert!(
+        dry_text.contains("batch edit: 1 operation(s)"),
+        "the history action is applied to the corrected record: {dry_text}"
+    );
+    assert_eq!(dry.version, version, "the pre-edit snapshot token stays");
+    assert_eq!(
+        fs::read_to_string(&archive_log).unwrap(),
+        archive_before,
+        "a dry run leaves the archive log byte-identical"
+    );
+    assert!(
+        nask_core::issue::find_issue_path(&vaults[0], &issue.id).is_err(),
+        "a dry run materialises no markdown file"
+    );
+
+    let version_b = read_doc_version(&vaults[1], &issue.id);
+    let applied = unified::edit(
+        &vaults[1],
+        &unified::UnifiedEditRequest {
+            target: issue.id,
+            version: version_b,
+            operations: vec![op],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .expect("apply on the archived issue");
+    assert_eq!(
+        dry_text,
+        applied.text.expect("apply text"),
+        "the dry-run corrected-record render equals apply's"
+    );
+
+    for vault in &vaults {
+        fs::remove_dir_all(&vault.root).ok();
+    }
+}
+
+#[test]
+fn element_dry_run_returns_the_canonical_candidate_that_apply_persists() {
+    let vaults = [
+        temp_vault("element-text-dry"),
+        temp_vault("element-text-apply"),
+    ];
+    for vault in &vaults {
+        write_doc(vault, "example", &deterministic_doc_text());
+    }
+    let dry_path = vaults[0].docs_dir().join("example.md");
+    let dry_before = fs::read_to_string(&dry_path).unwrap();
+    let version = read_doc_version(&vaults[0], "example");
+    let op = ElementOp::SectionAdd(SectionAddOp {
+        content: "## Added\n\nnew\n".into(),
+        position: Some("end".into()),
+        path: Vec::new(),
+    });
+    let dry = unified::edit_elements(
+        &vaults[0],
+        "example",
         &version,
-        &before_text,
+        std::slice::from_ref(&op),
+        true,
+        true,
+    )
+    .expect("dry run returns the canonical candidate");
+    let dry_text = dry.result.text.clone().expect("text");
+    assert!(
+        dry_text.contains("## Added"),
+        "the edit lands in the candidate: {dry_text}"
+    );
+    assert!(
+        dry_text.contains("2999-01-01T00:00:01Z updated"),
+        "the canonical preparation is applied to the candidate: {dry_text}"
+    );
+    assert_eq!(
+        dry.result.version, version,
+        "the pre-edit snapshot token stays"
+    );
+    assert_eq!(fs::read_to_string(&dry_path).unwrap(), dry_before);
+
+    let apply_version = read_doc_version(&vaults[1], "example");
+    let applied = unified::edit_elements(&vaults[1], "example", &apply_version, &[op], false, true)
+        .expect("apply returns the persisted text");
+    assert_eq!(
+        dry_text,
+        applied.result.text.expect("apply text"),
+        "the dry-run candidate is byte-identical to the persisted text"
+    );
+    assert_eq!(dry.result.warnings, applied.result.warnings);
+    assert_eq!(
+        fs::read_to_string(vaults[1].docs_dir().join("example.md")).unwrap(),
+        dry_text
+    );
+
+    for vault in &vaults {
+        fs::remove_dir_all(&vault.root).ok();
+    }
+}
+
+#[test]
+fn issue_text_element_dry_run_returns_the_rendered_apply_text() {
+    let vaults = [
+        temp_vault("issue-element-text-dry"),
+        temp_vault("issue-element-text-apply"),
+    ];
+    let issue = content_issue(&vaults[0], "Issue element parity");
+    let path = nask_core::issue::find_issue_path(&vaults[0], &issue.id).expect("issue path");
+    copy_vault_file(&vaults[0], &vaults[1], &path);
+    let before = fs::read_to_string(&path).unwrap();
+    let version = read_doc_version(&vaults[0], &issue.id);
+    let op = ElementOp::SectionAdd(SectionAddOp {
+        content: "## Added\n\nnew\n".into(),
+        position: Some("end".into()),
+        path: Vec::new(),
+    });
+
+    wait_for_fresh_second();
+    let dry = unified::edit_elements(
+        &vaults[0],
+        &issue.id,
+        &version,
+        std::slice::from_ref(&op),
+        true,
+        true,
+    )
+    .expect("dry run on the issue text element");
+    assert_eq!(dry.result.target, TargetKind::LiveIssue);
+    let dry_text = dry.result.text.clone().expect("text");
+    assert!(
+        dry_text.contains("## Added"),
+        "the edit lands in the rendered issue text: {dry_text}"
+    );
+    assert!(
+        dry_text.contains("body: updated"),
+        "the body edit records its history entry in the render: {dry_text}"
+    );
+    assert_eq!(
+        dry.result.version, version,
+        "the pre-edit snapshot token stays"
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), before);
-    fs::remove_dir_all(&vault.root).ok();
+
+    let version_b = read_doc_version(&vaults[1], &issue.id);
+    let applied = unified::edit_elements(&vaults[1], &issue.id, &version_b, &[op], false, true)
+        .expect("apply on the issue text element");
+    assert_eq!(
+        dry_text,
+        applied.result.text.expect("apply text"),
+        "the dry-run render equals the applied render"
+    );
+    assert_eq!(dry.result.warnings, applied.result.warnings);
+
+    for vault in &vaults {
+        fs::remove_dir_all(&vault.root).ok();
+    }
 }
 
 // ---------------------------------------------------------------------------
