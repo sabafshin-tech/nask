@@ -24,11 +24,11 @@ Unknown keys are rejected at the points that check them: `nask config
 check`, `nask vault doctor`, and a `config set`/`unset` candidate fail
 on an unknown key at the top level and inside every closed block
 (`paths`, `archive`, `conformance`, `deps`, `index`, `lint`, `tools`,
-`git_links`, `graph`), so a misspelled block name or a stray key cannot
-leave a setting silently unapplied. Ordinary commands load the
-recognised keys and proceed, and `nask config list` surfaces unknown
-top-level keys as an informational `unrecognized` row (`nask config
-check` reports the same key as a finding). The open-ended namespaces are
+`git_links`, `graph`), so the checking surfaces catch a misspelled block
+name or stray key. Ordinary commands load the recognised keys and
+proceed, and `nask config list` surfaces unknown top-level keys as an
+informational `unrecognized` row (`nask config check` reports the same
+key as a finding). The open-ended namespaces are
 the exception: in `types`, `issue_fields`, `doc_types`, `doc_sections`,
 `managed_paths`, and `tools.clients` the child *name* is yours to
 choose — a type, field, toggle, client, or registered file path — so it

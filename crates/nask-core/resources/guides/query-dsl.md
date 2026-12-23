@@ -120,5 +120,5 @@ the index is stale.
 
 ## See also
 
-- [Search and listing](nask://guide/search) — the search and read walkthrough.
+- [Search and listing](nask://guide/search) — the search and listing walkthrough.
 - [Nask doc types](nask://reference/doc-types) — the frontmatter fields the DSL filters.
