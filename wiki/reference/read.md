@@ -10,7 +10,7 @@ surgery, and tokens](../guide/editing.md).
 
 | View | Serves | Accepted parameters |
 | --- | --- | --- |
-| `full` | the numbered read: 1-based lines in full-document coordinates with byte-exact text, leading with the canonical section map | `range`, `all`, `refresh`, `map_free` |
+| `full` | the numbered read: 1-based lines in full-document coordinates, text byte-exact except lines capped at 2,000 characters (`text_truncated`), leading with the canonical section map | `range`, `all`, `refresh`, `map_free` |
 | `map` | the section map only — bounded structure, no body lines | none |
 | `slice` | the section map plus one targeted slice | exactly one of `section` / `range`, plus `all`, `refresh`, `map_free` |
 | `markdown` | the cooked read: the canonical document text (the version preimage) — frontmatter and folds included, no map, line numbers, caps, or markers | none |
@@ -19,12 +19,12 @@ surgery, and tokens](../guide/editing.md).
 | `section` | one section's Markdown by heading path (children included) over the target's canonical text — docs, live and archived issues, plain Markdown | `section` (optional; an empty path reads the whole body) |
 | `table` | the first GFM table of a section: header cells plus data rows — docs, live and archived issues, plain Markdown | `section` (required), `rows` |
 | `toc` | the auto `## Table of Contents` entries and their presence — doc targets only (a non-doc target has no auto-TOC subject) | none |
-| `links` | the link neighborhood of one graph node: forward links, backlinks, orphans, dangling — docs, live and archived issues | none |
+| `links` | the link neighborhood of one graph node: forward links, backlinks, orphans, dangling — imported docs (including register entries), live issues, and archived issues | none |
 | `integrity` | every wikilink and internal link classified resolved, self, archived, unresolved, or trash | none |
 | `neighbors` | the typed N-hop neighborhood, depth-, edge-, and direction-filtered | `depth`, `edge`, `direction` |
 | `path` | the shortest typed path to another target | `to` (required), `edge` |
-| `overview` | the whole-vault summary: counts, archive/orphan/dangling totals, clusters, link-integrity summary | none |
-| `commits` | the git commits linked to an issue by commit-message references, newest first, with the walk's truncation flag | none |
+| `overview` | the whole-vault summary: counts, archive/orphan/dangling totals, clusters, link-integrity summary; previews, clusters, and cluster members are each capped at 10 with truncation flags (`preview_truncated`, `members_truncated`) | none |
+| `commits` | the git commits linked to an issue by commit-message references, newest first, bounded by `git_links.max_commits` (default 5000) with the walk's truncation flag | none |
 
 `full` and `slice` lead with the canonical section map unless
 `map_free` drops it for a smaller payload. `section` and `table` serve
@@ -34,13 +34,13 @@ rendered issue for a live or archived issue, the raw text for plain
 Markdown). A path naming the managed `## Comments` span and continuing
 refuses before not-found resolution, with the boundary and one door
 (`comments` op `show` with `comment_id`); the span heading itself stays
-served. `links` serves the graph's nodes — one node per Markdown file
-under `docs/` and `issues/`, archived records included, plus each
-resolvable `managed_paths:` register entry — so docs, live and archived
-issues, and registered files serve; a target outside that node space is
-refused with that reason. `toc` serves doc targets only: the auto `## Table of
-Contents` facility is doc-type machinery, so a non-doc target has no
-auto-TOC subject. `meta` serves docs and live issues.
+served. `links` serves the graph's node kinds — imported docs (docs-tree
+documents and resolvable `managed_paths:` register entries), live
+issues, and archived issues. Plain Markdown is refused as not a graph
+node, even though the graph scan treats it as a node; a target outside
+that node space is refused with that reason. `toc` serves doc targets
+only: the auto `## Table of Contents` facility is doc-type machinery,
+so a non-doc target has no auto-TOC subject. `meta` serves docs and live issues.
 `commits` is issue-scoped: the target is an issue id, live or archived.
 
 The frontmatter edges have two read shapes: `meta` serves the edge
@@ -53,19 +53,35 @@ frontmatter inventory, never the edge path.
 
 ## Parameters
 
-- `target` names the entity; it accepts the forms above.
+- `target` names the entity; it accepts the forms above. A bare
+  vault-root filename such as `NOTES.md` is not path-shaped and fails
+  resolution; write `./NOTES.md` (or any form containing `/`, or an
+  absolute path) to address a plain Markdown file by path.
 - The opt-in flags are `map_free: true` (drop the section map),
   `full_payload: true` (return the full serialized result in `content`
   as well), `all: true` (include hidden protected lines, each flagged),
   and `refresh: true` (serve the body even when this session already
   received the same version and span).
 - `range` is a 1-based inclusive `[lo, hi]` line range in
-  full-document coordinates; it disables the line cap.
-- `section` is a root-anchored heading path — each segment a heading
-  title, matched exactly against the section map. It resolves
-  exact-first, then by a unique leaf across all sections; an ambiguous
-  leaf rejects naming its candidates. An empty path reads the whole
-  body.
+  full-document coordinates; it lifts the 2,048-line cap only, while
+  the 2,000-character per-line cap remains. The numbered read caps at
+  2,048 lines by default (`truncated`; `lines_shown` reports the lines
+  served), caps each line at 2,000 characters (`text_truncated` per
+  capped line), and adds a note when the document exceeds the 1 MiB soft
+  size guard (the guard warns, never fails). A slice's `section`
+  selector lifts the line cap only as well. The recovery path is the `markdown`
+  view (CLI `--mode markdown`), which returns the full canonical text
+  with no caps — narrowing a numbered window does not lift the
+  per-line cap; the human read marks each capped line `[truncated]`.
+- `section` resolves per view. On `slice` it is a root-anchored heading
+  path — each segment a heading title, matched exactly against the
+  section map. It resolves exact-first, then by a unique leaf across
+  all sections; an ambiguous leaf rejects naming its candidates. On the
+  `section` and `table` views it uses the tolerant locator: a strict
+  root-anchored walk first, then a leading title-segment strip, then
+  doc-root-relative resolution from the first heading's children —
+  first match wins, with no ambiguity error. `table` requires the path;
+  an empty `section` path on the `section` view reads the whole body.
 - `rows` slices one table's data rows by 1-based inclusive range.
 - `depth` (1–3), `edge` (`all`, `wikilink`, `related`, `supersedes`,
   `blocked_by`, `blocks`),
@@ -76,12 +92,13 @@ frontmatter inventory, never the edge path.
 
 ## Result shape
 
-`full` line objects carry the byte-exact text; `terminator` rides only
-when the line does not end in LF, `protected` only when the line is a
-hidden protected line, and `section` only when it changes (absent keeps
-the previous value; the first line always carries it). Every `full`
-read carries bounded telemetry (`metrics`), and every result carries
-the `view` discriminator.
+`full` line objects carry the text byte-exact for uncapped lines;
+`text_truncated: true` marks a line cut at the 2,000-character cap.
+`terminator` rides only when the line does not end in LF, `protected`
+only when the line is a hidden protected line, and `section` only when
+it changes (absent keeps the previous value; the first line always
+carries it). Every `full` read carries bounded telemetry (`metrics`),
+and every result carries the `view` discriminator.
 
 A repeated read of an unchanged body (same version, covered span)
 serves a `file_unchanged` stub — `unchanged: true` plus the version and

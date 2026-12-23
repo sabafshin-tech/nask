@@ -98,18 +98,23 @@ Batch rules (shared by every op):
   into the managed `## Related` section and rejects a non-empty `path`
   (THE placement rule, one site); otherwise the link lands in the
   heading-path-named section. `uri` must be an external `http(s)://`
-  URL or a path that resolves — vault-root-relative (`docs/...`) or
-  source-relative (`./foo.md`, `../family/foo.md`); the write persists
-  the canonical source-relative form; self-links are rejected.
+  URL, a path that resolves — vault-root-relative (`docs/...`) or
+  source-relative (`./foo.md`, `../family/foo.md`) — or a live
+  frontmatter doc id (written unchanged; issue ids require the wikilink
+  form); a path is written in the canonical source-relative form;
+  self-links are rejected.
 - `link_edit` — `{index, label?, uri?, path}`. Replaces label and/or uri
-  of the 1-based indexed link; a new uri validates like `link_add` and
-  is written in the canonical source-relative form.
+  of the 1-based indexed link; a new uri validates like `link_add`
+  (including a live frontmatter doc id) and a path is written in the
+  canonical source-relative form.
 - `link_remove` — `{index, path}`. Removing an absent index is a no-op.
 - `wikilink_add` — `{target, alias?, path?}`. `target` must resolve
-  (exact path or stem) or be a closed-archived issue id; refs to deleted
-  issues error loudly; self-links are rejected.
+  (exact path or stem), be a live frontmatter doc id, or be a
+  closed-archived issue id; refs to deleted issues error loudly;
+  self-links are rejected.
 - `wikilink_edit` — `{index, target?, alias?, path}`. An empty alias
-  clears it; a new target validates like `wikilink_add`.
+  clears it; a new target validates like `wikilink_add`, including a
+  live frontmatter doc id.
 - `wikilink_remove` — `{index, path}`.
 
 ## Block elements (docs AND issues)
@@ -308,6 +313,6 @@ SHA-256 `version` token — the same token the write boundary compares.
 
 ## See also
 
-- [Nask vault guide](nask://guide) — the atomic-edit walkthrough.
+- [Editing: batches, line surgery, and tokens](nask://guide/editing) — the atomic-edit walkthrough.
 - [Nask doc types](nask://reference/doc-types) — the doc model the doc-side ops edit.
 - `nask://schema` — the effective doc-type manifest.

@@ -6,7 +6,9 @@ and `lint.blocks` (embedded-block parsing).
 
 ## `conformance:` — finding severities
 
-Every doc-conformance rule takes `error`, `warn`, or `silent`
+### Severity rules
+
+The conformance severity rules take `error`, `warn`, or `silent`
 (`warning` is accepted as an alias of `warn`). A missing value uses the
 default; a malformed value falls back to the default at runtime, while
 `nask config check` (and a `config set` candidate) reports it loudly.
@@ -35,10 +37,18 @@ default; a malformed value falls back to the default at runtime, while
 | `conformance.missing_project` | `error` | Missing `project` in multi-board mode. |
 | `conformance.unknown_project` | `error` | `project` outside the configured list. |
 | `conformance.link_self` | `silent` | Self-link findings (opt-in). |
-| `conformance.strict` | `false` | Undeclared headings become findings. |
-| `conformance.writes` | `report` | Write-time artifact policy: `report` demotes findings to warnings; `block` rejects newly introduced markdown and conformance findings. |
 
-All keys are settable through `nask config set conformance.<rule> <value>`.
+### Non-severity keys
+
+Two keys in the block are not severity rules:
+
+| Key | Default | Values |
+| --- | --- | --- |
+| `conformance.strict` | `false` | Boolean: undeclared headings become findings. |
+| `conformance.writes` | `report` | `report` demotes findings to warnings; `block` rejects newly introduced markdown and conformance findings. |
+
+All of these keys are settable through
+`nask config set conformance.<rule> <value> --expect-version <token>`.
 The structural failures — parse errors, unclosed code fences, malformed
 blocks — are fixed errors and are not severity-configurable.
 
@@ -54,9 +64,12 @@ Per doc type, which managed sections the tool maintains:
 | `toc` | off | Insert/refresh the auto `## Table of Contents` on writes. |
 | `numbering` | off | Renumber headings in decimal outline form on writes. |
 
-`doc_sections.default` applies to every type not listed; a per-type block
-overrides individual toggles. Unknown toggle names and non-boolean
-values error loudly.
+`doc_sections.default` applies to every type not listed. Two built-in
+per-type exceptions carry `history: false` by default — `protocol` and
+`research-brief` — sparsely, so their other toggles inherit the resolved
+default. A configured per-type block overrides individual toggles over
+the resolved layers (built-in defaults, then `default`, then the built-in
+exceptions). Unknown toggle names and non-boolean values error loudly.
 
 ```yaml
 doc_sections:

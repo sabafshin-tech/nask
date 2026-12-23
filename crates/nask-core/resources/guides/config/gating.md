@@ -1,8 +1,10 @@
 # Configuring tool gating
 
 The `tools:` block decides which tools the MCP server and the CLI serve.
-It is configured in `.nask/nask.yaml` and hot-reloads: the MCP server
-re-reads the file on change and emits `tools/list_changed`.
+It is configured in `.nask/nask.yaml` and hot-reloads lazily: there is
+no filesystem watcher; the MCP server checks the file mtime on the next
+`tools/list` call, reloads the filter if the file changed, and only then
+emits `notifications/tools/list_changed`.
 
 ## Shape
 
@@ -43,11 +45,13 @@ Precedence: `enable` > `deny` > `preset`. Default preset: `all`.
 
 ## Write safety
 
-`tools:` mutation is file-level: `nask config set tools.preset` (and the
-other `tools.*` keys) refuses with a file-edit pointer. The reason is
-self-lockout cost: a programmatic write could disable the very tool that
-would re-enable it. The file is the recovery surface, and the floor plus
-the `vault doctor` exemption keep a bad edit visible and repairable.
+`tools:` mutation is file-level: every `tools.*` key is file-only, so
+`nask config set tools.preset safe --expect-version <token>` (and the
+same form for the other `tools.*` keys) refuses with a file-edit
+pointer. The reason is self-lockout cost: a programmatic write could
+disable the very tool that would re-enable it. The file is the recovery
+surface, and the floor plus the `vault doctor` exemption keep a bad edit
+visible and repairable.
 
 ## See also
 

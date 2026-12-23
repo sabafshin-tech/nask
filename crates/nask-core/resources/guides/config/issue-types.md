@@ -31,18 +31,20 @@ status, a `leaf` value that is not a boolean).
 ## `issue_fields:` — additive user fields
 
 `issue_fields.<name>` declares a NEW issue frontmatter field over the
-fixed issue core. The core names (`id`, `title`, `type`, `parent`,
+fixed issue core. The reserved core names — `id`, `title`, `type`, `parent`,
 `project`, `status`, `priority`, `labels`, `created_at`, `updated_at`,
-`slug`, and the managed body sections) are not overridable — declaring
-one errors loudly, with one exception: `priority` may be restated as
-`kind: optional` with `enum_values: [High, Medium, Low,
+`related_issues`, `supersedes`, `superseded_by`, `blocked_by`, `blocks`,
+`linked_commits`, `subtasks`, `history`, `comments`, `slug`, `body`,
+`content_hash`, `word_count`, and `kind` — are not overridable:
+declaring one errors loudly, with one exception: `priority` may be
+restated as `kind: optional` with `enum_values: [High, Medium, Low,
 PriorityUnassigned]` (any other shape is refused), and the declaration
 then drives the conformance check, sort, and index rank. The built-in
-query-DSL field names are not
-overridable either: a declared name colliding with a built-in operator
-— canonical spelling or alias (`tag`, `label`, `file`, `link`, `lang`,
-`language`, `content`) — would shadow that operator in queries, so
-declaring one errors loudly as well.
+query-DSL field names are not overridable either: a declared name
+colliding with a built-in operator — canonical spelling or any alias in
+the [query DSL reference](nask://reference/query-dsl) fields table —
+would shadow that operator in queries, so declaring one errors loudly as
+well.
 
 | Key | Required | Values |
 | --- | --- | --- |

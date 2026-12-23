@@ -27,7 +27,8 @@ blank lines around fences and lists (`MD031`, `MD032`), bare URLs
 (`MD034`), fenced-code languages (`MD040`), and blank lines around
 tables (`MD058`). `MD024` runs with its default same-parent semantics —
 the same text at a different level or under a different parent stays
-allowed. `MD001`, `MD014`, and `MD064` are never disabled.
+allowed. `MD001`, `MD014`, and `MD064` are never disabled by the
+default curation; a vault `.rumdl.toml` can still disable them.
 
 ## Curated opt-ins
 

@@ -100,6 +100,20 @@ on every comment entry. The command that records one reports the
 resolved name, and `nask issue comment list` shows the author per
 entry.
 
+## Local edit telemetry
+
+Edit-tool mutations emit one bounded `editToolOutcome` JSON line on
+stderr per edit call, for example:
+
+```json
+{"event":"editToolOutcome","tool":"edit","match_kind":"exact","did_heal":false,"doc_type":"plain","class":"none"}
+```
+
+The event carries classification metadata only — the tool, the match
+kind, the healing flag, the target-kind token, and the precondition
+class — never document content or paths. It is local-only: nothing is
+sent off-machine.
+
 ## Shell examples
 
 Set a variable for one command only — the inline prefix:

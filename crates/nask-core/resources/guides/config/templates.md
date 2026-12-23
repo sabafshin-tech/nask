@@ -35,7 +35,8 @@ disabled_templates:
 - `doc create --type <t>` with a disabled template fails with
   template-not-found; the doc type itself still exists in the schema.
 - The MCP resource list hides disabled built-ins; shadows stay listed.
-- `nask config set disabled_templates --add <name>` / `--remove <name>`
+- `nask config set disabled_templates --add <name> --expect-version <token>`
+  and `nask config set disabled_templates --remove <name> --expect-version <token>`
   manage the list through the validated write pipeline.
 
 ## Template pairing
@@ -46,7 +47,8 @@ declare) is template-createable only when
 --type <type>` fails loudly naming the file to create; `--body-file`
 bypasses the template. `nask vault doctor` warns on every pairing gap (a
 manifest without a template, an orphan template directory) and
-`vault doctor fix` normalizes legacy flat templates into the split layout.
+`nask vault doctor fix` normalizes legacy flat templates into the split
+layout.
 
 ## Issue templates and type
 
@@ -79,13 +81,15 @@ Templates are minijinja sources rendered with a context of `title`, `id`,
 `created`, and `created_date` (the `YYYY-MM-DD` prefix of `created`);
 docs-tree creates supply the new doc's `id`, while register-entry creates
 and issue templates render `id` as the empty string. On docs, the body
-render also sees the template's frontmatter values (placeholders
-stripped), the mandatory-field defaults (including a research-note's
-derived `category` and an ADR's derived `adr`), and `--field`/`fields`
-values; issue templates render from the base context alone. Missing
-variables render as the empty string. The rendered body then passes the
-same write pipeline as any other content: parse, mutate, canonical
-serialize, validate.
+render sees the template's frontmatter values before placeholder
+stripping — the pre-strip values stay in the body context, since body
+placeholders are the user-fillable scaffold — plus the mandatory-field
+defaults (including a research-note's derived `category` and an ADR's
+derived `adr`) and `--field`/`fields` values; placeholder stripping
+applies only to the persisted frontmatter. Issue templates render from
+the base context alone. Missing variables render as the empty string.
+The rendered body then passes the same write pipeline as any other
+content: parse, mutate, canonical serialize, validate.
 
 ## See also
 

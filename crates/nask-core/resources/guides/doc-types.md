@@ -62,8 +62,8 @@ cannot be resolved: the document has no title`). It is never a fallback
 to the literal declaration, and the declaration is not additionally
 reported as a missing section. Under `strict`, extra-section findings at
 that declaration's level are suppressed while resolved levels keep
-normal strict checking. `doctor fix` and skeleton backfill skip an
-unresolved document and state the reason; a resolvable templated
+normal strict checking. `nask vault doctor fix` and skeleton backfill
+skip an unresolved document and state the reason; a resolvable templated
 required section backfills its concrete single-line heading in
 declaration order.
 
@@ -73,8 +73,8 @@ addresses use the document's parsed headings, so a caller writes
 and this reference — show the declaration unresolved.
 
 A type may declare NO sections (the shape-free caliber): the SECTIONS
-rule then has nothing to check and `vault doctor fix` has nothing to
-backfill. See the `raw` type below.
+rule then has nothing to check and `nask vault doctor fix` has nothing
+to backfill. See the `raw` type below.
 
 Every built-in doc format ships a matching template compiled into the
 binary: `doc create --type <type>` renders the built-in skeleton (or a
