@@ -177,7 +177,7 @@ pub struct ArchiveConfig {
     /// Statuses that compact on write (default: `[closed]`).
     pub archive_statuses: Vec<IssueStatus>,
     /// Statuses that may materialize to a markdown file on edit
-    /// (default: every status).
+    /// (default: every status the machine can hold).
     pub hydrate_statuses: Vec<IssueStatus>,
     /// The auto dirty-ratio compaction trigger (the Kafka
     /// `min.cleanable.dirty.ratio` analogue). `None` = auto compaction OFF

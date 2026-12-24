@@ -148,7 +148,7 @@ pub fn nask_yaml_json_schema() -> Value {
     // Loaded from the bundled resource. serde_json::Map is
     // a BTreeMap (no `preserve_order` feature), so parsing the resource
     // and re-serializing with `to_string_pretty` reproduces the same
-    // byte stream `nask schema --print` emitted before extraction —
+    // byte stream `nask config schema --print` emitted before extraction —
     // `emitted_schema_is_byte_identical_to_the_bundled_resource` pins
     // the round-trip.
     #[expect(

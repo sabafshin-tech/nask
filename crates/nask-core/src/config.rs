@@ -375,7 +375,7 @@ pub const REGISTRY: &[ConfigEntry] = &[
     with_env(entry("paths.issues", ConfigDomain::Paths, ConfigKind::String, Some("<root>/issues"), ConfigStrictness::Lenient, ConfigSetAbility::File, "Issues content root (archive follows)"), "NASK_ISSUES_DIR"),
     entry("managed_paths", ConfigDomain::Paths, ConfigKind::Map, None, ConfigStrictness::Fatal, ConfigSetAbility::File, "Declared register of repository Markdown files managed in place: a vault-root-relative path key to its declared doc type"),
     // ── workflow ────────────────────────────────────────────────────
-    entry("status_fsm", ConfigDomain::Workflow, ConfigKind::Bool, Some("false (absent = simple machine)"), ConfigStrictness::Mixed, ConfigSetAbility::Set, "Enables/disables transition enforcement"),
+    entry("status_fsm", ConfigDomain::Workflow, ConfigKind::Bool, Some("absent = simple machine (enforced); explicit false = free-form"), ConfigStrictness::Mixed, ConfigSetAbility::Set, "Transition-enforcement switch: absent runs the simple machine; true activates the configured machine (requires status_sequence and status_exit_rules); false is free-form"),
     entry("status_custom", ConfigDomain::Workflow, ConfigKind::Csv, None, ConfigStrictness::Fatal, ConfigSetAbility::Set, "Extra statuses beyond the base set"),
     entry("status_sequence", ConfigDomain::Workflow, ConfigKind::Csv, None, ConfigStrictness::Fatal, ConfigSetAbility::Set, "Forward path for rule-less statuses"),
     entry("status_exit_rules", ConfigDomain::Workflow, ConfigKind::Rules, None, ConfigStrictness::Fatal, ConfigSetAbility::Set, "Allowed targets per status (overrides the sequence)"),
@@ -439,7 +439,7 @@ pub const REGISTRY: &[ConfigEntry] = &[
     // ── archive ─────────────────────────────────────────────────────
     entry("archive.format", ConfigDomain::Archive, ConfigKind::Enum(&["jsonl"]), Some("jsonl"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Append-log format (only jsonl implemented)"),
     entry("archive.archive_statuses", ConfigDomain::Archive, ConfigKind::List, Some("[closed]"), ConfigStrictness::Fatal, ConfigSetAbility::File, "Statuses that compact on write"),
-    entry("archive.hydrate_statuses", ConfigDomain::Archive, ConfigKind::List, Some("every status"), ConfigStrictness::Fatal, ConfigSetAbility::File, "Statuses that may materialize on edit"),
+    entry("archive.hydrate_statuses", ConfigDomain::Archive, ConfigKind::List, Some("every status the machine can hold"), ConfigStrictness::Fatal, ConfigSetAbility::File, "Statuses that may materialize on edit"),
     entry("archive.compact_dirty_ratio", ConfigDomain::Archive, ConfigKind::Number, Some("unset (auto compaction off)"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Dirty-ratio compaction trigger in (0, 1]"),
     entry("archive.segment.max_bytes", ConfigDomain::Archive, ConfigKind::Int, Some("5242880"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Maximum bytes per closed-log file, sized so an editor and a pull-request diff still render it; a write past it seals ordered segments first, 0 disables rotation (non-zero floor 4096)"),
     // ── index / graph / gating / git links ──────────────────────────
@@ -3667,9 +3667,8 @@ pub fn reference_page() -> String {
          user's to choose, except in `status_oslc_state`, which is keyed by the\n\
          core status names — with their entry shapes closed, except a\n\
          `tools.clients.<id>` entry, whose shape is open: an unknown sub-key is\n\
-         tolerated there. A config written\n\
-         for a newer nask fails loudly; the `version:` marker is the intended\n\
-         compatibility mechanism for a real format change.\n\n",
+         tolerated there. The `version:` marker is reserved for a format\n\
+         change.\n\n",
     );
     for (domain, entries) in registry_by_domain() {
         let _ = writeln!(out, "## {domain}\n");
