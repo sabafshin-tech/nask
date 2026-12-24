@@ -56,9 +56,9 @@ Batch rules (shared by every op):
   the pre-edit snapshot token. The delegated ops (`category_set`, the
   supersedes and deps pairs, the line trio) are not simulated — each
   emits one structured `NOT-SIMULATED` warning (`rule: "NOT-SIMULATED"`,
-  `severity: "warning"`, the target's vault-relative `path`, `line: 0`,
-  `column: 0`, `fix: "manual"`, and the op tag in `message`), its
-  `elements` report keeps `op` and `changed: false` with no details
+  `severity: "warning"`, `line: 0`, `column: 0`, `fix: "manual"`, and
+  the op tag in `message`; `path` is omitted for a target-self warning),
+  its `elements` report keeps `op` and `changed: false` with no details
   note, and no `ops` verdict is synthesised; `search_replace` rejects
   `dry_run` loudly with the op-0 rejection envelope carrying the
   target's current version (it applies through the single-op line seam).

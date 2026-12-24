@@ -107,9 +107,12 @@ omitted when false and `links` is omitted when empty; `path`, `level`,
 `start_line`, and `end_line` always ride.
 
 Absent means default throughout the read payloads: an omitted boolean
-is false, an omitted list is empty, and an omitted optional value is
-absent (for example `id`, `status`, `hidden`, `hidden_hint`, `note`,
-and the view-specific optional fields).
+is false, an omitted list is empty, and an omitted optional field has
+no value (for example `status` on the full/map/slice payloads, `hidden`,
+`hidden_hint`, `note`, and the view-specific optional fields omitted
+when absent). The numbered, map, and slice `id`/`doc_type` fields stay
+explicit `null` when the target carries none, as does `status` on the
+meta view.
 
 A repeated read of an unchanged body (same version, covered span)
 serves a `file_unchanged` stub — `unchanged: true` plus the version and

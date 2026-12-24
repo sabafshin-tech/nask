@@ -1110,6 +1110,44 @@ fn full_read_leads_with_the_canonical_section_map() {
         .unwrap();
     assert_eq!(alpha.links, [] as [std::string::String; 0]);
 
+    let full = read_view(
+        &vault,
+        "views",
+        ReadView::Full,
+        &ReadViewOptions {
+            refresh: true,
+            ..ReadViewOptions::default()
+        },
+    )
+    .expect("full wire view");
+    let json = serde_json::to_value(&full).expect("full view serializes");
+    let wire_map = json["map"]
+        .as_array()
+        .unwrap_or_else(|| panic!("wire map: {json}"));
+    let references_wire = wire_map
+        .iter()
+        .find(|entry| entry["path"] == serde_json::json!(["Views", "References"]))
+        .expect("References wire entry");
+    assert_eq!(
+        references_wire["links"],
+        serde_json::json!(["NASK-ssss00"]),
+        "non-empty links ride the map wire: {references_wire}"
+    );
+    let alpha_wire = wire_map
+        .iter()
+        .find(|entry| entry["path"] == serde_json::json!(["Views", "Alpha"]))
+        .expect("Alpha wire entry");
+    assert!(
+        alpha_wire.get("links").is_none(),
+        "empty links are omitted: {alpha_wire}"
+    );
+    assert!(
+        wire_map
+            .iter()
+            .all(|entry| entry.get("protected").is_none()),
+        "false protected is omitted: {wire_map:?}"
+    );
+
     // No body lines in the map itself (bounded structure).
     assert!(map.iter().all(|entry| entry.start_line >= 1));
     fs::remove_dir_all(&vault.root).ok();
@@ -1132,11 +1170,52 @@ fn full_read_marks_protected_sections_in_the_map() {
         "the managed History section is protected"
     );
 
+    let issue_full = read_view(
+        &vault,
+        &issue.id,
+        ReadView::Full,
+        &ReadViewOptions {
+            refresh: true,
+            ..ReadViewOptions::default()
+        },
+    )
+    .expect("issue full wire view");
+    let issue_json = serde_json::to_value(&issue_full).expect("issue full serializes");
+    let history_wire = issue_json["map"]
+        .as_array()
+        .unwrap_or_else(|| panic!("issue wire map: {issue_json}"))
+        .iter()
+        .find(|entry| entry["path"] == serde_json::json!(["History"]))
+        .expect("History wire entry");
+    assert_eq!(
+        history_wire["protected"], true,
+        "protected rides the map wire when true: {history_wire}"
+    );
+
     // A plain doc has no managed sections — nothing is protected.
     let doc_map = full_map(&vault, "views");
     assert!(
         doc_map.iter().all(|entry| !entry.protected),
         "a plain doc marks no section protected: {doc_map:?}"
+    );
+    let doc_full = read_view(
+        &vault,
+        "views",
+        ReadView::Full,
+        &ReadViewOptions {
+            refresh: true,
+            ..ReadViewOptions::default()
+        },
+    )
+    .expect("doc full wire view");
+    let doc_json = serde_json::to_value(&doc_full).expect("doc full serializes");
+    assert!(
+        doc_json["map"]
+            .as_array()
+            .expect("doc wire map")
+            .iter()
+            .all(|entry| entry.get("protected").is_none()),
+        "false protected is omitted on the wire: {doc_json}"
     );
     fs::remove_dir_all(&vault.root).ok();
 }

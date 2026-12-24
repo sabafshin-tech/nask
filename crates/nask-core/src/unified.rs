@@ -375,13 +375,11 @@ pub struct UnifiedEditResult {
     /// the response only on explicit opt-in (the CLI human rendering
     /// passes `true`; CLI `--json` opts in with `--include-text`).
     /// Re-read on demand is one `read` call.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     /// Whether [`Self::text`] was omitted by the text policy. `true`
     /// when the caller did not opt into the full document — the flag
     /// lets clients distinguish an omitted payload from a missing one.
     /// Omitted when false.
-    #[serde(default, skip_serializing_if = "crate::warning::is_false")]
     pub text_omitted: bool,
     /// For an applied edit, the SHA-256 version of the resulting
     /// document bytes (computed even when [`Self::text`] is omitted);
@@ -400,35 +398,28 @@ pub struct UnifiedEditResult {
     /// One passing verdict per applied operation, in caller order.
     /// On a rejected batch the verdicts travel on
     /// [`UnifiedEditError::Rejected`] instead. Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ops: Vec<crate::edit_batch::OpVerdict>,
     /// The canonical history action when persistence added one entry;
     /// omitted when none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_entry: Option<String>,
     /// True when the request was a dry run (nothing was written);
     /// omitted when false.
-    #[serde(default, skip_serializing_if = "crate::warning::is_false")]
     pub dry_run: bool,
     /// How the edit's target was matched: `exact | whitespace |
     /// similarity`. `Exact` is the default and is omitted; tolerant
     /// results carry [`Self::verify_hint`].
-    #[serde(default)]
     pub match_kind: crate::line_edit::MatchKind,
     /// The similarity score in `[0, 1]` when the similarity tier
     /// produced the match; `None` otherwise.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub similarity: Option<f64>,
     /// The "verify the edit" confidence hint: `Some(...)` for
     /// approximate (whitespace/similarity) matches, `None` for exact
     /// matches.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify_hint: Option<&'static str>,
     /// Whether the edit was repaired by the healing pass.
     /// RESERVED `false` until the capability-gated healing path lands —
     /// the field rides the payload so healing slots into the existing
     /// shape without a second migration.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub did_heal: bool,
     /// Deterministic re-parse/lint findings after the apply (HEJ-Robust
     /// contract, arXiv:2605.02215): a tolerant (whitespace/similarity)
@@ -436,40 +427,33 @@ pub struct UnifiedEditResult {
     /// can verify functionally, not just by similarity. Empty for exact
     /// matches and for the versioned-batch path (which resolves exact
     /// line coordinates, no tolerant tier).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub verify: Vec<VerifyFinding>,
     /// Per-op element outcome reports for folded element operations
     /// — details, keys, and category-move paths in input
     /// order. Empty for coordinate-only batches.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub elements: Vec<crate::element_ops::ElementOpReport>,
     /// The "bookkeeping compile check" report: whether the
     /// resulting text re-parses. Always computed for a successful
     /// apply; `false` is an anomaly (the batch validates its output).
     /// Omitted when true.
-    #[serde(default, skip_serializing_if = "is_true")]
     pub reparse_ok: bool,
     /// The lint findings the mutation INTRODUCED vs the pre-edit
     /// baseline over the default markdownlint rules — the deterministic
     /// "0 new" gate of the verification report: a doc that
     /// starts dirty reports its pre-existing findings on no later
     /// edit. Bounded (a count, never findings). Omitted when zero.
-    #[serde(default, skip_serializing_if = "crate::warning::is_zero")]
     pub new_lint_findings: usize,
     /// Forward links of the resulting text that resolve through the
     /// FRESH (post-mutation) graph. Omitted when zero.
-    #[serde(default, skip_serializing_if = "crate::warning::is_zero")]
     pub links_resolved: usize,
     /// Forward links of the resulting text that resolve to nothing
     /// (external URLs are never counted). Omitted when zero.
-    #[serde(default, skip_serializing_if = "crate::warning::is_zero")]
     pub links_broken: usize,
     /// Whether `links_resolved`/`links_broken` were computed from a
     /// fresh post-mutation graph build. `false` when the
     /// vault graph could not be built — the counts then sit at their
     /// 0/0 initialization and must NOT be read as "no forward links".
     /// Omitted when true.
-    #[serde(default, skip_serializing_if = "is_true")]
     pub links_verified: bool,
     /// Structured warnings attached to the result. For an applied edit
     /// and a changed `dry_run` simulation, these are the artifact
@@ -483,15 +467,12 @@ pub struct UnifiedEditResult {
     /// truncated and [`Self::warnings_truncated`] the truncation flag.
     /// Omitted when empty; a warning on the edited target itself omits
     /// its `path`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<crate::warning::Warning>,
     /// Total warnings before truncation; emitted only when truncated
     /// (absent means equal to `warnings.len()`).
-    #[serde(default, skip_serializing_if = "crate::warning::is_zero")]
     pub warnings_count: usize,
     /// Whether [`Self::warnings`] was truncated to the cap; omitted when
     /// false.
-    #[serde(default, skip_serializing_if = "crate::warning::is_false")]
     pub warnings_truncated: bool,
     /// Loud edit-mechanics advisories for a batch that applies but
     /// changes the line structure beyond a pure content swap: `replace`
@@ -501,11 +482,9 @@ pub struct UnifiedEditResult {
     /// Empty for a clean batch (a byte-exact no-op and a same-structure
     /// replacement included); `update` never warns (it preserves the
     /// range's termination).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub advisories: Vec<String>,
     /// Vault-relative display path of the edited target, used only to
     /// omit target-self warning paths on the wire; never serialized.
-    #[serde(skip)]
     #[schemars(skip)]
     target_display_path: Option<String>,
 }

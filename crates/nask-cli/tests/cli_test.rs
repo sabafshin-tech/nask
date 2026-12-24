@@ -27443,6 +27443,73 @@ fn edit_anchor_only_applies_without_expect_version() {
     let text = fs::read_to_string(docs_file(&dir, "opt-out")).unwrap();
     assert!(text.contains("opted in line"), "{text}");
     assert!(!text.contains("opt out line"), "{text}");
+
+    let json_out = nask()
+        .current_dir(&dir)
+        .args([
+            "edit",
+            "opt-out",
+            "--kind",
+            "search_replace",
+            "--anchor-only",
+            "--anchor",
+            "opted in line",
+            "--content",
+            "json line",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        json_out.status.success(),
+        "anchor-only --json must apply with no token: {}",
+        String::from_utf8_lossy(&json_out.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&json_out.stdout).unwrap();
+    assert_eq!(json["changed"], true, "{json}");
+    assert!(
+        json.get("text").is_none(),
+        "text omitted by default: {json}"
+    );
+    assert_eq!(json["text_omitted"], true);
+    let text = fs::read_to_string(docs_file(&dir, "opt-out")).unwrap();
+    assert!(text.contains("json line"), "{text}");
+
+    let included_out = nask()
+        .current_dir(&dir)
+        .args([
+            "edit",
+            "opt-out",
+            "--kind",
+            "search_replace",
+            "--anchor-only",
+            "--anchor",
+            "json line",
+            "--content",
+            "included line",
+            "--json",
+            "--include-text",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        included_out.status.success(),
+        "anchor-only --json --include-text must apply with no token: {}",
+        String::from_utf8_lossy(&included_out.stderr)
+    );
+    let included_json: serde_json::Value = serde_json::from_slice(&included_out.stdout).unwrap();
+    assert!(
+        included_json.get("text_omitted").is_none(),
+        "false text_omitted omitted: {included_json}"
+    );
+    assert!(
+        included_json["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("included line")),
+        "{included_json}"
+    );
+    let text = fs::read_to_string(docs_file(&dir, "opt-out")).unwrap();
+    assert!(text.contains("included line"), "{text}");
     fs::remove_dir_all(&dir).ok();
 }
 

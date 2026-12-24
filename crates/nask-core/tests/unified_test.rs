@@ -1097,11 +1097,13 @@ fn read_and_edit_payloads_prune_default_fields() {
 fn result_dto_defaults_are_omitted_and_non_defaults_stay() {
     use nask_api::{
         ArchiveHydrateResult, ArchiveHydratedIssue, ArchiveInspectResult, ArchiveListRow,
-        ArchiveLogStatsResult, ArchiveVerifyResult, ConfigCheckResult, ConfigEntryDto,
-        ConfigListResult, ConfigSetResult, ConfigWhereResult, DocImportFileResult, DocListResult,
-        DocSummary, DoctorCheckDto, DoctorResult, FmtConflictResult, FmtFileResult, FmtResult,
-        IssueArchiveResult, IssueSummary, ReindexResult, ValidateResult, VaultInfoResult,
+        ArchiveLogStatsResult, ArchiveVerifyFindingResult, ArchiveVerifyResult, ConfigCheckResult,
+        ConfigEntryDto, ConfigEnvVarDto, ConfigListResult, ConfigSetResult, ConfigWhereResult,
+        DocDetail, DocImportFileResult, DocListResult, DocSummary, DoctorCheckDto, DoctorResult,
+        FmtConflictResult, FmtFileResult, FmtResult, IssueArchiveResult, IssueSummary, MetaSource,
+        ReindexResult, RollupProgress, SubtaskRollup, ValidateResult, VaultInfoResult,
     };
+    use nask_core::git_links::LinkedCommit;
     use nask_core::issue::Priority;
     use nask_core::workflow::{EffectiveWorkflow, StatusMachine, TypeMachine};
 
@@ -1118,6 +1120,28 @@ fn result_dto_defaults_are_omitted_and_non_defaults_stay() {
     let json = serde_json::to_value(&doc).expect("doc summary");
     assert!(json.get("status").is_none(), "null status omitted: {json}");
     assert_eq!(json["path"], "docs/a.md");
+    let mut doc_with_status = doc;
+    doc_with_status.status = Some("draft".to_string());
+    let json = serde_json::to_value(&doc_with_status).expect("doc summary status");
+    assert_eq!(json["status"], "draft");
+
+    let detail = DocDetail {
+        id: None,
+        path: "docs/a.md".to_string(),
+        doc_type: "doc".to_string(),
+        title: "A".to_string(),
+        status: None,
+        body: "body".to_string(),
+        comments: Vec::new(),
+        source: MetaSource::Frontmatter,
+        version: "sha256:x".to_string(),
+    };
+    let json = serde_json::to_value(&detail).expect("doc detail");
+    assert!(json.get("status").is_none(), "null status omitted: {json}");
+    let mut detail_with_status = detail;
+    detail_with_status.status = Some("draft".to_string());
+    let json = serde_json::to_value(&detail_with_status).expect("doc detail status");
+    assert_eq!(json["status"], "draft");
 
     let mut issue = IssueSummary {
         id: "NASK-a".to_string(),
@@ -1149,6 +1173,11 @@ fn result_dto_defaults_are_omitted_and_non_defaults_stay() {
     assert_eq!(json["parent"], "NASK-p");
     assert_eq!(json["labels"], serde_json::json!(["x"]));
     assert_eq!(json["priority"], "High");
+    issue.progress = Some(RollupProgress { done: 1, total: 2 });
+    issue.subtasks = Some(SubtaskRollup { done: 1, total: 2 });
+    let json = serde_json::to_value(&issue).expect("issue summary hierarchy");
+    assert_eq!(json["progress"], serde_json::json!({"done": 1, "total": 2}));
+    assert_eq!(json["subtasks"], serde_json::json!({"done": 1, "total": 2}));
 
     let mut import = DocImportFileResult::empty();
     import.path = "docs/a.md".to_string();
@@ -1156,6 +1185,11 @@ fn result_dto_defaults_are_omitted_and_non_defaults_stay() {
     let json = serde_json::to_value(&import).expect("import row");
     assert!(json.get("added").is_none());
     assert!(json.get("sections_added").is_none());
+    import.added = vec!["title".to_string()];
+    import.sections_added = vec!["Summary".to_string()];
+    let json = serde_json::to_value(&import).expect("import row fields");
+    assert_eq!(json["added"], serde_json::json!(["title"]));
+    assert_eq!(json["sections_added"], serde_json::json!(["Summary"]));
 
     let list = DocListResult {
         docs: Vec::new(),
@@ -1176,6 +1210,12 @@ fn result_dto_defaults_are_omitted_and_non_defaults_stay() {
     assert!(json.get("already_archived").is_none());
     assert!(json.get("dry_run").is_none());
     assert_eq!(json["archived"], serde_json::json!(["NASK-a"]));
+    let mut archive_present = archive;
+    archive_present.already_archived = vec!["NASK-b".to_string()];
+    archive_present.dry_run = true;
+    let json = serde_json::to_value(&archive_present).expect("issue archive present");
+    assert_eq!(json["already_archived"], serde_json::json!(["NASK-b"]));
+    assert_eq!(json["dry_run"], true);
 
     let hydrate = ArchiveHydrateResult {
         hydrated: vec![ArchiveHydratedIssue {
@@ -1191,6 +1231,14 @@ fn result_dto_defaults_are_omitted_and_non_defaults_stay() {
     assert!(json.get("already_live").is_none());
     assert!(json.get("dry_run").is_none());
     assert!(json["hydrated"][0].get("version").is_none());
+    let mut hydrate_present = hydrate;
+    hydrate_present.already_live = vec!["NASK-b".to_string()];
+    hydrate_present.dry_run = true;
+    hydrate_present.hydrated[0].version = "sha256:y".to_string();
+    let json = serde_json::to_value(&hydrate_present).expect("hydrate present");
+    assert_eq!(json["already_live"], serde_json::json!(["NASK-b"]));
+    assert_eq!(json["dry_run"], true);
+    assert_eq!(json["hydrated"][0]["version"], "sha256:y");
 
     let row = ArchiveListRow {
         id: "NASK-a".to_string(),
@@ -1207,6 +1255,16 @@ fn result_dto_defaults_are_omitted_and_non_defaults_stay() {
     for key in ["project", "snapshots", "deltas", "shadowed"] {
         assert!(json.get(key).is_none(), "default {key} omitted: {json}");
     }
+    let mut row_present = row;
+    row_present.project = Some("proj".to_string());
+    row_present.snapshots = 2;
+    row_present.deltas = 1;
+    row_present.shadowed = true;
+    let json = serde_json::to_value(&row_present).expect("archive row present");
+    assert_eq!(json["project"], "proj");
+    assert_eq!(json["snapshots"], 2);
+    assert_eq!(json["deltas"], 1);
+    assert_eq!(json["shadowed"], true);
 
     let stats = ArchiveLogStatsResult {
         path: "closed.jsonl".to_string(),
@@ -1231,6 +1289,18 @@ fn result_dto_defaults_are_omitted_and_non_defaults_stay() {
         assert!(json.get(key).is_none(), "default {key} omitted: {json}");
     }
     assert_eq!(json["snapshots"], 1);
+    let mut stats_present = stats;
+    stats_present.v2_snapshots = 1;
+    stats_present.deltas = 2;
+    stats_present.invalid = 3;
+    stats_present.shadowed = 4;
+    stats_present.dirty_ratio = 0.5;
+    let json = serde_json::to_value(&stats_present).expect("stats present");
+    assert_eq!(json["v2_snapshots"], 1);
+    assert_eq!(json["deltas"], 2);
+    assert_eq!(json["invalid"], 3);
+    assert_eq!(json["shadowed"], 4);
+    assert_eq!(json["dirty_ratio"], 0.5);
 
     let inspect = ArchiveInspectResult {
         id: "NASK-a".to_string(),
@@ -1244,6 +1314,18 @@ fn result_dto_defaults_are_omitted_and_non_defaults_stay() {
     assert!(json.get("shadowed").is_none());
     assert!(json.get("linked_commits").is_none());
     assert!(json.get("live_path").is_none());
+    let mut inspect_present = inspect;
+    inspect_present.shadowed = true;
+    inspect_present.live_path = Some("issues/open/NASK-a.md".to_string());
+    inspect_present.linked_commits = vec![LinkedCommit {
+        sha: "abc".to_string(),
+        subject: "s".to_string(),
+        date: "d".to_string(),
+    }];
+    let json = serde_json::to_value(&inspect_present).expect("inspect present");
+    assert_eq!(json["shadowed"], true);
+    assert_eq!(json["live_path"], "issues/open/NASK-a.md");
+    assert_eq!(json["linked_commits"][0]["sha"], "abc");
 
     let verify = ArchiveVerifyResult {
         logs: Vec::new(),
@@ -1255,6 +1337,20 @@ fn result_dto_defaults_are_omitted_and_non_defaults_stay() {
     for key in ["findings", "duplicate_ids", "cross_log_ids"] {
         assert!(json.get(key).is_none(), "default {key} omitted: {json}");
     }
+    let mut verify_present = verify;
+    verify_present.findings.push(ArchiveVerifyFindingResult {
+        log: "closed.jsonl".to_string(),
+        line: 1,
+        kind: "hash_mismatch".to_string(),
+        id: Some("NASK-a".to_string()),
+        detail: "bad".to_string(),
+    });
+    verify_present.duplicate_ids = vec!["NASK-d".to_string()];
+    verify_present.cross_log_ids = vec!["NASK-c".to_string()];
+    let json = serde_json::to_value(&verify_present).expect("verify present");
+    assert_eq!(json["findings"][0]["kind"], "hash_mismatch");
+    assert_eq!(json["duplicate_ids"], serde_json::json!(["NASK-d"]));
+    assert_eq!(json["cross_log_ids"], serde_json::json!(["NASK-c"]));
 
     let entry = ConfigEntryDto {
         key: "index.auto".to_string(),
@@ -1275,6 +1371,20 @@ fn result_dto_defaults_are_omitted_and_non_defaults_stay() {
     for key in ["default", "env", "value", "raw", "present", "dynamic"] {
         assert!(json.get(key).is_none(), "default {key} omitted: {json}");
     }
+    let mut entry_present = entry;
+    entry_present.default = Some("true".to_string());
+    entry_present.env = Some("NASK_INDEX".to_string());
+    entry_present.value = Some("false".to_string());
+    entry_present.raw = Some("false".to_string());
+    entry_present.present = true;
+    entry_present.dynamic = true;
+    let json = serde_json::to_value(&entry_present).expect("config entry present");
+    assert_eq!(json["default"], "true");
+    assert_eq!(json["env"], "NASK_INDEX");
+    assert_eq!(json["value"], "false");
+    assert_eq!(json["raw"], "false");
+    assert_eq!(json["present"], true);
+    assert_eq!(json["dynamic"], true);
 
     let list = ConfigListResult {
         root: "/abs".to_string(),
@@ -1285,6 +1395,10 @@ fn result_dto_defaults_are_omitted_and_non_defaults_stay() {
     };
     let json = serde_json::to_value(&list).expect("config list");
     assert!(json.get("unrecognized").is_none());
+    let mut list_present = list;
+    list_present.unrecognized = vec!["x".to_string()];
+    let json = serde_json::to_value(&list_present).expect("config list present");
+    assert_eq!(json["unrecognized"], serde_json::json!(["x"]));
 
     let where_is = ConfigWhereResult {
         root: "/abs".to_string(),
@@ -1295,6 +1409,14 @@ fn result_dto_defaults_are_omitted_and_non_defaults_stay() {
     };
     let json = serde_json::to_value(&where_is).expect("config where");
     assert!(json.get("env").is_none());
+    let mut where_present = where_is;
+    where_present.env = vec![ConfigEnvVarDto {
+        name: "NASK_INDEX".to_string(),
+        value: "false".to_string(),
+    }];
+    let json = serde_json::to_value(&where_present).expect("config where present");
+    assert_eq!(json["env"][0]["name"], "NASK_INDEX");
+    assert_eq!(json["env"][0]["value"], "false");
 
     let check = ConfigCheckResult {
         file: ".nask/nask.yaml".to_string(),
@@ -1304,6 +1426,10 @@ fn result_dto_defaults_are_omitted_and_non_defaults_stay() {
     let json = serde_json::to_value(&check).expect("config check");
     assert!(json.get("findings").is_none());
     assert_eq!(json["ok"], true);
+    let mut check_present = check;
+    check_present.findings = vec!["bad yaml".to_string()];
+    let json = serde_json::to_value(&check_present).expect("config check present");
+    assert_eq!(json["findings"], serde_json::json!(["bad yaml"]));
 
     let set = ConfigSetResult {
         key: "index.auto".to_string(),
@@ -1319,8 +1445,18 @@ fn result_dto_defaults_are_omitted_and_non_defaults_stay() {
     for key in ["changed", "dry_run", "old", "new"] {
         assert!(json.get(key).is_none(), "default {key} omitted: {json}");
     }
+    let mut set_present = set;
+    set_present.changed = true;
+    set_present.dry_run = true;
+    set_present.old = Some("true".to_string());
+    set_present.new = Some("false".to_string());
+    let json = serde_json::to_value(&set_present).expect("config set present");
+    assert_eq!(json["changed"], true);
+    assert_eq!(json["dry_run"], true);
+    assert_eq!(json["old"], "true");
+    assert_eq!(json["new"], "false");
 
-    let fmt = FmtResult {
+    let mut fmt = FmtResult {
         checked: 1,
         changed: 0,
         unchanged: 1,
@@ -1342,6 +1478,14 @@ fn result_dto_defaults_are_omitted_and_non_defaults_stay() {
     assert!(json.get("conflicts").is_none());
     assert!(json["files"][0].get("fixed_rules").is_none());
     assert!(json["files"][0].get("version").is_none());
+    fmt.check = true;
+    fmt.files[0].fixed_rules = vec!["MD032".to_string()];
+    let json = serde_json::to_value(&fmt).expect("fmt present");
+    assert_eq!(json["check"], true);
+    assert_eq!(
+        json["files"][0]["fixed_rules"],
+        serde_json::json!(["MD032"])
+    );
     let mut conflicted = fmt;
     conflicted.conflicts.push(FmtConflictResult {
         path: "docs/b.md".to_string(),
@@ -1357,6 +1501,10 @@ fn result_dto_defaults_are_omitted_and_non_defaults_stay() {
     };
     let json = serde_json::to_value(&reindex).expect("reindex");
     assert!(json.get("skipped").is_none());
+    let mut reindex_present = reindex;
+    reindex_present.skipped = vec!["docs/bad.md".to_string()];
+    let json = serde_json::to_value(&reindex_present).expect("reindex present");
+    assert_eq!(json["skipped"], serde_json::json!(["docs/bad.md"]));
 
     let validate = ValidateResult {
         validated: 1,
@@ -1385,7 +1533,7 @@ fn result_dto_defaults_are_omitted_and_non_defaults_stay() {
     let json = serde_json::to_value(&populated).expect("validate violations");
     assert_eq!(json["violations"], serde_json::json!(["bad"]));
 
-    let info = VaultInfoResult {
+    let mut info = VaultInfoResult {
         root: "/abs".to_string(),
         doc_count: 0,
         managed_doc_count: 0,
@@ -1400,6 +1548,9 @@ fn result_dto_defaults_are_omitted_and_non_defaults_stay() {
     assert!(json.get("index_hint").is_none());
     assert_eq!(json["root"], "/abs");
     assert!(json["workflow"]["status_machine"].is_object());
+    info.index_hint = Some("rebuild".to_string());
+    let json = serde_json::to_value(&info).expect("vault info present");
+    assert_eq!(json["index_hint"], "rebuild");
 
     let doctor = DoctorResult {
         healthy: true,
