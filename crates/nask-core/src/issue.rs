@@ -2150,7 +2150,8 @@ pub fn materialize_issue_locked(
 /// record is shadowed, not removed (markdown wins on read).
 ///
 /// The hydration policy is config-driven: only statuses in
-/// `archive.hydrate_statuses` (default: every status) may materialize.
+/// `archive.hydrate_statuses` (default: every status the machine can
+/// hold) may materialize.
 ///
 /// # Errors
 ///

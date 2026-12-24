@@ -650,7 +650,7 @@
     "static_count": 30,
     "template_count": 56,
     "listing_bytes": 8462,
-    "served_total_bytes": 407765,
+    "served_total_bytes": 407786,
     "entries": [
       {
         "uri": "nask://schema",
@@ -776,7 +776,7 @@
         "uri": "nask://config/reference",
         "name": "Configuration reference",
         "description_bytes": 163,
-        "served_bytes": 12019
+        "served_bytes": 12040
       },
       {
         "uri": "nask://config/overview",
@@ -817,7 +817,7 @@
       {
         "uri": "nask://config/paths",
         "name": "Configuring paths and multi-board layout",
-        "description_bytes": 89,
+        "description_bytes": 85,
         "served_bytes": 8274
       },
       {

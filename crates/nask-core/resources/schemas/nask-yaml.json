@@ -600,7 +600,7 @@
       "properties": {
         "name": {
           "type": "string",
-          "description": "The heading text (case-insensitive match), or the display name for pattern-matched repeatable blocks."
+          "description": "The heading text (case-insensitive match); a minijinja template is interpolated per document with the single legal variable `title`, and a name with no template syntax renders to itself byte for byte. Declaring a `pattern` beside a templated name is refused at load."
         },
         "level": {
           "type": "integer",
@@ -615,11 +615,11 @@
             "optional",
             "repeatable"
           ],
-          "description": "required: missing = finding, empty = warning; optional: absent is fine; repeatable: a block matched by pattern with min/max occurrence bounds."
+          "description": "required: missing = finding, empty = warning; optional: absent is fine; repeatable: min/max occurrence bounds over the headings matched by pattern or name."
         },
         "pattern": {
           "type": "string",
-          "description": "Regex for templated headings, authoritative over name when set (case-insensitive); must compile.",
+          "description": "Regex matching the heading title (case-insensitive), authoritative over name when set, for any section kind: `^Option \\d+: .*` for repeatable option blocks, `^\\[?Unreleased\\]?$` for a changelog release heading; never interpolated and cannot be declared beside a templated name; must compile.",
           "$comment": "Runtime-only validation: the pattern must compile as the case-insensitive regex the SECTIONS rule builds — validate_manifest rejects uncompilable patterns when nask.yaml is loaded. JSON Schema Draft 7 cannot compile regexes, so the editor only sees a plain string."
         },
         "min": {

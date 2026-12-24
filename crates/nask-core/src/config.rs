@@ -439,7 +439,7 @@ pub const REGISTRY: &[ConfigEntry] = &[
     // ── archive ─────────────────────────────────────────────────────
     entry("archive.format", ConfigDomain::Archive, ConfigKind::Enum(&["jsonl"]), Some("jsonl"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Append-log format (only jsonl implemented)"),
     entry("archive.archive_statuses", ConfigDomain::Archive, ConfigKind::List, Some("[closed]"), ConfigStrictness::Fatal, ConfigSetAbility::File, "Statuses that compact on write"),
-    entry("archive.hydrate_statuses", ConfigDomain::Archive, ConfigKind::List, Some("every status"), ConfigStrictness::Fatal, ConfigSetAbility::File, "Statuses that may materialize on edit"),
+    entry("archive.hydrate_statuses", ConfigDomain::Archive, ConfigKind::List, Some("every status the machine can hold"), ConfigStrictness::Fatal, ConfigSetAbility::File, "Statuses that may materialize on edit"),
     entry("archive.compact_dirty_ratio", ConfigDomain::Archive, ConfigKind::Number, Some("unset (auto compaction off)"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Dirty-ratio compaction trigger in (0, 1]"),
     entry("archive.segment.max_bytes", ConfigDomain::Archive, ConfigKind::Int, Some("5242880"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Maximum bytes per closed-log file, sized so an editor and a pull-request diff still render it; a write past it seals ordered segments first, 0 disables rotation (non-zero floor 4096)"),
     // ── index / graph / gating / git links ──────────────────────────

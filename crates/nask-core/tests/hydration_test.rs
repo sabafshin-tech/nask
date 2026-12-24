@@ -342,7 +342,8 @@ fn edited_issue_closes_back_to_archive() {
 
 // ---------------------------------------------------------------------------
 // hydration policy: archive.hydrate_statuses decides which
-// statuses may materialize to a file on edit. Default: every status.
+// statuses may materialize to a file on edit. Default: every status the
+// machine can hold.
 // ---------------------------------------------------------------------------
 
 /// Replace the vault's nask.yaml with a minimal config plus the given
