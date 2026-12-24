@@ -143,7 +143,7 @@ impl NaskServer {
 
     /// Validate the vault against the schema and lint it.
     #[tool(
-        description = "Validate and lint docs and issues; `paths` scopes both phases, `findings_only` trims clean files, a whole-vault call summarises. Details: nask://guide/validation.",
+        description = "Validate and lint docs and issues; paths scopes both phases, findings_only trims clean files, a whole-vault call summarises. Details: nask://guide/validation.",
         annotations(
             read_only_hint = true,
             idempotent_hint = true,
@@ -216,7 +216,7 @@ impl NaskServer {
                 .map(|area| area.wire_name())
                 .collect();
             return Err(crate::tools::ToolError::rejection(format!(
-                "unknown repair area in `only`: valid areas are {}",
+                "unknown repair area in only: valid areas are {}",
                 valid.join(", ")
             )));
         }
@@ -247,7 +247,7 @@ impl NaskServer {
 
     /// Format markdown files with the fix-based engine.
     #[tool(
-        description = "Format markdown with the fix-based engine (markdown + rumdl rules); `check: true` previews without writing, protected ranges are refused. Details: nask://guide/validation.",
+        description = "Format markdown with the fix-based engine (markdown + rumdl rules); check: true previews without writing, protected ranges are refused. Details: nask://guide/validation.",
         annotations(
             read_only_hint = false,
             idempotent_hint = true,
@@ -291,13 +291,10 @@ impl NaskServer {
 /// payload pruning over the shared core validate + lint run.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct ValidateArgs {
-    /// Files to validate and lint (a docs-tree, issues-tree or registered
-    /// path, relative to the vault root; a directory recurses through its
-    /// markdown files). Default: every doc and issue.
+    /// Files to validate and lint (a docs-tree, issues-tree or registered path, relative to the vault root; a directory recurses through its markdown files). Default: every doc and issue.
     #[serde(default)]
     paths: Option<Vec<String>>,
-    /// Keep only files with lint findings or failing blocks (clean-file
-    /// reports are omitted; the `validated` count is unchanged).
+    /// Keep only files with lint findings or failing blocks (clean-file reports are omitted; the validated count is unchanged).
     #[serde(default)]
     findings_only: Option<bool>,
 }
@@ -305,23 +302,16 @@ struct ValidateArgs {
 /// Arguments of the `doctor_fix` tool: the repair run's scope.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct DoctorFixArgs {
-    /// Files to repair (paths under `docs/` or `issues/`, relative to the
-    /// vault root; a directory recurses). Paths select the document scope:
-    /// only the `sections` area runs, and combining paths with a
-    /// vault-level `only` area is rejected.
+    /// Files to repair (paths under docs/ or issues/, relative to the vault root; a directory recurses). Paths select the document scope: only the sections area runs, and combining paths with a vault-level only area is rejected.
     #[serde(default)]
     paths: Option<Vec<String>>,
-    /// Restrict the run to these repair areas (`workflow`, `gating`,
-    /// `layout`, `slugs`, `sections`, `templates`, `archive`, `managed`,
-    /// `index`). Omitted = every area.
+    /// Restrict the run to these repair areas (workflow, gating, layout, slugs, sections, templates, archive, managed, index). Omitted = every area.
     #[serde(default)]
     only: Option<Vec<String>>,
     /// Plan the repairs and report without writing anything.
     #[serde(default)]
     dry_run: Option<bool>,
-    /// Strip template-verbatim placeholder prose from existing sections
-    /// (destructive; explicit consent), in addition to the section
-    /// backfill.
+    /// Strip template-verbatim placeholder prose from existing sections (destructive; explicit consent), in addition to the section backfill.
     #[serde(default)]
     skeleton_only: Option<bool>,
 }
@@ -330,20 +320,16 @@ struct DoctorFixArgs {
 /// write opt-in.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct VaultFmtArgs {
-    /// Files to format (paths under `docs/` or `issues/`, relative to the
-    /// vault root; a directory recurses). Default: every doc and issue.
+    /// Files to format (paths under docs/ or issues/, relative to the vault root; a directory recurses). Default: every doc and issue.
     #[serde(default)]
     paths: Option<Vec<String>>,
-    /// Report what would change without writing anything. Default: true —
-    /// a write is an explicit opt-in (pass false).
+    /// Report what would change without writing anything. Default: true — a write is an explicit opt-in (pass false).
     #[serde(default)]
     check: Option<bool>,
-    /// Restrict the fix pass to these markdown rule ids (canonical ids or
-    /// aliases; an unknown id is an error). Default: every active rule.
+    /// Restrict the fix pass to these markdown rule ids (canonical ids or aliases; an unknown id is an error). Default: every active rule.
     #[serde(default)]
     rules: Option<Vec<String>>,
-    /// Also format files matched by the vault `.rumdl.toml` `exclude`
-    /// globs.
+    /// Also format files matched by the vault .rumdl.toml exclude globs.
     #[serde(default)]
     no_exclude: Option<bool>,
 }

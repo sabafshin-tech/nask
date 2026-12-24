@@ -5,28 +5,28 @@
     "openWorldHint": false,
     "readOnlyHint": false
   },
-  "description": "Unified versioned edit of any vault target: one batch of coordinate splices or typed element ops; rejections carry per-op verdicts. `dry_run` finalises the candidate and reports apply's delta warnings (block mode refuses); delegated ops warn `NOT-SIMULATED`; `search_replace` rejects with the op-0 envelope. Details: nask://reference/op.",
+  "description": "Unified versioned edit of any vault target: one batch of coordinate splices or typed element ops; rejections carry per-op verdicts. dry_run finalises the candidate and reports apply's delta warnings (block mode refuses); delegated ops warn NOT-SIMULATED; search_replace rejects with the op-0 envelope. Details: nask://reference/op.",
   "inputSchema": {
     "$defs": {
       "EditOpArg": {
         "anyOf": [
           {
             "$ref": "#/$defs/ElementOp",
-            "description": "A typed element operation (`{\"op\": \"<name>\", ...}`)."
+            "description": "A typed element operation ({\"op\": \"<name>\", ...})."
           },
           {
             "$ref": "#/$defs/SpliceArgs",
-            "description": "A coordinate splice (`{\"kind\", \"range\"|\"section\", \"text\"}`)."
+            "description": "A coordinate splice ({\"kind\", \"range\"|\"section\", \"text\"})."
           },
           {
             "$ref": "#/$defs/SearchReplaceArgs",
-            "description": "The prose-level `search_replace` fast-follow:\n`{\"op\": \"search_replace\", \"anchor\", \"content\"}` — replace a\nUNIQUE anchor (exact-first, then the whitespace/similarity\ntolerant tier) with `content`, atomically, through the versioned\nsnapshot. Must run ALONE in its batch."
+            "description": "The prose-level search_replace fast-follow: {\"op\": \"search_replace\", \"anchor\", \"content\"} — replace a UNIQUE anchor (exact-first, then the whitespace/similarity tolerant tier) with content, atomically, through the versioned snapshot. Must run ALONE in its batch."
           }
         ],
         "description": "One operation of the unified edit tool: EITHER a typed element operation tagged with its \"op\" discriminator OR a coordinate splice over snapshot lines/sections. Splice objects accept only the keys kind, range, section, and text; a present op key wins and routes the object by its op name — an element op, or the search_replace op — and callout_add requires its kind payload field."
       },
       "ElementOp": {
-        "description": "One folded element operation of a unified edit batch.\n\nInternally tagged (`\"op\": <name>`); variant structs are the wire\nshapes the golden schema freezes. Adding a family's ops means adding\nvariants HERE plus their executor arm in the unified seam — never a\nsecond tool.",
+        "description": "One folded element operation of a unified edit batch. Internally tagged (\"op\": <name>); variant structs are the wire shapes the golden schema freezes. Adding a family's ops means adding variants HERE plus their executor arm in the unified seam — never a second tool.",
         "oneOf": [
           {
             "additionalProperties": false,
@@ -49,7 +49,7 @@
                 ]
               },
               "value": {
-                "description": "The value, parsed as YAML — flow scalars, lists, and maps\n(`[a, b]` stores a list, `3` stores a number). Values that parse\nto null only because they are comments (`# hash`) are stored as\nstrings.",
+                "description": "The value, parsed as YAML — flow scalars, lists, and maps ([a, b] stores a list, 3 stores a number). Values that parse to null only because they are comments (# hash) are stored as strings.",
                 "type": "string"
               }
             },
@@ -65,7 +65,7 @@
             "description": "Merge a JSON object into a doc's frontmatter.",
             "properties": {
               "json": {
-                "description": "A JSON object merged into the frontmatter (converted to YAML via\nserde — no hand-rolled conversion; nested objects become nested\nmappings).",
+                "description": "A JSON object merged into the frontmatter (converted to YAML via serde — no hand-rolled conversion; nested objects become nested mappings).",
                 "type": "string"
               },
               "op": {
@@ -100,10 +100,10 @@
           },
           {
             "additionalProperties": false,
-            "description": "Relocate a research-note doc into another category directory\n(frontmatter + directory placement, atomic).",
+            "description": "Relocate a research-note doc into another category directory (frontmatter + directory placement, atomic).",
             "properties": {
               "category": {
-                "description": "The category subdir under docs/research/ — one safe path segment\n(no whitespace, separators, `..`, or leading dot).",
+                "description": "The category subdir under docs/research/ — one safe path segment (no whitespace, separators, .., or leading dot).",
                 "type": "string"
               },
               "op": {
@@ -119,7 +119,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Add a markdown link to the target section, or to the `## Related`\nsection when `related` is set (mutually exclusive with `path`).",
+            "description": "Add a markdown link to the target section, or to the ## Related section when related is set (mutually exclusive with path).",
             "properties": {
               "label": {
                 "description": "Link label (single line, no brackets).",
@@ -139,14 +139,14 @@
               },
               "related": {
                 "default": null,
-                "description": "Add to the `## Related` section instead (created at the end of\nthe doc when missing); mutually exclusive with `path`.",
+                "description": "Add to the ## Related section instead (created at the end of the doc when missing); mutually exclusive with path.",
                 "type": [
                   "boolean",
                   "null"
                 ]
               },
               "uri": {
-                "description": "Link destination: an `http(s)://` URL or a path that resolves to\nan existing doc — a vault-root-relative path like `docs/foo.md`,\nor the canonical source-relative form (`./foo.md`,\n`../family/foo.md`). The written link uses the canonical\nsource-relative form; self-links are rejected.",
+                "description": "Link destination: an http(s):// URL or a path that resolves to an existing doc — a vault-root-relative path like docs/foo.md, or the canonical source-relative form (./foo.md, ../family/foo.md). The written link uses the canonical source-relative form; self-links are rejected.",
                 "type": "string"
               }
             },
@@ -189,7 +189,7 @@
               },
               "uri": {
                 "default": null,
-                "description": "New uri (validated like `link_add`; written in the canonical\nsource-relative form); omitted keeps the current one.",
+                "description": "New uri (validated like link_add; written in the canonical source-relative form); omitted keeps the current one.",
                 "type": [
                   "string",
                   "null"
@@ -233,7 +233,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Add a `[[target]]` wikilink to the target section.",
+            "description": "Add a [[target]] wikilink to the target section.",
             "properties": {
               "alias": {
                 "default": null,
@@ -256,7 +256,7 @@
                 "type": "array"
               },
               "target": {
-                "description": "Link target (must resolve to a doc or issue in the vault, exact\npath or stem match, or a closed-archived issue id; self-links\nare rejected).",
+                "description": "Link target (must resolve to a doc or issue in the vault, exact path or stem match, or a closed-archived issue id; self-links are rejected).",
                 "type": "string"
               }
             },
@@ -272,7 +272,7 @@
             "properties": {
               "alias": {
                 "default": null,
-                "description": "New alias; an empty value clears the alias; omitted keeps the\ncurrent one.",
+                "description": "New alias; an empty value clears the alias; omitted keeps the current one.",
                 "type": [
                   "string",
                   "null"
@@ -298,7 +298,7 @@
               },
               "target": {
                 "default": null,
-                "description": "New target (validated like `wikilink_add`); omitted keeps the\ncurrent one.",
+                "description": "New target (validated like wikilink_add); omitted keeps the current one.",
                 "type": [
                   "string",
                   "null"
@@ -342,10 +342,10 @@
           },
           {
             "additionalProperties": false,
-            "description": "Insert a new section after the section named by `path` (or at\nthe end of the target's body with `position: \"end\"`).",
+            "description": "Insert a new section after the section named by path (or at the end of the target's body with position: \"end\").",
             "properties": {
               "content": {
-                "description": "Section content: must contain a heading; the level of its first\nheading is normalized to the derived level.",
+                "description": "Section content: must contain a heading; the level of its first heading is normalized to the derived level.",
                 "type": "string"
               },
               "op": {
@@ -354,7 +354,7 @@
               },
               "path": {
                 "default": [],
-                "description": "Heading path segments of the section to insert after (required\nwith `after`; errors when the path resolves to nothing).",
+                "description": "Heading path segments of the section to insert after (required with after; errors when the path resolves to nothing).",
                 "items": {
                   "type": "string"
                 },
@@ -362,7 +362,7 @@
               },
               "position": {
                 "default": null,
-                "description": "Where to insert: `after` the section named by `path` (default;\nerrors when the path resolves to nothing) or `end` of the\ndocument. At `end` the section is a sibling of the last H2+\ncontent section (level matches it; falls back to level 2 with no\nH2+ section) and lands before the managed History/Comments tail.",
+                "description": "Where to insert: after the section named by path (default; errors when the path resolves to nothing) or end of the document. At end the section is a sibling of the last H2+ content section (level matches it; falls back to level 2 with no H2+ section) and lands before the managed History/Comments tail.",
                 "type": [
                   "string",
                   "null"
@@ -415,7 +415,7 @@
               },
               "path": {
                 "default": [],
-                "description": "Heading path segments of the section to delete (with its\nchildren).",
+                "description": "Heading path segments of the section to delete (with its children).",
                 "items": {
                   "type": "string"
                 },
@@ -436,14 +436,14 @@
                 "type": "string"
               },
               "path": {
-                "description": "Heading path segments of the section containing the table\n(required — the op is section-scoped).",
+                "description": "Heading path segments of the section containing the table (required — the op is section-scoped).",
                 "items": {
                   "type": "string"
                 },
                 "type": "array"
               },
               "row": {
-                "description": "One cell per column (the table's column count); the row is\nappended after the last data row.",
+                "description": "One cell per column (the table's column count); the row is appended after the last data row.",
                 "items": {
                   "type": "string"
                 },
@@ -470,7 +470,7 @@
                 "type": "string"
               },
               "path": {
-                "description": "Heading path segments of the section containing the table\n(required — the op is section-scoped).",
+                "description": "Heading path segments of the section containing the table (required — the op is section-scoped).",
                 "items": {
                   "type": "string"
                 },
@@ -498,7 +498,7 @@
             "properties": {
               "bullet": {
                 "default": null,
-                "description": "List marker: `-`, `*`, `+`, or a numbered marker like `1.`\n(default `-`).",
+                "description": "List marker: -, *, +, or a numbered marker like 1. (default -).",
                 "type": [
                   "string",
                   "null"
@@ -513,7 +513,7 @@
                 "type": "string"
               },
               "path": {
-                "description": "Heading path segments of the target section (required — the op\nis section-scoped).",
+                "description": "Heading path segments of the target section (required — the op is section-scoped).",
                 "items": {
                   "type": "string"
                 },
@@ -529,7 +529,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Append a `> [!KIND]` callout at the end of the target section.",
+            "description": "Append a > [!KIND] callout at the end of the target section.",
             "properties": {
               "kind": {
                 "description": "Callout kind: NOTE, TIP, WARNING, DANGER (case-insensitive).",
@@ -540,14 +540,14 @@
                 "type": "string"
               },
               "path": {
-                "description": "Heading path segments of the target section (required — the op\nis section-scoped).",
+                "description": "Heading path segments of the target section (required — the op is section-scoped).",
                 "items": {
                   "type": "string"
                 },
                 "type": "array"
               },
               "text": {
-                "description": "Callout text (may span lines; blank lines become a bare `>`).",
+                "description": "Callout text (may span lines; blank lines become a bare >).",
                 "type": "string"
               }
             },
@@ -561,7 +561,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Add a fenced code block to the target's body (the MD040 language\nrule applies).",
+            "description": "Add a fenced code block to the target's body (the MD040 language rule applies).",
             "properties": {
               "content": {
                 "description": "Block content (free text; may be empty).",
@@ -569,7 +569,7 @@
               },
               "index": {
                 "default": null,
-                "description": "Insert before block `index` (1-based); omitted appends at the\nend. Mutually exclusive with `path`.",
+                "description": "Insert before block index (1-based); omitted appends at the end. Mutually exclusive with path.",
                 "format": "uint",
                 "minimum": 0,
                 "type": [
@@ -579,7 +579,7 @@
               },
               "lang": {
                 "default": null,
-                "description": "Block language from the curated list — REQUIRED (MD040); the\nlist is enumerated at `nask://reference/op`.",
+                "description": "Block language from the curated list — REQUIRED (MD040); the list is enumerated at nask://reference/op.",
                 "type": [
                   "string",
                   "null"
@@ -591,7 +591,7 @@
               },
               "path": {
                 "default": [],
-                "description": "Root-anchored heading path of the section to receive the block:\nthe block lands at the end of that section, clamped against the\nmanaged History/Comments tail. Omit to keep the document-end /\n`index` behaviors. Mutually exclusive with `index`.",
+                "description": "Root-anchored heading path of the section to receive the block: the block lands at the end of that section, clamped against the managed History/Comments tail. Omit to keep the document-end / index behaviors. Mutually exclusive with index.",
                 "items": {
                   "type": "string"
                 },
@@ -624,7 +624,7 @@
               },
               "lang": {
                 "default": null,
-                "description": "New language from the curated list (when omitted, guessed from\nthe new content); the list is enumerated at `nask://reference/op`.",
+                "description": "New language from the curated list (when omitted, guessed from the new content); the list is enumerated at nask://reference/op.",
                 "type": [
                   "string",
                   "null"
@@ -664,7 +664,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Add a collapsible `<details>` block to the target's body.",
+            "description": "Add a collapsible <details> block to the target's body.",
             "properties": {
               "content": {
                 "description": "Block content (free text; may be empty).",
@@ -672,7 +672,7 @@
               },
               "index": {
                 "default": null,
-                "description": "Insert before block `index` (1-based); omitted appends at the\nend.",
+                "description": "Insert before block index (1-based); omitted appends at the end.",
                 "format": "uint",
                 "minimum": 0,
                 "type": [
@@ -720,7 +720,7 @@
               },
               "summary": {
                 "default": null,
-                "description": "New summary (an empty string removes the summary; when omitted,\nthe current summary is kept).",
+                "description": "New summary (an empty string removes the summary; when omitted, the current summary is kept).",
                 "type": [
                   "string",
                   "null"
@@ -756,11 +756,11 @@
           },
           {
             "additionalProperties": false,
-            "description": "Append a `## Related` entry to the batch target's body — a doc OR\nan issue. The related-target trio grammar (exactly one of\n`issue` / `doc` / `uri`) is enforced at one constructor site.",
+            "description": "Append a ## Related entry to the batch target's body — a doc OR an issue. The related-target trio grammar (exactly one of issue / doc / uri) is enforced at one constructor site.",
             "properties": {
               "doc": {
                 "default": null,
-                "description": "Vault-root-relative `docs/...` path (the source-relative form is\naccepted too): written as `[label](path)` in the canonical\nsource-relative form (must resolve; no self-links).",
+                "description": "Vault-root-relative docs/... path (the source-relative form is accepted too): written as [label](path) in the canonical source-relative form (must resolve; no self-links).",
                 "type": [
                   "string",
                   "null"
@@ -768,7 +768,7 @@
               },
               "issue": {
                 "default": null,
-                "description": "Issue id (PREFIX-xxxx): written as `[[PREFIX-xxxx]]` — live or\nclosed-archived issues resolve; deleted issues are rejected.",
+                "description": "Issue id (PREFIX-xxxx): written as [[PREFIX-xxxx]] — live or closed-archived issues resolve; deleted issues are rejected.",
                 "type": [
                   "string",
                   "null"
@@ -776,7 +776,7 @@
               },
               "label": {
                 "default": null,
-                "description": "Entry label (the wikilink alias for `issue`); defaults to the\ntarget doc's title (`doc`) or the uri (`uri`).",
+                "description": "Entry label (the wikilink alias for issue); defaults to the target doc's title (doc) or the uri (uri).",
                 "type": [
                   "string",
                   "null"
@@ -788,7 +788,7 @@
               },
               "uri": {
                 "default": null,
-                "description": "External `http(s)://` url: written as `[label](url)`.",
+                "description": "External http(s):// url: written as [label](url).",
                 "type": [
                   "string",
                   "null"
@@ -802,11 +802,11 @@
           },
           {
             "additionalProperties": false,
-            "description": "Remove every `## Related` entry of the given kind matching the\ntrio target from the batch target's body (doc or issue). An\nentry is its list item: a matched item's whole line is removed —\nevery link the item carries and any trailing annotation go with\nit, so a multi-link or annotated item is never left mangled.",
+            "description": "Remove every ## Related entry of the given kind matching the trio target from the batch target's body (doc or issue). An entry is its list item: a matched item's whole line is removed — every link the item carries and any trailing annotation go with it, so a multi-link or annotated item is never left mangled.",
             "properties": {
               "doc": {
                 "default": null,
-                "description": "Vault-root-relative `docs/...` path (matches link entries\nwritten in either the vault-root or the source-relative form).",
+                "description": "Vault-root-relative docs/... path (matches link entries written in either the vault-root or the source-relative form).",
                 "type": [
                   "string",
                   "null"
@@ -814,7 +814,7 @@
               },
               "issue": {
                 "default": null,
-                "description": "Issue id (matches `[[PREFIX-xxxx]]` wikilink entries).",
+                "description": "Issue id (matches [[PREFIX-xxxx]] wikilink entries).",
                 "type": [
                   "string",
                   "null"
@@ -826,7 +826,7 @@
               },
               "uri": {
                 "default": null,
-                "description": "External `http(s)://` url (matches link entries).",
+                "description": "External http(s):// url (matches link entries).",
                 "type": [
                   "string",
                   "null"
@@ -840,7 +840,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Add a `supersedes` edge to the batch target's frontmatter and\nkeep the target's inverse `superseded_by` in sync (two entities\nwritten — the op runs ALONE in its batch).",
+            "description": "Add a supersedes edge to the batch target's frontmatter and keep the target's inverse superseded_by in sync (two entities written — the op runs ALONE in its batch).",
             "properties": {
               "op": {
                 "const": "supersedes_add",
@@ -859,7 +859,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Remove a `supersedes` edge from the batch target's frontmatter\n(and the target's inverse list when it still resolves). Runs\nALONE like `supersedes_add`.",
+            "description": "Remove a supersedes edge from the batch target's frontmatter (and the target's inverse list when it still resolves). Runs ALONE like supersedes_add.",
             "properties": {
               "op": {
                 "const": "supersedes_remove",
@@ -878,7 +878,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Add a `blocked_by` edge to the batch target issue's frontmatter\nand keep the target's inverse `blocks` in sync (two entities\nwritten — the op runs ALONE in its batch; issues only).",
+            "description": "Add a blocked_by edge to the batch target issue's frontmatter and keep the target's inverse blocks in sync (two entities written — the op runs ALONE in its batch; issues only).",
             "properties": {
               "op": {
                 "const": "deps_add",
@@ -897,7 +897,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Remove a `blocked_by` edge from the batch target issue's\nfrontmatter (and the target's inverse `blocks` when it still\nresolves). Runs ALONE like `deps_add`.",
+            "description": "Remove a blocked_by edge from the batch target issue's frontmatter (and the target's inverse blocks when it still resolves). Runs ALONE like deps_add.",
             "properties": {
               "op": {
                 "const": "deps_remove",
@@ -916,11 +916,11 @@
           },
           {
             "additionalProperties": false,
-            "description": "Insert line(s) after (or, with `before`, before) a target line\nof the batch target's text — doc or issue. The address is\nresolved tolerantly against a fresh snapshot, so the op runs\nALONE in its batch.",
+            "description": "Insert line(s) after (or, with before, before) a target line of the batch target's text — doc or issue. The address is resolved tolerantly against a fresh snapshot, so the op runs ALONE in its batch.",
             "properties": {
               "anchor": {
                 "default": null,
-                "description": "Unique anchor substring of the target line (alternative to\n`line`). An anchor matching nothing or several lines is a loud\nerror; the ambiguity error lists the candidates.",
+                "description": "Unique anchor substring of the target line (alternative to line). An anchor matching nothing or several lines is a loud error; the ambiguity error lists the candidates.",
                 "type": [
                   "string",
                   "null"
@@ -928,16 +928,16 @@
               },
               "before": {
                 "default": false,
-                "description": "Insert before the target line instead of after it (default\nfalse).",
+                "description": "Insert before the target line instead of after it (default false).",
                 "type": "boolean"
               },
               "content": {
-                "description": "The new line content (multi-line allowed; a trailing newline is\nnot doubled).",
+                "description": "The new line content (multi-line allowed; a trailing newline is not doubled).",
                 "type": "string"
               },
               "line": {
                 "default": null,
-                "description": "1-based line number of the target line (alternative to `anchor`;\nwhen both are given they must resolve to the same line).",
+                "description": "1-based line number of the target line (alternative to anchor; when both are given they must resolve to the same line).",
                 "format": "uint",
                 "minimum": 0,
                 "type": [
@@ -958,23 +958,23 @@
           },
           {
             "additionalProperties": false,
-            "description": "Replace the full content of a target line (doc or issue).\nRuns ALONE like `line_insert`.",
+            "description": "Replace the full content of a target line (doc or issue). Runs ALONE like line_insert.",
             "properties": {
               "anchor": {
                 "default": null,
-                "description": "Unique anchor substring of the target line (alternative to\n`line`).",
+                "description": "Unique anchor substring of the target line (alternative to line).",
                 "type": [
                   "string",
                   "null"
                 ]
               },
               "content": {
-                "description": "The new line content (multi-line allowed; a trailing newline is\nnot doubled).",
+                "description": "The new line content (multi-line allowed; a trailing newline is not doubled).",
                 "type": "string"
               },
               "line": {
                 "default": null,
-                "description": "1-based line number of the target line (alternative to `anchor`;\nwhen both are given they must resolve to the same line).",
+                "description": "1-based line number of the target line (alternative to anchor; when both are given they must resolve to the same line).",
                 "format": "uint",
                 "minimum": 0,
                 "type": [
@@ -995,11 +995,11 @@
           },
           {
             "additionalProperties": false,
-            "description": "Remove a target line entirely (doc or issue). Runs ALONE like\n`line_insert`.",
+            "description": "Remove a target line entirely (doc or issue). Runs ALONE like line_insert.",
             "properties": {
               "anchor": {
                 "default": null,
-                "description": "Unique anchor substring of the target line (alternative to\n`line`).",
+                "description": "Unique anchor substring of the target line (alternative to line).",
                 "type": [
                   "string",
                   "null"
@@ -1007,7 +1007,7 @@
               },
               "line": {
                 "default": null,
-                "description": "1-based line number of the target line (alternative to `anchor`;\nwhen both are given they must resolve to the same line).",
+                "description": "1-based line number of the target line (alternative to anchor; when both are given they must resolve to the same line).",
                 "format": "uint",
                 "minimum": 0,
                 "type": [
@@ -1029,7 +1029,7 @@
       },
       "SearchReplaceArgs": {
         "additionalProperties": false,
-        "description": "Payload of the `search_replace` op: the prose fast-follow edit.\n`anchor` is the unique string to find (a non-unique or missing anchor\nis a loud per-op rejection with closest-line suggestions); `content`\nreplaces the unique matched line, preserving every protected-range\nguard and returning the full verification report.\n\n`anchor_only` with no `expect_version` makes the live unique anchor\nthe only freshness carrier — the call knowingly gives up whole-file\nfreshness (a\nsemantic-dependency risk, never a data-loss risk: only the matched\nregion is replaced). A SUPPLIED `expect_version` is still enforced,\nand an ambiguous or missing anchor still rejects loudly. Only the\ntoken-bound default applies without it. `dry_run: true` rejects\nloudly with the op-0 rejection envelope carrying the target's current\nversion.",
+        "description": "Payload of the search_replace op: the prose fast-follow edit. anchor is the unique string to find (a non-unique or missing anchor is a loud per-op rejection with closest-line suggestions); content replaces the unique matched line, preserving every protected-range guard and returning the full verification report. anchor_only with no expect_version makes the live unique anchor the only freshness carrier — the call knowingly gives up whole-file freshness (a semantic-dependency risk, never a data-loss risk: only the matched region is replaced). A SUPPLIED expect_version is still enforced, and an ambiguous or missing anchor still rejects loudly. Only the token-bound default applies without it. dry_run: true rejects loudly with the op-0 rejection envelope carrying the target's current version.",
         "properties": {
           "anchor": {
             "description": "The unique anchor string to find and replace.",
@@ -1037,7 +1037,7 @@
           },
           "anchor_only": {
             "default": null,
-            "description": "Anchor-only: run under the live unique\nanchor as the only freshness carrier when no `expect_version` is\nsupplied. Omitted/`false` keeps the token-bound default.",
+            "description": "Anchor-only: run under the live unique anchor as the only freshness carrier when no expect_version is supplied. Omitted/false keeps the token-bound default.",
             "type": [
               "boolean",
               "null"
@@ -1048,7 +1048,7 @@
             "type": "string"
           },
           "op": {
-            "description": "The discriminator — always `search_replace`.",
+            "description": "The discriminator — always search_replace.",
             "type": "string"
           }
         },
@@ -1061,16 +1061,16 @@
       },
       "SpliceArgs": {
         "additionalProperties": false,
-        "description": "One coordinate-splice operation of the unified `edit` tool (the\nlegacy flat form: kind/range/section/text).",
+        "description": "One coordinate-splice operation of the unified edit tool (the legacy flat form: kind/range/section/text).",
         "properties": {
           "kind": {
             "default": "update",
-            "description": "Operation kind: insert | update | replace | delete\n(default update). `update` preserves the selected range's line\ntermination (following lines keep their numbers); `replace`\nwrites the payload exactly as supplied, so a payload that drops\nor adds the range's trailing newline changes the following line\nstructure (the result carries an advisory naming the class and\nthe real shift). A payload that would merge a following heading\ninto its last line (a section or byte range whose trailing\nseparator is not re-supplied) is refused as a structural error\nnaming the separator contract.",
+            "description": "Operation kind: insert | update | replace | delete (default update). update preserves the selected range's line termination (following lines keep their numbers); replace writes the payload exactly as supplied, so a payload that drops or adds the range's trailing newline changes the following line structure (the result carries an advisory naming the class and the real shift). A payload that would merge a following heading into its last line (a section or byte range whose trailing separator is not re-supplied) is refused as a structural error naming the separator contract.",
             "type": "string"
           },
           "range": {
             "default": null,
-            "description": "1-based inclusive line range for the operation\n(`[lo, hi]`); for insert, one cursor line\n(`line_count + 1` addresses EOF). Mutually exclusive with\n`section`.",
+            "description": "1-based inclusive line range for the operation ([lo, hi]); for insert, one cursor line (line_count + 1 addresses EOF). Mutually exclusive with section.",
             "maxItems": 2,
             "minItems": 2,
             "prefixItems": [
@@ -1092,7 +1092,7 @@
           },
           "section": {
             "default": null,
-            "description": "Root-anchored section path selector for the operation (heading\ntitles, matched exactly, first match wins), e.g.\n`[\"Example\", \"Summary\"]`. Mutually exclusive with `range`.",
+            "description": "Root-anchored section path selector for the operation (heading titles, matched exactly, first match wins), e.g. [\"Example\", \"Summary\"]. Mutually exclusive with range.",
             "items": {
               "type": "string"
             },
@@ -1115,12 +1115,12 @@
     "properties": {
       "dry_run": {
         "default": false,
-        "description": "Validate and report without writing anything. A changed batch\nreturns the post-prepare candidate text and the same artifact\ndelta warnings as apply (under `conformance.writes: block` a\nnewly introduced finding refuses the simulation as it refuses the\nwrite), under the pre-edit snapshot token. The delegated ops\n(`category_set`, the supersedes and deps pairs, the line trio)\nare not simulated — each emits one structured `NOT-SIMULATED`\nwarning, its `elements` report keeps `changed: false` with no\ndetails note, and no `ops` verdict is synthesised;\n`search_replace` rejects `dry_run` loudly with the op-0 rejection\nenvelope carrying the target's current version.",
+        "description": "Validate and report without writing anything. A changed batch returns the post-prepare candidate text and the same artifact delta warnings as apply (under conformance.writes: block a newly introduced finding refuses the simulation as it refuses the write), under the pre-edit snapshot token. The delegated ops (category_set, the supersedes and deps pairs, the line trio) are not simulated — each emits one structured NOT-SIMULATED warning, its elements report keeps changed: false with no details note, and no ops verdict is synthesised; search_replace rejects dry_run loudly with the op-0 rejection envelope carrying the target's current version.",
         "type": "boolean"
       },
       "expect_version": {
         "default": null,
-        "description": "Expect-version token for the target's current bytes: the\nwrite boundary compares it against the current content, and a\nstale token rejects the whole batch with per-op verdicts carrying\n`expected` and `current` tokens. Any surface that serves the\ntoken works; read before editing is guidance, not a gate.\nOptional on the append/insert operations (without a token the\nwrite proceeds safely on its own; a supplied token is still\nenforced) and required on the guarded operations — an absent\ntoken where the operation requires one is the typed\n`precondition_required` outcome, never a transport error.",
+        "description": "Expect-version token for the target's current bytes: the write boundary compares it against the current content, and a stale token rejects the whole batch with per-op verdicts carrying expected and current tokens. Any surface that serves the token works; read before editing is guidance, not a gate. Optional on the append/insert operations (without a token the write proceeds safely on its own; a supplied token is still enforced) and required on the guarded operations — an absent token where the operation requires one is the typed precondition_required outcome, never a transport error.",
         "type": [
           "string",
           "null"
@@ -1128,23 +1128,23 @@
       },
       "full_payload": {
         "default": false,
-        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "description": "full_payload: true returns the full serialized JSON in content regardless of size; results over 2048 bytes otherwise ship a compact summary.",
         "type": "boolean"
       },
       "include_text": {
         "default": false,
-        "description": "Response text policy: the resulting document is OMITTED from a\nsuccessful result by default (`text_omitted: true` reports the\nomission) — the version token and per-op verdicts suffice, and a\nre-read on demand is one `read` call (a compacted caller can\nrecover the text with `read {refresh: true}`). `include_text:\ntrue` echoes the full resulting document in the result's `text`\nfield.",
+        "description": "Response text policy: the resulting document is OMITTED from a successful result by default (text_omitted: true reports the omission) — the version token and per-op verdicts suffice, and a re-read on demand is one read call (a compacted caller can recover the text with read {refresh: true}). include_text: true echoes the full resulting document in the result's text field.",
         "type": "boolean"
       },
       "operations": {
-        "description": "The operations, in caller order. One vocabulary per batch — a\nbatch cannot mix coordinate splices and typed element ops.\n\nTyped element ops (`{\"op\": \"<name>\", ...}`) run on the target\nentity through one constructor; per-op validation rules and\ndefaults are served at the `nask://reference/op` resource.\n\nSolo ops: `category_set`, `supersedes_add`, `supersedes_remove`,\n`deps_add`, `deps_remove`, `line_insert`, `line_replace`,\n`line_remove`, and `search_replace` must be the sole op of their\nbatch (each writes\noutside the ordinary text chain). Under `dry_run` the simulated\nbatch finalises the candidate and reports the same artifact delta\nwarnings as apply (block mode refuses a newly introduced finding);\nthe delegated ops\n(`category_set`, the supersedes and deps pairs, and the line\ntrio) are not simulated — each emits one structured\n`NOT-SIMULATED` warning, its `elements` report keeps `changed:\nfalse` with no details note, and no `ops` verdict is synthesised;\n`search_replace` rejects `dry_run` loudly with the op-0 rejection\nenvelope carrying the target's current version.\n\nEvery operation is classified BEFORE anything is written: a\nrejected batch (stale token, malformed op, rejected input,\nprotected managed content, payload limit) writes ZERO bytes and\nreturns an error whose message is the JSON rejection envelope\n`{applied: false, error, ops: [{op, kind, ok, reason?,\nsuggestion?}], version?}` — one verdict per input operation in\ninput order, each failure with its reason and a recovery\nsuggestion, plus the target's pre-edit snapshot version whenever\na snapshot exists.\n\nEach element is converted per op: a malformed operation is named\nby its batch index, its op token, the offending field, and the\nexpected shape — e.g. ``frontmatter_set: unknown field `bogus`,\nexpected one of `field`, `value`, `string` (shape reference:\nnask://reference/op)`` — never an opaque untagged-enum message,\nso a dense batch never needs an op-by-op bisect.",
+        "description": "The operations, in caller order. One vocabulary per batch — a batch cannot mix coordinate splices and typed element ops. Typed element ops ({\"op\": \"<name>\", ...}) run on the target entity through one constructor; per-op validation rules and defaults are served at the nask://reference/op resource. Solo ops: category_set, supersedes_add, supersedes_remove, deps_add, deps_remove, line_insert, line_replace, line_remove, and search_replace must be the sole op of their batch (each writes outside the ordinary text chain). Under dry_run the simulated batch finalises the candidate and reports the same artifact delta warnings as apply (block mode refuses a newly introduced finding); the delegated ops (category_set, the supersedes and deps pairs, and the line trio) are not simulated — each emits one structured NOT-SIMULATED warning, its elements report keeps changed: false with no details note, and no ops verdict is synthesised; search_replace rejects dry_run loudly with the op-0 rejection envelope carrying the target's current version. Every operation is classified BEFORE anything is written: a rejected batch (stale token, malformed op, rejected input, protected managed content, payload limit) writes ZERO bytes and returns an error whose message is the JSON rejection envelope {applied: false, error, ops: [{op, kind, ok, reason?, suggestion?}], version?} — one verdict per input operation in input order, each failure with its reason and a recovery suggestion, plus the target's pre-edit snapshot version whenever a snapshot exists. Each element is converted per op: a malformed operation is named by its batch index, its op token, the offending field, and the expected shape — e.g. frontmatter_set: unknown field bogus, expected one of field, value, string (shape reference: nask://reference/op) — never an opaque untagged-enum message, so a dense batch never needs an op-by-op bisect.",
         "items": {
           "$ref": "#/$defs/EditOpArg"
         },
         "type": "array"
       },
       "target": {
-        "description": "Target reference: doc id/stem/path under docs/, an issue id, or a\nplain Markdown path under the vault. The resolved entity is the\nbatch's target. On issues: live issues accept the link and\nwikilink ops, the body-content ops (sections, tables, items,\ncallouts, code blocks, details), the relationships ops (related,\nsupersedes, deps), and the line ops; archived issues keep the\nrelationships and line ops. Comment content is written through\nthe `comments` tool alone (`op: add` appends, `op: update`\nreplaces a body). The\ndependency pair (`deps_add`/`deps_remove`) is issue-to-issue and\nrejects doc targets. Frontmatter and category stay doc-only;\n`## Related` stays with `related_add`,\n`## Subtasks` with `issue_update`'s subtask op, and the\nHistory/Comments tail stays protected.",
+        "description": "Target reference: doc id/stem/path under docs/, an issue id, or a plain Markdown path under the vault. The resolved entity is the batch's target. On issues: live issues accept the link and wikilink ops, the body-content ops (sections, tables, items, callouts, code blocks, details), the relationships ops (related, supersedes, deps), and the line ops; archived issues keep the relationships and line ops. Comment content is written through the comments tool alone (op: add appends, op: update replaces a body). The dependency pair (deps_add/deps_remove) is issue-to-issue and rejects doc targets. Frontmatter and category stay doc-only; ## Related stays with related_add, ## Subtasks with issue_update's subtask op, and the History/Comments tail stays protected.",
         "type": "string"
       }
     },

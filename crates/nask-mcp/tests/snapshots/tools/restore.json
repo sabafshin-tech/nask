@@ -12,11 +12,11 @@
     "properties": {
       "full_payload": {
         "default": false,
-        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "description": "full_payload: true returns the full serialized JSON in content regardless of size; results over 2048 bytes otherwise ship a compact summary.",
         "type": "boolean"
       },
       "target": {
-        "description": "Target reference: the id (or, for a doc, the original stem) of\nthe trashed doc or issue.",
+        "description": "Target reference: the id (or, for a doc, the original stem) of the trashed doc or issue.",
         "type": "string"
       }
     },

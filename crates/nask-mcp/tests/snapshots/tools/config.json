@@ -9,7 +9,7 @@
   "inputSchema": {
     "$defs": {
       "ConfigAction": {
-        "description": "The `config` tool's action enum.",
+        "description": "The config tool's action enum.",
         "oneOf": [
           {
             "const": "list",
@@ -43,11 +43,11 @@
     "properties": {
       "action": {
         "$ref": "#/$defs/ConfigAction",
-        "description": "The action: `list` | `get` | `effective` | `where` | `check`."
+        "description": "The action: list | get | effective | where | check."
       },
       "file_only": {
         "default": null,
-        "description": "`list`: keep only keys present in the config file.",
+        "description": "list: keep only keys present in the config file.",
         "type": [
           "boolean",
           "null"
@@ -55,12 +55,12 @@
       },
       "full_payload": {
         "default": false,
-        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "description": "full_payload: true returns the full serialized JSON in content regardless of size; results over 2048 bytes otherwise ship a compact summary.",
         "type": "boolean"
       },
       "key": {
         "default": null,
-        "description": "The dotted key for `get`, e.g. `index.auto`.",
+        "description": "The dotted key for get, e.g. index.auto.",
         "type": [
           "string",
           "null"

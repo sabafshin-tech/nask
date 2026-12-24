@@ -9,7 +9,7 @@
   "inputSchema": {
     "$defs": {
       "SearchScope": {
-        "description": "Which part of the vault the `search` tool queries: `all` (the\ndefault) covers docs and issues together, `docs` covers docs only,\n`issues` covers issues only. The three values are stable wire\nidentifiers — renames are breaking changes.",
+        "description": "Which part of the vault the search tool queries: all (the default) covers docs and issues together, docs covers docs only, issues covers issues only. The three values are stable wire identifiers — renames are breaking changes.",
         "oneOf": [
           {
             "const": "all",
@@ -34,24 +34,24 @@
     "properties": {
       "full_payload": {
         "default": false,
-        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "description": "full_payload: true returns the full serialized JSON in content regardless of size; results over 2048 bytes otherwise ship a compact summary.",
         "type": "boolean"
       },
       "limit": {
         "default": 20,
-        "description": "Maximum number of results (default 20; 0 is rejected loudly —\na zero-size page is an error, never an unbounded or empty run).",
+        "description": "Maximum number of results (default 20; 0 is rejected loudly — a zero-size page is an error, never an unbounded or empty run).",
         "format": "uint",
         "minimum": 0,
         "type": "integer"
       },
       "query": {
         "default": "",
-        "description": "Query DSL string (grammar reference: the `nask://reference/query-dsl`\nresource). Empty matches everything in scope.",
+        "description": "Query DSL string (grammar reference: the nask://reference/query-dsl resource). Empty matches everything in scope.",
         "type": "string"
       },
       "scope": {
         "$ref": "#/$defs/SearchScope",
-        "description": "Corpus to search: `all` (default; docs + issues), `docs` (docs\nonly), or `issues` (issues only)."
+        "description": "Corpus to search: all (default; docs + issues), docs (docs only), or issues (issues only)."
       }
     },
     "type": "object"

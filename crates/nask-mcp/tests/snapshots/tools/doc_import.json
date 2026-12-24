@@ -5,13 +5,13 @@
     "openWorldHint": false,
     "readOnlyHint": false
   },
-  "description": "Make foreign markdown nask docs: a docs-tree path takes the frontmatter route (auto fields added, body preserved); an out-of-root path is registered in place, left byte-identical, and declared as the requested `doc_type` (default `raw`; a re-import with another type updates the entry). An ADR keeps the number it names and takes the next free one when it names none; a claimed number refuses. `skeleton_only` backfills headings, `raw` imports shape-free. Details: nask://guide/docs.",
+  "description": "Make foreign markdown nask docs: a docs-tree path takes the frontmatter route (auto fields added, body preserved); an out-of-root path is registered in place, left byte-identical, and declared as the requested doc_type (default raw; a re-import with another type updates the entry). An ADR keeps the number it names and takes the next free one when it names none; a claimed number refuses. skeleton_only backfills headings, raw imports shape-free. Details: nask://guide/docs.",
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
     "properties": {
       "doc_type": {
-        "description": "Declare the document's type (defaults to `raw` for an in-place\nfile; a re-import of a registered path with a different type\nupdates the entry's declared type).",
+        "description": "Declare the document's type (defaults to raw for an in-place file; a re-import of a registered path with a different type updates the entry's declared type).",
         "type": [
           "string",
           "null"
@@ -24,7 +24,7 @@
       },
       "expect_version": {
         "default": null,
-        "description": "Caller-supplied expect-version token for the doc's current\nbytes — required for the overwrite path (re-import that\nrewrites an existing nask doc's frontmatter). The fresh-\nconversion path (foreign file → nask doc) needs no token\nbecause the freshly generated artifact IS the version. An empty\nor omitted token is allowed when no per-file input takes the\noverwrite path.",
+        "description": "Caller-supplied expect-version token for the doc's current bytes — required for the overwrite path (re-import that rewrites an existing nask doc's frontmatter). The fresh-conversion path (foreign file → nask doc) needs no token because the freshly generated artifact IS the version. An empty or omitted token is allowed when no per-file input takes the overwrite path.",
         "type": [
           "string",
           "null"
@@ -32,11 +32,11 @@
       },
       "full_payload": {
         "default": false,
-        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "description": "full_payload: true returns the full serialized JSON in content regardless of size; results over 2048 bytes otherwise ship a compact summary.",
         "type": "boolean"
       },
       "paths": {
-        "description": "Files to make nask docs: a docs-tree path, or a vault-root-relative\npath outside it (which is registered in place).",
+        "description": "Files to make nask docs: a docs-tree path, or a vault-root-relative path outside it (which is registered in place).",
         "items": {
           "type": "string"
         },
@@ -44,12 +44,12 @@
       },
       "raw": {
         "default": false,
-        "description": "Import as the shape-free `raw` caliber: no required sections,\ntitle optional, no backfill (a declared type of another name is\npreserved verbatim as `original_type`).",
+        "description": "Import as the shape-free raw caliber: no required sections, title optional, no backfill (a declared type of another name is preserved verbatim as original_type).",
         "type": "boolean"
       },
       "skeleton_only": {
         "default": false,
-        "description": "Backfill the doc type's missing required sections as bare\nheadings — skeleton-only, never template placeholder prose (off\nby default — the body is preserved byte-for-byte).",
+        "description": "Backfill the doc type's missing required sections as bare headings — skeleton-only, never template placeholder prose (off by default — the body is preserved byte-for-byte).",
         "type": "boolean"
       }
     },

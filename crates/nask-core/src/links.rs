@@ -184,7 +184,7 @@ pub enum LinksError {
     Config(String),
     /// The `## Related` section is disabled for this doc type in the
     /// `doc_sections:` config.
-    #[error("the `related` section is disabled for doc type `{0}` (nask.yaml doc_sections:)")]
+    #[error("the related section is disabled for doc type {0} (nask.yaml doc_sections:)")]
     SectionDisabled(String),
     /// An issue operation failed.
     #[error("issue error: {0}")]

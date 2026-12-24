@@ -109,7 +109,7 @@ pub enum TemplateError {
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     /// A template frontmatter block opens but never closes.
-    #[error("template frontmatter block is missing a closing `---` or `...` delimiter")]
+    #[error("template frontmatter block is missing a closing --- or ... delimiter")]
     MissingFrontmatterDelimiter,
     /// A template frontmatter block is not a valid YAML mapping.
     #[error("template frontmatter is not a valid YAML mapping: {0}")]

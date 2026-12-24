@@ -30238,7 +30238,7 @@ fn registered_file_is_bounded_across_the_cli_surfaces() {
     assert!(!show.status.success(), "no comment carries the id");
     let show_err = String::from_utf8_lossy(&show.stderr);
     assert!(
-        show_err.contains("comment id `c1` not found"),
+        show_err.contains("comment id c1 not found"),
         "the family gate served the register entry: {show_err}"
     );
     assert!(

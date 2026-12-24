@@ -54,7 +54,7 @@ pub(crate) fn escape_hatch_property() -> serde_json::Value {
         "type": "boolean",
         "default": false,
         "description": format!(
-            "`full_payload: true` returns the full serialized JSON in `content` \
+            "full_payload: true returns the full serialized JSON in content \
              regardless of size; results over {CONTENT_SUMMARY_THRESHOLD_BYTES} bytes \
              otherwise ship a compact summary."
         ),

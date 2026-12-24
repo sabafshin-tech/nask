@@ -62,7 +62,7 @@ use thiserror::Error;
 pub enum ParseError {
     /// A leading `---` line opened a frontmatter block but no closing
     /// `---` or `...` line was found before the end of the document.
-    #[error("frontmatter block is missing a closing `---` or `...` delimiter")]
+    #[error("frontmatter block is missing a closing --- or ... delimiter")]
     MissingFrontmatterDelimiter,
     /// The frontmatter block is not valid YAML, or not a YAML mapping.
     #[error("frontmatter is not a valid YAML mapping: {0}")]

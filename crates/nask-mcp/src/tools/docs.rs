@@ -71,7 +71,7 @@ impl NaskServer {
     /// Create a typed doc from its template or an explicit body, optionally
     /// at a named destination.
     #[tool(
-        description = "Create a typed doc from its template or an explicit body, optionally at a vault-root-relative `path`: a value ending in `.md` names the file, one ending in `/` names the directory, and `./` names the vault root. Inside the docs tree the file carries frontmatter; outside both content roots it is registered in nask.yaml without frontmatter. The result names the route, the key and any stem ambiguity the create took on. Conformance findings return as bounded warnings, never a failed write. Details: nask://guide/docs.",
+        description = "Create a typed doc from its template or an explicit body, optionally at a vault-root-relative path: a value ending in .md names the file, one ending in / names the directory, and ./ names the vault root. Inside the docs tree the file carries frontmatter; outside both content roots it is registered in nask.yaml without frontmatter. The result names the route, the key and any stem ambiguity the create took on. Conformance findings return as bounded warnings, never a failed write. Details: nask://guide/docs.",
         annotations(
             read_only_hint = false,
             idempotent_hint = false,
@@ -168,7 +168,7 @@ impl NaskServer {
     // inputSchema property descriptions (EditArgs/EditOpArg docs) and
     // the nask://reference/op resource.
     #[tool(
-        description = "Unified versioned edit of any vault target: one batch of coordinate splices or typed element ops; rejections carry per-op verdicts. `dry_run` finalises the candidate and reports apply's delta warnings (block mode refuses); delegated ops warn `NOT-SIMULATED`; `search_replace` rejects with the op-0 envelope. Details: nask://reference/op.",
+        description = "Unified versioned edit of any vault target: one batch of coordinate splices or typed element ops; rejections carry per-op verdicts. dry_run finalises the candidate and reports apply's delta warnings (block mode refuses); delegated ops warn NOT-SIMULATED; search_replace rejects with the op-0 envelope. Details: nask://reference/op.",
         annotations(
             read_only_hint = false,
             idempotent_hint = false,
@@ -417,7 +417,7 @@ impl NaskServer {
     /// disagreeing claims in one source, refuse the import before anything
     /// is written.
     #[tool(
-        description = "Make foreign markdown nask docs: a docs-tree path takes the frontmatter route (auto fields added, body preserved); an out-of-root path is registered in place, left byte-identical, and declared as the requested `doc_type` (default `raw`; a re-import with another type updates the entry). An ADR keeps the number it names and takes the next free one when it names none; a claimed number refuses. `skeleton_only` backfills headings, `raw` imports shape-free. Details: nask://guide/docs.",
+        description = "Make foreign markdown nask docs: a docs-tree path takes the frontmatter route (auto fields added, body preserved); an out-of-root path is registered in place, left byte-identical, and declared as the requested doc_type (default raw; a re-import with another type updates the entry). An ADR keeps the number it names and takes the next free one when it names none; a claimed number refuses. skeleton_only backfills headings, raw imports shape-free. Details: nask://guide/docs.",
         annotations(
             read_only_hint = false,
             idempotent_hint = true,
@@ -693,33 +693,28 @@ impl NaskServer {
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DocCreateArgs {
-    /// Doc type — a built-in type or one registered/shaped via
-    /// `doc_types:` in this vault's `nask.yaml`. The effective type
-    /// manifest (built-ins with the vault's overrides applied) is
-    /// served at `nask://schema`; `nask://reference/doc-types` is the static
-    /// catalog.
+    /// Doc type — a built-in type or one registered/shaped via doc_types: in this vault's nask.yaml. The effective type manifest (built-ins with the vault's overrides applied) is served at nask://schema; nask://reference/doc-types is the static catalog.
+    #[expect(
+        clippy::doc_markdown,
+        reason = "model-facing schema text is plain prose with no markdown backticks"
+    )]
     pub doc_type: String,
     /// Doc title (also used for the slugged file name).
     pub title: String,
     /// Optional body override; rendered instead of the type's template.
     #[serde(default)]
     pub body: Option<String>,
-    /// Research category for `research-note` docs: the
-    /// `docs/research/<category>/` subdir (default `projects`).
+    /// Research category for research-note docs: the docs/research/<category>/ subdir (default projects).
     #[serde(default)]
+    #[expect(
+        rustdoc::invalid_html_tags,
+        reason = "model-facing schema text is plain prose; angle-bracket examples are literal text"
+    )]
     pub category: Option<String>,
-    /// Optional destination: a value ending in `.md` names the file, a
-    /// value ending in `/` names the directory (the file name derives
-    /// from the title). Inside the docs tree the document is a nask doc
-    /// with frontmatter; outside both content roots it is registered in
-    /// `nask.yaml` and written without frontmatter.
+    /// Optional destination: a value ending in .md names the file, a value ending in / names the directory (the file name derives from the title). Inside the docs tree the document is a nask doc with frontmatter; outside both content roots it is registered in nask.yaml and written without frontmatter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// Extra frontmatter fields keyed by name (the CLI's repeatable
-    /// `--field KEY=VALUE`); values use JSON scalar semantics (a number
-    /// is an int, a string stays a string). Reserved keys (id, type,
-    /// title, created, updated) are rejected loudly; values win over
-    /// template defaults; undeclared keys pass through.
+    /// Extra frontmatter fields keyed by name (the CLI's repeatable --field KEY=VALUE); values use JSON scalar semantics (a number is an int, a string stays a string). Reserved keys (id, type, title, created, updated) are rejected loudly; values win over template defaults; undeclared keys pass through.
     #[serde(default)]
     pub fields: Option<std::collections::BTreeMap<String, serde_json::Value>>,
 }
@@ -738,8 +733,7 @@ pub struct DocCreateArgs {
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReadArgs {
-    /// Target reference: doc id/file stem/documented path, issue id,
-    /// archived issue id, or a plain Markdown path under the vault.
+    /// Target reference: doc id/file stem/documented path, issue id, archived issue id, or a plain Markdown path under the vault.
     pub target: String,
     /// Which view to render: full (the default — the numbered read of any target, leading with the canonical section map), map (the section map only — bounded structure, no body), slice (the map plus one targeted slice by section or range), markdown (the cooked read: the canonical document text for every target kind, with no map and no caps), version (the bare version-token fetch, constant cost, no body), meta (doc and live-issue metadata), section/table (doc, live-issue, archived, and plain-Markdown targets), toc (doc targets only — a non-doc target has no auto-TOC subject), links (the link neighborhood of one graph node — imported doc including register entries, live issue, archived issue), integrity (the link-integrity report of a file target), neighbors (the typed N-hop neighborhood of any resolvable target), path (the shortest typed path to the to endpoint), overview (the deterministic whole-vault summary — the target param is ignored), or commits (the git commits linked to an issue by commit-message references — target is an issue id). Each view value's description lists the parameters it accepts; a parameter that does not apply to the chosen view is rejected loudly.
     #[serde(default)]
@@ -747,47 +741,39 @@ pub struct ReadArgs {
     /// 1-based inclusive line range in full-document coordinates ([lo, hi], e.g. [1, 100]); disables the 2,048-line cap only; the 2,000-character per-line cap remains. full and slice only.
     #[serde(default)]
     pub range: Option<(usize, usize)>,
-    /// Include hidden protected lines (managed History/Comments
-    /// sections and managed frontmatter fields), each flagged
-    /// `protected: true`. `full` and `slice` only.
+    /// Include hidden protected lines (managed History/Comments sections and managed frontmatter fields), each flagged protected: true. full and slice only.
     #[serde(default)]
     pub all: bool,
-    /// Root-anchored heading path of the target section (each segment
-    /// a heading title, matched exactly against a section-map entry —
-    /// unknown or ambiguous paths error loudly with line context).
-    /// `section`, `table`, and `slice` only.
+    /// Root-anchored heading path of the target section (each segment a heading title, matched exactly against a section-map entry — unknown or ambiguous paths error loudly with line context). section, table, and slice only.
     #[serde(default)]
     pub section: Vec<String>,
-    /// 1-based inclusive data-row range (`[lo, hi]`) slicing the
-    /// section's table rows below the header; omitted returns every
-    /// row. `table` only.
+    /// 1-based inclusive data-row range ([lo, hi]) slicing the section's table rows below the header; omitted returns every row. table only.
     #[serde(default)]
     pub rows: Option<(usize, usize)>,
-    /// The hop depth (`1..=3`); `neighbors` only. Defaults to 1.
+    /// The hop depth (1..=3); neighbors only. Defaults to 1.
     #[serde(default)]
     pub depth: Option<usize>,
-    /// The edge filter name (`all` | `wikilink` | `related` |
-    /// `supersedes` | `blocked_by` | `blocks`); `neighbors` and `path`
-    /// only. Defaults to `all`.
+    /// The edge filter name (all | wikilink | related | supersedes | blocked_by | blocks); neighbors and path only. Defaults to all.
     #[serde(default)]
+    #[expect(
+        clippy::doc_markdown,
+        reason = "model-facing schema text is plain prose with no markdown backticks"
+    )]
     pub edge: Option<String>,
-    /// The direction name (`both` | `in` | `out`); `neighbors` only.
-    /// Defaults to `both`.
+    /// The direction name (both | in | out); neighbors only. Defaults to both.
     #[serde(default)]
     pub direction: Option<String>,
-    /// The other endpoint reference; `path` only.
+    /// The other endpoint reference; path only.
     #[serde(default)]
     pub to: Option<String>,
-    /// Bypass the `file_unchanged` stub: serve the body even when this
-    /// session already received the same version and span (the recovery
-    /// path after session churn or compaction). `full` and `slice` only.
+    /// Bypass the file_unchanged stub: serve the body even when this session already received the same version and span (the recovery path after session churn or compaction). full and slice only.
     #[serde(default)]
+    #[expect(
+        clippy::doc_markdown,
+        reason = "model-facing schema text is plain prose with no markdown backticks"
+    )]
     pub refresh: bool,
-    /// Omit the canonical section map from the payload (the map-free
-    /// mode): `full` and `slice` serve `map: []` instead of the section
-    /// inventory — a smaller per-call payload when the caller only needs
-    /// the lines. The `map` view serves the map by definition and
-    /// rejects the flag.
+    /// Omit the canonical section map from the payload (the map-free mode): full and slice serve map: [] instead of the section inventory — a smaller per-call payload when the caller only needs the lines. The map view serves the map by definition and rejects the flag.
     #[serde(default)]
     pub map_free: bool,
 }
@@ -808,95 +794,44 @@ pub struct ReadArgs {
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EditArgs {
-    /// Target reference: doc id/stem/path under docs/, an issue id, or a
-    /// plain Markdown path under the vault. The resolved entity is the
-    /// batch's target. On issues: live issues accept the link and
-    /// wikilink ops, the body-content ops (sections, tables, items,
-    /// callouts, code blocks, details), the relationships ops (related,
-    /// supersedes, deps), and the line ops; archived issues keep the
-    /// relationships and line ops. Comment content is written through
-    /// the `comments` tool alone (`op: add` appends, `op: update`
-    /// replaces a body). The
-    /// dependency pair (`deps_add`/`deps_remove`) is issue-to-issue and
-    /// rejects doc targets. Frontmatter and category stay doc-only;
-    /// `## Related` stays with `related_add`,
-    /// `## Subtasks` with `issue_update`'s subtask op, and the
-    /// History/Comments tail stays protected.
+    /// Target reference: doc id/stem/path under docs/, an issue id, or a plain Markdown path under the vault. The resolved entity is the batch's target. On issues: live issues accept the link and wikilink ops, the body-content ops (sections, tables, items, callouts, code blocks, details), the relationships ops (related, supersedes, deps), and the line ops; archived issues keep the relationships and line ops. Comment content is written through the comments tool alone (op: add appends, op: update replaces a body). The dependency pair (deps_add/deps_remove) is issue-to-issue and rejects doc targets. Frontmatter and category stay doc-only; ## Related stays with related_add, ## Subtasks with issue_update's subtask op, and the History/Comments tail stays protected.
+    #[expect(
+        clippy::doc_markdown,
+        reason = "model-facing schema text is plain prose with no markdown backticks"
+    )]
     pub target: String,
-    /// Expect-version token for the target's current bytes: the
-    /// write boundary compares it against the current content, and a
-    /// stale token rejects the whole batch with per-op verdicts carrying
-    /// `expected` and `current` tokens. Any surface that serves the
-    /// token works; read before editing is guidance, not a gate.
-    /// Optional on the append/insert operations (without a token the
-    /// write proceeds safely on its own; a supplied token is still
-    /// enforced) and required on the guarded operations — an absent
-    /// token where the operation requires one is the typed
-    /// `precondition_required` outcome, never a transport error.
+    /// Expect-version token for the target's current bytes: the write boundary compares it against the current content, and a stale token rejects the whole batch with per-op verdicts carrying expected and current tokens. Any surface that serves the token works; read before editing is guidance, not a gate. Optional on the append/insert operations (without a token the write proceeds safely on its own; a supplied token is still enforced) and required on the guarded operations — an absent token where the operation requires one is the typed precondition_required outcome, never a transport error.
     #[serde(default)]
+    #[expect(
+        clippy::doc_markdown,
+        reason = "model-facing schema text is plain prose with no markdown backticks"
+    )]
     pub expect_version: Option<String>,
-    /// The operations, in caller order. One vocabulary per batch — a
-    /// batch cannot mix coordinate splices and typed element ops.
-    ///
-    /// Typed element ops (`{"op": "<name>", ...}`) run on the target
-    /// entity through one constructor; per-op validation rules and
-    /// defaults are served at the `nask://reference/op` resource.
-    ///
-    /// Solo ops: `category_set`, `supersedes_add`, `supersedes_remove`,
-    /// `deps_add`, `deps_remove`, `line_insert`, `line_replace`,
-    /// `line_remove`, and `search_replace` must be the sole op of their
-    /// batch (each writes
-    /// outside the ordinary text chain). Under `dry_run` the simulated
-    /// batch finalises the candidate and reports the same artifact delta
-    /// warnings as apply (block mode refuses a newly introduced finding);
-    /// the delegated ops
-    /// (`category_set`, the supersedes and deps pairs, and the line
-    /// trio) are not simulated — each emits one structured
-    /// `NOT-SIMULATED` warning, its `elements` report keeps `changed:
-    /// false` with no details note, and no `ops` verdict is synthesised;
-    /// `search_replace` rejects `dry_run` loudly with the op-0 rejection
-    /// envelope carrying the target's current version.
-    ///
-    /// Every operation is classified BEFORE anything is written: a
-    /// rejected batch (stale token, malformed op, rejected input,
-    /// protected managed content, payload limit) writes ZERO bytes and
-    /// returns an error whose message is the JSON rejection envelope
-    /// `{applied: false, error, ops: [{op, kind, ok, reason?,
-    /// suggestion?}], version?}` — one verdict per input operation in
-    /// input order, each failure with its reason and a recovery
-    /// suggestion, plus the target's pre-edit snapshot version whenever
-    /// a snapshot exists.
-    ///
-    /// Each element is converted per op: a malformed operation is named
-    /// by its batch index, its op token, the offending field, and the
-    /// expected shape — e.g. ``frontmatter_set: unknown field `bogus`,
-    /// expected one of `field`, `value`, `string` (shape reference:
-    /// nask://reference/op)`` — never an opaque untagged-enum message,
-    /// so a dense batch never needs an op-by-op bisect.
+    /// The operations, in caller order. One vocabulary per batch — a batch cannot mix coordinate splices and typed element ops. Typed element ops ({"op": "<name>", ...}) run on the target entity through one constructor; per-op validation rules and defaults are served at the nask://reference/op resource. Solo ops: category_set, supersedes_add, supersedes_remove, deps_add, deps_remove, line_insert, line_replace, line_remove, and search_replace must be the sole op of their batch (each writes outside the ordinary text chain). Under dry_run the simulated batch finalises the candidate and reports the same artifact delta warnings as apply (block mode refuses a newly introduced finding); the delegated ops (category_set, the supersedes and deps pairs, and the line trio) are not simulated — each emits one structured NOT-SIMULATED warning, its elements report keeps changed: false with no details note, and no ops verdict is synthesised; search_replace rejects dry_run loudly with the op-0 rejection envelope carrying the target's current version. Every operation is classified BEFORE anything is written: a rejected batch (stale token, malformed op, rejected input, protected managed content, payload limit) writes ZERO bytes and returns an error whose message is the JSON rejection envelope {applied: false, error, ops: [{op, kind, ok, reason?, suggestion?}], version?} — one verdict per input operation in input order, each failure with its reason and a recovery suggestion, plus the target's pre-edit snapshot version whenever a snapshot exists. Each element is converted per op: a malformed operation is named by its batch index, its op token, the offending field, and the expected shape — e.g. frontmatter_set: unknown field bogus, expected one of field, value, string (shape reference: nask://reference/op) — never an opaque untagged-enum message, so a dense batch never needs an op-by-op bisect.
     #[schemars(schema_with = "edit_ops_arg_schema")]
     #[serde(deserialize_with = "deserialize_operations")]
+    #[expect(
+        clippy::doc_markdown,
+        reason = "model-facing schema text is plain prose with no markdown backticks"
+    )]
+    #[expect(
+        rustdoc::invalid_html_tags,
+        reason = "model-facing schema text is plain prose; angle-bracket examples are literal text"
+    )]
     pub operations: Vec<serde_json::Value>,
-    /// Validate and report without writing anything. A changed batch
-    /// returns the post-prepare candidate text and the same artifact
-    /// delta warnings as apply (under `conformance.writes: block` a
-    /// newly introduced finding refuses the simulation as it refuses the
-    /// write), under the pre-edit snapshot token. The delegated ops
-    /// (`category_set`, the supersedes and deps pairs, the line trio)
-    /// are not simulated — each emits one structured `NOT-SIMULATED`
-    /// warning, its `elements` report keeps `changed: false` with no
-    /// details note, and no `ops` verdict is synthesised;
-    /// `search_replace` rejects `dry_run` loudly with the op-0 rejection
-    /// envelope carrying the target's current version.
+    /// Validate and report without writing anything. A changed batch returns the post-prepare candidate text and the same artifact delta warnings as apply (under conformance.writes: block a newly introduced finding refuses the simulation as it refuses the write), under the pre-edit snapshot token. The delegated ops (category_set, the supersedes and deps pairs, the line trio) are not simulated — each emits one structured NOT-SIMULATED warning, its elements report keeps changed: false with no details note, and no ops verdict is synthesised; search_replace rejects dry_run loudly with the op-0 rejection envelope carrying the target's current version.
     #[serde(default)]
+    #[expect(
+        clippy::doc_markdown,
+        reason = "model-facing schema text is plain prose with no markdown backticks"
+    )]
     pub dry_run: bool,
-    /// Response text policy: the resulting document is OMITTED from a
-    /// successful result by default (`text_omitted: true` reports the
-    /// omission) — the version token and per-op verdicts suffice, and a
-    /// re-read on demand is one `read` call (a compacted caller can
-    /// recover the text with `read {refresh: true}`). `include_text:
-    /// true` echoes the full resulting document in the result's `text`
-    /// field.
+    /// Response text policy: the resulting document is OMITTED from a successful result by default (text_omitted: true reports the omission) — the version token and per-op verdicts suffice, and a re-read on demand is one read call (a compacted caller can recover the text with read {refresh: true}). include_text: true echoes the full resulting document in the result's text field.
     #[serde(default)]
+    #[expect(
+        clippy::doc_markdown,
+        reason = "model-facing schema text is plain prose with no markdown backticks"
+    )]
     pub include_text: bool,
 }
 
@@ -1164,35 +1099,28 @@ fn snapshot_version(vault: &Vault, target: &str) -> Option<String> {
         .map(|snapshot| snapshot.version().to_string())
 }
 
-/// One coordinate-splice operation of the unified `edit` tool (the
-/// legacy flat form: kind/range/section/text).
+/// One coordinate-splice operation of the unified edit tool (the legacy flat form: kind/range/section/text).
 //
 // Rides [`EditArgs`] — see the dual-definition note there.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SpliceArgs {
-    /// Operation kind: insert | update | replace | delete
-    /// (default update). `update` preserves the selected range's line
-    /// termination (following lines keep their numbers); `replace`
-    /// writes the payload exactly as supplied, so a payload that drops
-    /// or adds the range's trailing newline changes the following line
-    /// structure (the result carries an advisory naming the class and
-    /// the real shift). A payload that would merge a following heading
-    /// into its last line (a section or byte range whose trailing
-    /// separator is not re-supplied) is refused as a structural error
-    /// naming the separator contract.
+    /// Operation kind: insert | update | replace | delete (default update). update preserves the selected range's line termination (following lines keep their numbers); replace writes the payload exactly as supplied, so a payload that drops or adds the range's trailing newline changes the following line structure (the result carries an advisory naming the class and the real shift). A payload that would merge a following heading into its last line (a section or byte range whose trailing separator is not re-supplied) is refused as a structural error naming the separator contract.
     #[serde(default = "default_edit_kind")]
     pub kind: String,
-    /// 1-based inclusive line range for the operation
-    /// (`[lo, hi]`); for insert, one cursor line
-    /// (`line_count + 1` addresses EOF). Mutually exclusive with
-    /// `section`.
+    /// 1-based inclusive line range for the operation ([lo, hi]); for insert, one cursor line (line_count + 1 addresses EOF). Mutually exclusive with section.
     #[serde(default)]
+    #[expect(
+        clippy::doc_markdown,
+        reason = "model-facing schema text is plain prose with no markdown backticks"
+    )]
     pub range: Option<(usize, usize)>,
-    /// Root-anchored section path selector for the operation (heading
-    /// titles, matched exactly, first match wins), e.g.
-    /// `["Example", "Summary"]`. Mutually exclusive with `range`.
+    /// Root-anchored section path selector for the operation (heading titles, matched exactly, first match wins), e.g. ["Example", "Summary"]. Mutually exclusive with range.
     #[serde(default)]
+    #[expect(
+        clippy::doc_link_with_quotes,
+        reason = "model-facing schema text is plain prose; the quoted example is not a doc link"
+    )]
     pub section: Option<Vec<String>>,
     /// Replacement or insertion payload; delete operations ignore it.
     #[serde(default)]
@@ -1243,47 +1171,35 @@ impl SpliceArgs {
     clippy::doc_markdown,
     reason = "model-facing schema text is plain prose with no markdown backticks"
 )]
+#[expect(
+    rustdoc::invalid_html_tags,
+    reason = "model-facing schema text is plain prose; angle-bracket examples are literal text"
+)]
 pub enum EditOpArg {
-    /// A typed element operation (`{"op": "<name>", ...}`).
+    /// A typed element operation ({"op": "<name>", ...}).
     Element(nask_core::element_ops::ElementOp),
-    /// A coordinate splice (`{"kind", "range"|"section", "text"}`).
+    /// A coordinate splice ({"kind", "range"|"section", "text"}).
     Splice(SpliceArgs),
-    /// The prose-level `search_replace` fast-follow:
-    /// `{"op": "search_replace", "anchor", "content"}` — replace a
-    /// UNIQUE anchor (exact-first, then the whitespace/similarity
-    /// tolerant tier) with `content`, atomically, through the versioned
-    /// snapshot. Must run ALONE in its batch.
+    /// The prose-level search_replace fast-follow: {"op": "search_replace", "anchor", "content"} — replace a UNIQUE anchor (exact-first, then the whitespace/similarity tolerant tier) with content, atomically, through the versioned snapshot. Must run ALONE in its batch.
     SearchReplace(SearchReplaceArgs),
 }
 
-/// Payload of the `search_replace` op: the prose fast-follow edit.
-/// `anchor` is the unique string to find (a non-unique or missing anchor
-/// is a loud per-op rejection with closest-line suggestions); `content`
-/// replaces the unique matched line, preserving every protected-range
-/// guard and returning the full verification report.
-///
-/// `anchor_only` with no `expect_version` makes the live unique anchor
-/// the only freshness carrier — the call knowingly gives up whole-file
-/// freshness (a
-/// semantic-dependency risk, never a data-loss risk: only the matched
-/// region is replaced). A SUPPLIED `expect_version` is still enforced,
-/// and an ambiguous or missing anchor still rejects loudly. Only the
-/// token-bound default applies without it. `dry_run: true` rejects
-/// loudly with the op-0 rejection envelope carrying the target's current
-/// version.
+/// Payload of the search_replace op: the prose fast-follow edit. anchor is the unique string to find (a non-unique or missing anchor is a loud per-op rejection with closest-line suggestions); content replaces the unique matched line, preserving every protected-range guard and returning the full verification report. anchor_only with no expect_version makes the live unique anchor the only freshness carrier — the call knowingly gives up whole-file freshness (a semantic-dependency risk, never a data-loss risk: only the matched region is replaced). A SUPPLIED expect_version is still enforced, and an ambiguous or missing anchor still rejects loudly. Only the token-bound default applies without it. dry_run: true rejects loudly with the op-0 rejection envelope carrying the target's current version.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "model-facing schema text is plain prose with no markdown backticks"
+)]
 pub struct SearchReplaceArgs {
-    /// The discriminator — always `search_replace`.
+    /// The discriminator — always search_replace.
     #[serde(rename = "op")]
     pub op: String,
     /// The unique anchor string to find and replace.
     pub anchor: String,
     /// The replacement text.
     pub content: String,
-    /// Anchor-only: run under the live unique
-    /// anchor as the only freshness carrier when no `expect_version` is
-    /// supplied. Omitted/`false` keeps the token-bound default.
+    /// Anchor-only: run under the live unique anchor as the only freshness carrier when no expect_version is supplied. Omitted/false keeps the token-bound default.
     #[serde(default)]
     pub anchor_only: Option<bool>,
 }
@@ -1320,34 +1236,25 @@ fn mixed_batch_rejection(count: usize) -> nask_core::unified::UnifiedEditRejecti
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DocImportArgs {
-    /// Files to make nask docs: a docs-tree path, or a vault-root-relative
-    /// path outside it (which is registered in place).
+    /// Files to make nask docs: a docs-tree path, or a vault-root-relative path outside it (which is registered in place).
     pub paths: Vec<String>,
     /// Print what would change without writing (nothing is written).
     #[serde(default)]
     pub dry_run: bool,
-    /// Backfill the doc type's missing required sections as bare
-    /// headings — skeleton-only, never template placeholder prose (off
-    /// by default — the body is preserved byte-for-byte).
+    /// Backfill the doc type's missing required sections as bare headings — skeleton-only, never template placeholder prose (off by default — the body is preserved byte-for-byte).
     #[serde(default)]
     pub skeleton_only: bool,
-    /// Import as the shape-free `raw` caliber: no required sections,
-    /// title optional, no backfill (a declared type of another name is
-    /// preserved verbatim as `original_type`).
+    /// Import as the shape-free raw caliber: no required sections, title optional, no backfill (a declared type of another name is preserved verbatim as original_type).
     #[serde(default)]
+    #[expect(
+        clippy::doc_markdown,
+        reason = "model-facing schema text is plain prose with no markdown backticks"
+    )]
     pub raw: bool,
-    /// Declare the document's type (defaults to `raw` for an in-place
-    /// file; a re-import of a registered path with a different type
-    /// updates the entry's declared type).
+    /// Declare the document's type (defaults to raw for an in-place file; a re-import of a registered path with a different type updates the entry's declared type).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc_type: Option<String>,
-    /// Caller-supplied expect-version token for the doc's current
-    /// bytes — required for the overwrite path (re-import that
-    /// rewrites an existing nask doc's frontmatter). The fresh-
-    /// conversion path (foreign file → nask doc) needs no token
-    /// because the freshly generated artifact IS the version. An empty
-    /// or omitted token is allowed when no per-file input takes the
-    /// overwrite path.
+    /// Caller-supplied expect-version token for the doc's current bytes — required for the overwrite path (re-import that rewrites an existing nask doc's frontmatter). The fresh-conversion path (foreign file → nask doc) needs no token because the freshly generated artifact IS the version. An empty or omitted token is allowed when no per-file input takes the overwrite path.
     #[serde(default)]
     pub expect_version: Option<String>,
 }

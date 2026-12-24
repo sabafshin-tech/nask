@@ -9,21 +9,21 @@
   "inputSchema": {
     "$defs": {
       "ListKind": {
-        "description": "Which listing the unified `list` tool serves. The values are stable\nwire identifiers — renames are breaking changes.",
+        "description": "Which listing the unified list tool serves. The values are stable wire identifiers — renames are breaking changes.",
         "oneOf": [
           {
             "const": "doc",
-            "description": "List docs under `docs/`.",
+            "description": "List docs under docs/.",
             "type": "string"
           },
           {
             "const": "issue",
-            "description": "List issues under `issues/`.",
+            "description": "List issues under issues/.",
             "type": "string"
           },
           {
             "const": "ready",
-            "description": "List the ready issues: the derived subset with no open blockers —\na `blocked_by` target that resolves (live or closed-archived) to\na non-closed issue. Readiness is derived at read time; closed,\ndeleted, and unresolvable targets never block, and the\nissue-side filters compose.",
+            "description": "List the ready issues: the derived subset with no open blockers — a blocked_by target that resolves (live or closed-archived) to a non-closed issue. Readiness is derived at read time; closed, deleted, and unresolvable targets never block, and the issue-side filters compose.",
             "type": "string"
           }
         ]
@@ -34,7 +34,7 @@
     "properties": {
       "doc_type": {
         "default": null,
-        "description": "(`kind: doc`) Only docs of this type; unknown types error\nloudly.",
+        "description": "(kind: doc) Only docs of this type; unknown types error loudly.",
         "type": [
           "string",
           "null"
@@ -42,12 +42,12 @@
       },
       "full_payload": {
         "default": false,
-        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "description": "full_payload: true returns the full serialized JSON in content regardless of size; results over 2048 bytes otherwise ship a compact summary.",
         "type": "boolean"
       },
       "issue_type": {
         "default": null,
-        "description": "(`kind: issue`) Only issues of this type (a vault `types:` name;\nunknown types error loudly).",
+        "description": "(kind: issue) Only issues of this type (a vault types: name; unknown types error loudly).",
         "type": [
           "string",
           "null"
@@ -55,11 +55,11 @@
       },
       "kind": {
         "$ref": "#/$defs/ListKind",
-        "description": "Which listing to serve: `doc`, `issue`, or the derived `ready`\nqueue (the issues with no open blockers)."
+        "description": "Which listing to serve: doc, issue, or the derived ready queue (the issues with no open blockers)."
       },
       "label": {
         "default": [],
-        "description": "(`kind: issue`) Only issues carrying this label (a string or a\nlist; matches any)",
+        "description": "(kind: issue) Only issues carrying this label (a string or a list; matches any)",
         "items": {
           "type": "string"
         },
@@ -74,7 +74,7 @@
       },
       "offset": {
         "default": null,
-        "description": "Skip this many results before `limit` (default 0)",
+        "description": "Skip this many results before limit (default 0)",
         "format": "uint",
         "minimum": 0,
         "type": [
@@ -84,7 +84,7 @@
       },
       "parent": {
         "default": null,
-        "description": "(`kind: issue`) Only the live children of this issue id. An id\nthat names no issue, or one with no children, yields an empty\nlist rather than an error.",
+        "description": "(kind: issue) Only the live children of this issue id. An id that names no issue, or one with no children, yields an empty list rather than an error.",
         "type": [
           "string",
           "null"
@@ -92,7 +92,7 @@
       },
       "reverse": {
         "default": null,
-        "description": "(`kind: issue`) Reverse the sort order",
+        "description": "(kind: issue) Reverse the sort order",
         "type": [
           "boolean",
           "null"
@@ -100,7 +100,7 @@
       },
       "sort": {
         "default": null,
-        "description": "(`kind: issue`) Sort column: id, severity, priority, status,\ncreated, updated (default: severity, highest impact first)",
+        "description": "(kind: issue) Sort column: id, severity, priority, status, created, updated (default: severity, highest impact first)",
         "type": [
           "string",
           "null"
@@ -108,7 +108,7 @@
       },
       "status": {
         "default": null,
-        "description": "(`kind: issue`) Only issues with this status (open,\n`in_progress`, review, `needs_changes`, fix, `re_review`,\nintegrate, blocked, deferred, closed)",
+        "description": "(kind: issue) Only issues with this status (open, in_progress, review, needs_changes, fix, re_review, integrate, blocked, deferred, closed)",
         "type": [
           "string",
           "null"

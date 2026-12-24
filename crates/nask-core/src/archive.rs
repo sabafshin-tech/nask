@@ -564,7 +564,7 @@ pub enum ArchiveError {
     /// archived.
     #[error(
         "refusing to archive {id}: status is {status}; only closed issues are \
-         archived (use `delete` for live issues)"
+         archived (use delete for live issues)"
     )]
     NotClosed {
         /// The issue id.
@@ -583,7 +583,7 @@ pub enum ArchiveError {
     /// is terminal; the sanctioned reversal is restore).
     #[error(
         "issue {0} is trashed: writes refuse a deleted issue — restore it first \
-         (`restore` / the restore tool), then write against the live file"
+         (restore / the restore tool), then write against the live file"
     )]
     Trashed(String),
     /// The operator hydrate verb refused: a live markdown file already
@@ -591,7 +591,7 @@ pub enum ArchiveError {
     /// is explicit (`force`), the skip is explicit (`if_missing`).
     #[error(
         "refusing to hydrate {id}: a live file exists at {path} \
-         (use `force` to overwrite, or `if_missing` to skip)"
+         (use force to overwrite, or if_missing to skip)"
     )]
     LiveFileExists {
         /// The issue id.

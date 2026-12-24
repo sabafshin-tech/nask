@@ -96,7 +96,7 @@ pub enum CommentError {
     #[error("cannot reply to a reply ({0}); replies nest one level deep")]
     NestedReply(String),
     /// `comment_id` named no comment in the thread.
-    #[error("comment id `{0}` not found on this target")]
+    #[error("comment id {0} not found on this target")]
     CommentNotFound(String),
     /// The comment body was empty after trimming.
     #[error("comment body must not be empty after trimming")]

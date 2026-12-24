@@ -252,8 +252,8 @@ pub enum CodeBlockError {
     /// comments are tool-managed through the `doc comment` / `issue
     /// comment` ops.
     #[error(
-        "cannot modify code block {index}: it lies inside the `## Comments` section, which \
-         holds the comment thread (comments are tool-managed; use `doc comment add` to post)"
+        "cannot modify code block {index}: it lies inside the ## Comments section, which \
+         holds the comment thread (comments are tool-managed; use doc comment add to post)"
     )]
     ProtectedComments {
         /// The 1-based block index the caller addressed.
@@ -264,8 +264,8 @@ pub enum CodeBlockError {
     /// block inside the span, or targeting the managed section itself
     /// would join (or split) the comment thread.
     #[error(
-        "cannot add a code block into the `## Comments` section, which holds the comment \
-         thread (comments are tool-managed; use `doc comment add` to post)"
+        "cannot add a code block into the ## Comments section, which holds the comment \
+         thread (comments are tool-managed; use doc comment add to post)"
     )]
     ProtectedCommentsAdd,
     /// A section-path add whose path names or resolves into the managed

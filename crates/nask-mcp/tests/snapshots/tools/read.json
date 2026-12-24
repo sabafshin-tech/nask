@@ -9,7 +9,7 @@
   "inputSchema": {
     "$defs": {
       "ReadView": {
-        "description": "The view of a [`read_view`] call (the `read` tool's `view` parameter).\nEach value documents the parameters it accepts and the result shape\nit serves; a parameter that does not apply to the chosen view is\nrejected loudly, never silently ignored. The values are stable wire\nidentifiers — renames are breaking changes.",
+        "description": "The view of a [read_view] call (the read tool's view parameter). Each value documents the parameters it accepts and the result shape it serves; a parameter that does not apply to the chosen view is rejected loudly, never silently ignored. The values are stable wire identifiers — renames are breaking changes.",
         "oneOf": [
           {
             "const": "full",
@@ -18,7 +18,7 @@
           },
           {
             "const": "map",
-            "description": "The canonical section map only — bounded structure (paths,\nlevels, line ranges, protected markers, link inventories) plus\nthe version token, no body lines. Accepted parameters: none.",
+            "description": "The canonical section map only — bounded structure (paths, levels, line ranges, protected markers, link inventories) plus the version token, no body lines. Accepted parameters: none.",
             "type": "string"
           },
           {
@@ -28,32 +28,32 @@
           },
           {
             "const": "markdown",
-            "description": "The cooked read: the canonical document text — the version\npreimage (`to_markdown()` for docs, `render_issue` for live and\narchived issues, the raw text for plain Markdown), frontmatter\nand folds included, for every target kind. No map, no line\nnumbers, no metrics, no byte fields, no caps, no markers.\nAccepted parameters: none.",
+            "description": "The cooked read: the canonical document text — the version preimage (to_markdown() for docs, render_issue for live and archived issues, the raw text for plain Markdown), frontmatter and folds included, for every target kind. No map, no line numbers, no metrics, no byte fields, no caps, no markers. Accepted parameters: none.",
             "type": "string"
           },
           {
             "const": "version",
-            "description": "The bare version-token fetch: `{view, id, version}` at constant\ncost, with no body — live docs and issues, archived ids, and\nplain Markdown. Metadata-class: never stubs. Accepted\nparameters: none.",
+            "description": "The bare version-token fetch: {view, id, version} at constant cost, with no body — live docs and issues, archived ids, and plain Markdown. Metadata-class: never stubs. Accepted parameters: none.",
             "type": "string"
           },
           {
             "const": "meta",
-            "description": "Doc or live-issue metadata: identity, type, title, status, every\nfrontmatter field as an ordered key/value list in source order,\nand (for research-note docs) the category. Accepted parameters:\nnone.",
+            "description": "Doc or live-issue metadata: identity, type, title, status, every frontmatter field as an ordered key/value list in source order, and (for research-note docs) the category. Accepted parameters: none.",
             "type": "string"
           },
           {
             "const": "section",
-            "description": "One section's markdown by heading path (children included) over\nthe target's canonical text. Serves docs, live and archived\nissues, and plain Markdown. Accepted parameters: `section`\n(optional — an empty path reads the whole body).",
+            "description": "One section's markdown by heading path (children included) over the target's canonical text. Serves docs, live and archived issues, and plain Markdown. Accepted parameters: section (optional — an empty path reads the whole body).",
             "type": "string"
           },
           {
             "const": "table",
-            "description": "The first GFM table of a section: header cells plus data rows.\nServes docs, live and archived issues, and plain Markdown.\nAccepted parameters: `section` (required), `rows`.",
+            "description": "The first GFM table of a section: header cells plus data rows. Serves docs, live and archived issues, and plain Markdown. Accepted parameters: section (required), rows.",
             "type": "string"
           },
           {
             "const": "toc",
-            "description": "The auto `## Table of Contents` view — doc targets only (a\nnon-doc target has no auto-TOC subject). Accepted parameters:\nnone.",
+            "description": "The auto ## Table of Contents view — doc targets only (a non-doc target has no auto-TOC subject). Accepted parameters: none.",
             "type": "string"
           },
           {
@@ -63,17 +63,17 @@
           },
           {
             "const": "integrity",
-            "description": "The link-integrity report of one file target (docs, issues,\nplain Markdown; archived records reject). Accepted parameters:\nnone.",
+            "description": "The link-integrity report of one file target (docs, issues, plain Markdown; archived records reject). Accepted parameters: none.",
             "type": "string"
           },
           {
             "const": "neighbors",
-            "description": "The typed N-hop neighborhood of one target: depth-, edge-, and\ndirection-filtered, any resolvable target as the root. Accepted\nparameters: `depth`, `edge`, `direction`.",
+            "description": "The typed N-hop neighborhood of one target: depth-, edge-, and direction-filtered, any resolvable target as the root. Accepted parameters: depth, edge, direction.",
             "type": "string"
           },
           {
             "const": "path",
-            "description": "The deterministic shortest typed path between two targets: `to`\nnames the other endpoint. Accepted parameters: `to` (required),\n`edge`.",
+            "description": "The deterministic shortest typed path between two targets: to names the other endpoint. Accepted parameters: to (required), edge.",
             "type": "string"
           },
           {
@@ -94,12 +94,12 @@
     "properties": {
       "all": {
         "default": false,
-        "description": "Include hidden protected lines (managed History/Comments\nsections and managed frontmatter fields), each flagged\n`protected: true`. `full` and `slice` only.",
+        "description": "Include hidden protected lines (managed History/Comments sections and managed frontmatter fields), each flagged protected: true. full and slice only.",
         "type": "boolean"
       },
       "depth": {
         "default": null,
-        "description": "The hop depth (`1..=3`); `neighbors` only. Defaults to 1.",
+        "description": "The hop depth (1..=3); neighbors only. Defaults to 1.",
         "format": "uint",
         "minimum": 0,
         "type": [
@@ -109,7 +109,7 @@
       },
       "direction": {
         "default": null,
-        "description": "The direction name (`both` | `in` | `out`); `neighbors` only.\nDefaults to `both`.",
+        "description": "The direction name (both | in | out); neighbors only. Defaults to both.",
         "type": [
           "string",
           "null"
@@ -117,7 +117,7 @@
       },
       "edge": {
         "default": null,
-        "description": "The edge filter name (`all` | `wikilink` | `related` |\n`supersedes` | `blocked_by` | `blocks`); `neighbors` and `path`\nonly. Defaults to `all`.",
+        "description": "The edge filter name (all | wikilink | related | supersedes | blocked_by | blocks); neighbors and path only. Defaults to all.",
         "type": [
           "string",
           "null"
@@ -125,12 +125,12 @@
       },
       "full_payload": {
         "default": false,
-        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "description": "full_payload: true returns the full serialized JSON in content regardless of size; results over 2048 bytes otherwise ship a compact summary.",
         "type": "boolean"
       },
       "map_free": {
         "default": false,
-        "description": "Omit the canonical section map from the payload (the map-free\nmode): `full` and `slice` serve `map: []` instead of the section\ninventory — a smaller per-call payload when the caller only needs\nthe lines. The `map` view serves the map by definition and\nrejects the flag.",
+        "description": "Omit the canonical section map from the payload (the map-free mode): full and slice serve map: [] instead of the section inventory — a smaller per-call payload when the caller only needs the lines. The map view serves the map by definition and rejects the flag.",
         "type": "boolean"
       },
       "range": {
@@ -157,12 +157,12 @@
       },
       "refresh": {
         "default": false,
-        "description": "Bypass the `file_unchanged` stub: serve the body even when this\nsession already received the same version and span (the recovery\npath after session churn or compaction). `full` and `slice` only.",
+        "description": "Bypass the file_unchanged stub: serve the body even when this session already received the same version and span (the recovery path after session churn or compaction). full and slice only.",
         "type": "boolean"
       },
       "rows": {
         "default": null,
-        "description": "1-based inclusive data-row range (`[lo, hi]`) slicing the\nsection's table rows below the header; omitted returns every\nrow. `table` only.",
+        "description": "1-based inclusive data-row range ([lo, hi]) slicing the section's table rows below the header; omitted returns every row. table only.",
         "maxItems": 2,
         "minItems": 2,
         "prefixItems": [
@@ -184,19 +184,19 @@
       },
       "section": {
         "default": [],
-        "description": "Root-anchored heading path of the target section (each segment\na heading title, matched exactly against a section-map entry —\nunknown or ambiguous paths error loudly with line context).\n`section`, `table`, and `slice` only.",
+        "description": "Root-anchored heading path of the target section (each segment a heading title, matched exactly against a section-map entry — unknown or ambiguous paths error loudly with line context). section, table, and slice only.",
         "items": {
           "type": "string"
         },
         "type": "array"
       },
       "target": {
-        "description": "Target reference: doc id/file stem/documented path, issue id,\narchived issue id, or a plain Markdown path under the vault.",
+        "description": "Target reference: doc id/file stem/documented path, issue id, archived issue id, or a plain Markdown path under the vault.",
         "type": "string"
       },
       "to": {
         "default": null,
-        "description": "The other endpoint reference; `path` only.",
+        "description": "The other endpoint reference; path only.",
         "type": [
           "string",
           "null"

@@ -163,8 +163,8 @@ pub enum DocError {
     /// which adopts it without touching a byte and records the type the
     /// create asked for.
     #[error(
-        "could not record `{key}` in the managed_paths register ({reason}); the file was written \
-         and is unmanaged — `doc import {key} --type {declared_type}` manages it"
+        "could not record {key} in the managed_paths register ({reason}); the file was written \
+         and is unmanaged — doc import {key} --type {declared_type} manages it"
     )]
     RegisterIncomplete {
         /// The register key the entry would have declared.
@@ -181,8 +181,8 @@ pub enum DocError {
     /// to the route rule and the choices a caller has, because every
     /// surface already names the input.
     #[error(
-        "is in the docs tree, so its type comes from the file's own frontmatter — drop `--type` \
-         and let the file's own frontmatter declare the type, or pass `--raw` for the shape-free \
+        "is in the docs tree, so its type comes from the file's own frontmatter — drop --type \
+         and let the file's own frontmatter declare the type, or pass --raw for the shape-free \
          caliber; a declared type applies to a registered file, so register the file in place to \
          declare one"
     )]
@@ -221,7 +221,7 @@ pub enum DocError {
     /// Category operations are only supported on research-note docs
     /// (the only type with a `category` field in the default schema;
     /// the category convention is research-note's).
-    #[error("category is only supported for research-note docs (this doc's type is `{0}`)")]
+    #[error("category is only supported for research-note docs (this doc's type is {0})")]
     CategoryType(String),
     /// The category is not a safe `docs/research/<category>/` subdir
     /// name: empty, whitespace, path separators, `..`, or a leading
@@ -242,7 +242,7 @@ pub enum DocError {
     /// A built-in section is disabled for this doc type in the
     /// `doc_sections:` config — the operation would manage a section
     /// the vault disabled.
-    #[error("the `{1}` section is disabled for doc type `{0}` (nask.yaml doc_sections:)")]
+    #[error("the {1} section is disabled for doc type {0} (nask.yaml doc_sections:)")]
     SectionDisabled(String, String),
     /// The move's inbound set cannot be completed: a path the graph
     /// reported is not a live file, or it no longer carries the reference
@@ -298,8 +298,8 @@ pub enum DocError {
     #[error(
         "cannot move: the inbound file {file} sits at {current} but its canonical location is \
          {canonical}; nothing was written — settle the issue's location first: write the issue \
-         once, or, when its directory disagrees with its status, run `nask vault doctor fix \
-         --only layout`; then run the move again"
+         once, or, when its directory disagrees with its status, run nask vault doctor fix \
+         --only layout; then run the move again"
     )]
     InboundSourceNotCanonical {
         /// The inbound source's identity: the issue id.
@@ -371,7 +371,7 @@ pub enum DocError {
     /// id would silently duplicate on the next read). The write is
     /// refused with zero bytes.
     #[error(
-        "comment element `{element}` sits outside the '## Comments' section; the next write \
+        "comment element {element} sits outside the '## Comments' section; the next write \
          would orphan it — move it into the section (or remove it)"
     )]
     OrphanedCommentElement {
@@ -386,9 +386,9 @@ pub enum DocError {
     /// the heading line and everything behind it as a bare duplicate
     /// managed section at the tail.
     #[error(
-        "`## {title}` at line {line} ends the '## Comments' section — a managed-section \
+        "## {title} at line {line} ends the '## Comments' section — a managed-section \
          heading cannot sit inside a comment body; writing it back would leave a bare \
-         duplicate `## {title}` at the tail — rename the heading or move the content out \
+         duplicate ## {title} at the tail — rename the heading or move the content out \
          of the comments section"
     )]
     ManagedHeadingEndsComments {

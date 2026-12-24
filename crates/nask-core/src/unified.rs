@@ -1280,11 +1280,7 @@ pub fn paginate<T>(
 // declaration, never this prose.
 // ---------------------------------------------------------------------------
 
-/// The view of a [`read_view`] call (the `read` tool's `view` parameter).
-/// Each value documents the parameters it accepts and the result shape
-/// it serves; a parameter that does not apply to the chosen view is
-/// rejected loudly, never silently ignored. The values are stable wire
-/// identifiers — renames are breaking changes.
+/// The view of a [read_view] call (the read tool's view parameter). Each value documents the parameters it accepts and the result shape it serves; a parameter that does not apply to the chosen view is rejected loudly, never silently ignored. The values are stable wire identifiers — renames are breaking changes.
 #[derive(
     Debug,
     Clone,
@@ -1306,55 +1302,29 @@ pub enum ReadView {
     /// The numbered full-document read — the default over any target kind (docs, issues, archived issues, plain Markdown). Numbered lines are capped at 2,000 characters per line and the default read caps at 2,048 lines; range disables the 2,048-line cap only; the 2,000-character per-line cap remains. Accepted parameters: range, all, refresh, map_free.
     #[default]
     Full,
-    /// The canonical section map only — bounded structure (paths,
-    /// levels, line ranges, protected markers, link inventories) plus
-    /// the version token, no body lines. Accepted parameters: none.
+    /// The canonical section map only — bounded structure (paths, levels, line ranges, protected markers, link inventories) plus the version token, no body lines. Accepted parameters: none.
     Map,
     /// The canonical section map plus one targeted slice: a section (by heading path) or a line range, resolved from the map with loud bounds. A slice span is explicit, so the 2,048-line cap does not apply; the 2,000-character per-line cap remains. Accepted parameters: exactly one of section or range, plus all, refresh, and map_free.
     Slice,
-    /// The cooked read: the canonical document text — the version
-    /// preimage (`to_markdown()` for docs, `render_issue` for live and
-    /// archived issues, the raw text for plain Markdown), frontmatter
-    /// and folds included, for every target kind. No map, no line
-    /// numbers, no metrics, no byte fields, no caps, no markers.
-    /// Accepted parameters: none.
+    /// The cooked read: the canonical document text — the version preimage (to_markdown() for docs, render_issue for live and archived issues, the raw text for plain Markdown), frontmatter and folds included, for every target kind. No map, no line numbers, no metrics, no byte fields, no caps, no markers. Accepted parameters: none.
     Markdown,
-    /// The bare version-token fetch: `{view, id, version}` at constant
-    /// cost, with no body — live docs and issues, archived ids, and
-    /// plain Markdown. Metadata-class: never stubs. Accepted
-    /// parameters: none.
+    /// The bare version-token fetch: {view, id, version} at constant cost, with no body — live docs and issues, archived ids, and plain Markdown. Metadata-class: never stubs. Accepted parameters: none.
     Version,
-    /// Doc or live-issue metadata: identity, type, title, status, every
-    /// frontmatter field as an ordered key/value list in source order,
-    /// and (for research-note docs) the category. Accepted parameters:
-    /// none.
+    /// Doc or live-issue metadata: identity, type, title, status, every frontmatter field as an ordered key/value list in source order, and (for research-note docs) the category. Accepted parameters: none.
     Meta,
-    /// One section's markdown by heading path (children included) over
-    /// the target's canonical text. Serves docs, live and archived
-    /// issues, and plain Markdown. Accepted parameters: `section`
-    /// (optional — an empty path reads the whole body).
+    /// One section's markdown by heading path (children included) over the target's canonical text. Serves docs, live and archived issues, and plain Markdown. Accepted parameters: section (optional — an empty path reads the whole body).
     Section,
-    /// The first GFM table of a section: header cells plus data rows.
-    /// Serves docs, live and archived issues, and plain Markdown.
-    /// Accepted parameters: `section` (required), `rows`.
+    /// The first GFM table of a section: header cells plus data rows. Serves docs, live and archived issues, and plain Markdown. Accepted parameters: section (required), rows.
     Table,
-    /// The auto `## Table of Contents` view — doc targets only (a
-    /// non-doc target has no auto-TOC subject). Accepted parameters:
-    /// none.
+    /// The auto ## Table of Contents view — doc targets only (a non-doc target has no auto-TOC subject). Accepted parameters: none.
     Toc,
     /// The link neighborhood view of one graph node: imported docs (docs-tree documents and files declared in the managed_paths register), live issues, and archived issues; a plain Markdown target is not served by this view. Accepted parameters: none.
     Links,
-    /// The link-integrity report of one file target (docs, issues,
-    /// plain Markdown; archived records reject). Accepted parameters:
-    /// none.
+    /// The link-integrity report of one file target (docs, issues, plain Markdown; archived records reject). Accepted parameters: none.
     Integrity,
-    /// The typed N-hop neighborhood of one target: depth-, edge-, and
-    /// direction-filtered, any resolvable target as the root. Accepted
-    /// parameters: `depth`, `edge`, `direction`.
+    /// The typed N-hop neighborhood of one target: depth-, edge-, and direction-filtered, any resolvable target as the root. Accepted parameters: depth, edge, direction.
     Neighbors,
-    /// The deterministic shortest typed path between two targets: `to`
-    /// names the other endpoint. Accepted parameters: `to` (required),
-    /// `edge`.
+    /// The deterministic shortest typed path between two targets: to names the other endpoint. Accepted parameters: to (required), edge.
     Path,
     /// The deterministic whole-vault overview: doc-type and issue-status counts, archive/orphan/dangling totals with orphan and dangling previews capped at 10, the top linked clusters capped at 10 with at most 10 members each and truncation flags when a preview or member list was capped, and the link-integrity summary. Whole-vault — target is ignored and every per-doc parameter is rejected loudly. Accepted parameters: none.
     Overview,
@@ -1471,11 +1441,13 @@ pub struct ReadViewOptions {
     /// section's table rows below the header; `None` returns every row
     /// (the retired whole-table shape). `table` only.
     pub rows: Option<(usize, usize)>,
-    /// The hop depth (`1..=3`); `neighbors` only. Defaults to 1.
+    /// The hop depth (1..=3); neighbors only. Defaults to 1.
     pub depth: Option<usize>,
-    /// The edge filter name (`all` | `wikilink` | `related` |
-    /// `supersedes` | `blocked_by` | `blocks`); `neighbors` and `path`
-    /// only. Defaults to `all`.
+    /// The edge filter name (all | wikilink | related | supersedes | blocked_by | blocks); neighbors and path only. Defaults to all.
+    #[expect(
+        clippy::doc_markdown,
+        reason = "model-facing schema text is plain prose with no markdown backticks"
+    )]
     pub edge: Option<String>,
     /// The direction (`both` | `in` | `out`); `neighbors` only.
     /// Defaults to `both`.
@@ -1919,7 +1891,7 @@ pub enum ReadViewError {
     /// A view-specific parameter misuse: a param outside its view, a
     /// bad data-row range, or a view aimed at a target kind it does not
     /// serve. Always loud, never a silent ignore.
-    #[error("read view `{view}`: {message}")]
+    #[error("read view {view}: {message}")]
     Invalid {
         /// The view the call named.
         view: ReadView,
@@ -5587,34 +5559,30 @@ pub fn kind_of(vault: &crate::vault::Vault, reference: &str) -> Result<TargetKin
 // Unified element listing
 // ---------------------------------------------------------------------------
 
-/// The view of an [`elements`] call: the `map` kind catalogue plus the
-/// six element kinds a target's body carries — code blocks, details
-/// blocks, links, wikilinks, related entries, and subtasks. The wire
-/// values are stable lowercase tags — renames are breaking changes.
-///
-/// Frontmatter is deliberately NOT an element kind: frontmatter reads
-/// absorb into the `read` tool's `meta` view, and the `supersedes` and
-/// dependency edges are read there (the edge lists) or through the
-/// `read` tool's graph views (typed edges).
+/// The view of an [elements] call: the map kind catalogue plus the six element kinds a target's body carries — code blocks, details blocks, links, wikilinks, related entries, and subtasks. The wire values are stable lowercase tags — renames are breaking changes. Frontmatter is deliberately NOT an element kind: frontmatter reads absorb into the read tool's meta view, and the supersedes and dependency edges are read there (the edge lists) or through the read tool's graph views (typed edges).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
+#[expect(
+    rustdoc::invalid_html_tags,
+    reason = "model-facing schema text is plain prose; angle-bracket examples are literal text"
+)]
 pub enum ElementView {
-    /// The target-scoped kind catalogue: the element kinds the resolved
-    /// target serves, each with its section scoping. Whole-entity,
-    /// windowless, and tiny: a positive `limit`/`offset` has no effect
-    /// on it, while `limit: 0` rejects loudly on every view.
+    /// The target-scoped kind catalogue: the element kinds the resolved target serves, each with its section scoping. Whole-entity, windowless, and tiny: a positive limit/offset has no effect on it, while limit: 0 rejects loudly on every view.
     Map,
     /// Fenced code blocks (docs only).
     Codeblock,
-    /// Top-level `<details>` blocks (docs only).
+    /// Top-level <details> blocks (docs only).
     Details,
     /// Markdown links of one section (docs only; section-scoped).
     Link,
     /// Wikilinks of one section (docs only; section-scoped).
     Wikilink,
-    /// `## Related` entries (docs AND issues).
+    /// ## Related entries (docs AND issues).
+    // A doc comment starting with `##` is parsed by schemars as a Markdown
+    // heading (a title, not a description); pin the plain-prose description.
+    #[schemars(title = "", description = "## Related entries (docs AND issues).")]
     Related,
-    /// The `## Subtasks` checklist (issues only).
+    /// The ## Subtasks checklist (issues only).
     Subtask,
 }
 
@@ -5823,7 +5791,7 @@ pub enum ElementsResult {
     Wikilink(ElementsListing),
     /// The `## Related` entries (docs AND issues).
     Related(ElementsListing),
-    /// The `## Subtasks` checklist (issues only).
+    /// The ## Subtasks checklist (issues only).
     Subtask(ElementsListing),
 }
 
@@ -5913,7 +5881,7 @@ pub enum ElementsError {
     /// The issue-side subtask kind was requested at a doc target.
     #[error(
         "subtask lists apply to issues; doc bodies have no subtask element — \
-         a doc has no managed `## Subtasks` checklist"
+         a doc has no managed ## Subtasks checklist"
     )]
     SubtaskOnDoc,
     /// A non-empty `section` was passed for a whole-entity view.
@@ -6104,21 +6072,21 @@ fn finish_window(
     })
 }
 
-/// The op of a [`comments`] call: enumerate the thread, fetch one comment
-/// by id, append a comment, or replace an existing comment's body.
+/// The op of a [comments] call: enumerate the thread, fetch one comment by id, append a comment, or replace an existing comment's body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[expect(
+    clippy::doc_markdown,
+    reason = "model-facing schema text is plain prose with no markdown backticks"
+)]
 pub enum CommentOp {
     /// Enumerate the target's comment thread.
     List,
-    /// Fetch one comment by id (a top-level comment with its reply
-    /// subtree, or a reply on its own).
+    /// Fetch one comment by id (a top-level comment with its reply subtree, or a reply on its own).
     Show,
-    /// Append a comment (or, with `reply_to`, a reply nested under an
-    /// existing top-level comment).
+    /// Append a comment (or, with reply_to, a reply nested under an existing top-level comment).
     Add,
-    /// Replace an existing comment's body (id, author, and creation time
-    /// preserved).
+    /// Replace an existing comment's body (id, author, and creation time preserved).
     Update,
 }
 
@@ -6244,7 +6212,7 @@ pub enum CommentsError {
     #[error(transparent)]
     Comment(#[from] crate::comment::CommentError),
     /// The selected comment id named no comment in the thread.
-    #[error("comment id `{id}` not found on {target} — the thread has {count} comment(s): {known}")]
+    #[error("comment id {id} not found on {target} — the thread has {count} comment(s): {known}")]
     CommentNotFound {
         /// The caller-facing target reference.
         target: String,
@@ -6263,7 +6231,7 @@ pub enum CommentsError {
     #[error(transparent)]
     Paginate(#[from] PaginateError),
     /// A required argument for the chosen op is missing.
-    #[error("comments op `{op}`: {message}")]
+    #[error("comments op {op}: {message}")]
     Missing {
         /// The op that was named.
         op: &'static str,

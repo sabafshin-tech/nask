@@ -220,7 +220,7 @@ Options:
       --item <ITEM>
           Item text (single line; must not be empty)
       --bullet <BULLET>
-          List marker: `-`, `*`, `+`, or a numbered marker like `1.` (default `-`) [default: -]
+          List marker: -, *, +, or a numbered marker like 1. (default -) [default: -]
   -h, --help
           Print help
   -V, --version
@@ -256,7 +256,7 @@ Options:
       --kind <KIND>
           Callout kind: NOTE, TIP, WARNING, DANGER (case-insensitive)
       --text <TEXT>
-          Callout text (may span lines; blank lines become a bare `>`)
+          Callout text (may span lines; blank lines become a bare >)
   -h, --help
           Print help
   -V, --version
@@ -417,7 +417,7 @@ Options:
           token the write proceeds safely on its own; if you supply one it is still enforced, so a
           stale token is rejected loudly
       --index <INDEX>
-          Insert before block `index` (1-based); omitted appends at the end
+          Insert before block index (1-based); omitted appends at the end
       --summary <SUMMARY>
           Summary text (single line; must not be empty)
       --content <CONTENT>

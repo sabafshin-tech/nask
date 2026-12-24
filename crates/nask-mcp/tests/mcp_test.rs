@@ -12031,12 +12031,12 @@ async fn validate_reports_strict_block_findings() -> anyhow::Result<()> {
 #[tokio::test]
 async fn instructions_carry_locked_directives_on_initialize_and_discover() -> anyhow::Result<()> {
     let expected = nask_core::resources::INSTRUCTIONS.trim();
-    // 665 CHARACTERS (the locked directive set; the size pin catches
+    // 661 CHARACTERS (the locked directive set; the size pin catches
     // text drift).
     assert_eq!(
         expected.chars().count(),
-        665,
-        "the locked 665-char directive"
+        661,
+        "the locked 661-char directive"
     );
     for fragment in [
         "closes from in_progress only",
@@ -24264,11 +24264,11 @@ async fn comments_tool_expect_version_description_states_the_op_aware_contract()
         .expect("expect_version description");
     let flat = description.replace('\n', " ");
     assert!(
-        flat.contains("required on `update`"),
+        flat.contains("required on update"),
         "the description must state that `update` requires the token: {description}"
     );
     assert!(
-        flat.contains("Optional on `add`"),
+        flat.contains("Optional on add"),
         "the description must state the relaxed `add` class: {description}"
     );
     assert!(

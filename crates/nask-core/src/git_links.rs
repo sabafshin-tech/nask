@@ -61,10 +61,10 @@ pub enum GitLinksError {
     /// `git_links:` config block's job (`prefixes`, `case_insensitive`,
     /// `max_commits`).
     #[error(
-        "git issue linking requires a git repository (it walks commit history) — run `git init` \
+        "git issue linking requires a git repository (it walks commit history) — run git init \
          at or above {search} to enable it, or rely on the degraded mode: the rest of the vault \
          works without git and close-time linked-commits capture is skipped. Matching is \
-         configured by the `git_links:` block in .nask/nask.yaml"
+         configured by the git_links: block in .nask/nask.yaml"
     )]
     NotARepository {
         /// The directory where git discovery started (the vault root).

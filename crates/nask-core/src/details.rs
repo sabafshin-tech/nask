@@ -192,7 +192,7 @@ pub enum DetailsError {
     /// break the folded-tail contract; the dedicated tools are the only
     /// mutation path.
     #[error(
-        "cannot modify details block {index}: it wraps the tool-managed `{section}` section \
+        "cannot modify details block {index}: it wraps the tool-managed {section} section \
          (use the dedicated nask {tool} tools instead)"
     )]
     ProtectedTail {

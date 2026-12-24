@@ -5,8 +5,8 @@
   "tfidf_note": "cosine over tf*ln(N/df)",
   "bill_note": "UTF-8 bytes of compact serde_json of the full tool-record array (authoritative); tokens_est = ceil(bytes/4) labeled approximation",
   "tool_count": 23,
-  "bill_bytes": 83808,
-  "tokens_est_ceiled": 20952,
+  "bill_bytes": 82416,
+  "tokens_est_ceiled": 20604,
   "tools": [
     {
       "name": "archive_hydrate",
@@ -2316,7 +2316,7 @@
       {
         "uri": "nask://config/reference",
         "name": "Configuration reference",
-        "description_bytes": 163,
+        "description_bytes": 161,
         "served_bytes": 12040
       },
       {

@@ -81,7 +81,7 @@ pub enum NaskServerError {
     /// from a terminal) and keeps `nask init` for terminals.
     #[error(
         "no nask vault found at or above {0} — desktop launchers: set NASK_VAULT to the vault \
-         path; terminals: run `nask init` first"
+         path; terminals: run nask init first"
     )]
     NoVault(PathBuf),
     /// `NASK_VAULT` is set but points at no vault. The desktop-fix
@@ -90,7 +90,7 @@ pub enum NaskServerError {
     /// (fix the var, or unset it and init).
     #[error(
         "NASK_VAULT is set to {0}, but no nask vault was found at or above it — fix NASK_VAULT \
-         to a vault path, or unset it and run `nask init` first"
+         to a vault path, or unset it and run nask init first"
     )]
     NoVaultEnv(PathBuf),
     /// I/O failure while discovering the vault.

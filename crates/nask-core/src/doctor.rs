@@ -189,8 +189,8 @@ pub struct DoctorRun {
 pub enum DoctorError {
     /// Paths were combined with a vault-level `--only` area.
     #[error(
-        "cannot combine paths with the vault-level `--only` area `{area}`: paths select the \
-         document scope (`--only sections`)"
+        "cannot combine paths with the vault-level --only area {area}: paths select the \
+         document scope (--only sections)"
     )]
     PathsWithVaultArea {
         /// The offending area's wire name.
@@ -227,7 +227,7 @@ pub enum DoctorError {
     #[error(transparent)]
     Ids(#[from] crate::ids::IdsError),
     /// A document carries no frontmatter `type` to resolve its manifest.
-    #[error("missing `type` in the document frontmatter")]
+    #[error("missing type in the document frontmatter")]
     MissingType,
     /// A repair addresses a path the vault's `managed_paths:` register
     /// declares. The register is repository-authored and the repair is

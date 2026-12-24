@@ -123,7 +123,7 @@ impl ServerHandler for NaskServer {
             // gating state for machine consumers.
             return Err(McpError::invalid_params(
                 format!(
-                    "tool `{}` is disabled by the vault's tools config; \
+                    "tool {} is disabled by the vault's tools config; \
                      remove the gate in .nask/nask.yaml to enable it",
                     request.name
                 ),

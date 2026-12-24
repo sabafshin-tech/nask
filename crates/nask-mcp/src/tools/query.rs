@@ -75,7 +75,7 @@ impl NaskServer {
                 .map_err(crate::tools::ToolError::rejection)?
                 .ok_or_else(|| {
                     crate::tools::ToolError::rejection(
-                        "index is not built (run `nask vault index rebuild`)",
+                        "index is not built (run nask vault index rebuild)",
                     )
                 })?;
 
@@ -149,10 +149,7 @@ impl NaskServer {
     }
 }
 
-/// Which part of the vault the `search` tool queries: `all` (the
-/// default) covers docs and issues together, `docs` covers docs only,
-/// `issues` covers issues only. The three values are stable wire
-/// identifiers — renames are breaking changes.
+/// Which part of the vault the search tool queries: all (the default) covers docs and issues together, docs covers docs only, issues covers issues only. The three values are stable wire identifiers — renames are breaking changes.
 //
 // The enum values are LOAD-BEARING internally — the surface-eval
 // harness extracts them as the scope-route discriminators (the
@@ -185,16 +182,17 @@ pub enum SearchScope {
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SearchArgs {
-    /// Query DSL string (grammar reference: the `nask://reference/query-dsl`
-    /// resource). Empty matches everything in scope.
+    /// Query DSL string (grammar reference: the nask://reference/query-dsl resource). Empty matches everything in scope.
     #[serde(default)]
+    #[expect(
+        clippy::doc_markdown,
+        reason = "model-facing schema text is plain prose with no markdown backticks"
+    )]
     pub query: String,
-    /// Corpus to search: `all` (default; docs + issues), `docs` (docs
-    /// only), or `issues` (issues only).
+    /// Corpus to search: all (default; docs + issues), docs (docs only), or issues (issues only).
     #[serde(default)]
     pub scope: SearchScope,
-    /// Maximum number of results (default 20; 0 is rejected loudly —
-    /// a zero-size page is an error, never an unbounded or empty run).
+    /// Maximum number of results (default 20; 0 is rejected loudly — a zero-size page is an error, never an unbounded or empty run).
     #[serde(default = "default_query_limit")]
     pub limit: usize,
 }

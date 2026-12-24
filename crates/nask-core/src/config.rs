@@ -42,7 +42,7 @@ pub enum ConfigError {
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     /// The key is not a dotted path.
-    #[error("invalid config key {key:?}: keys are dotted paths, e.g. `index.auto`")]
+    #[error("invalid config key {key:?}: keys are dotted paths, e.g. index.auto")]
     InvalidKey {
         /// The rejected key.
         key: String,
