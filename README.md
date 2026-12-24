@@ -111,11 +111,38 @@ I built nask because I wanted one place for my notes and my work, and I wanted t
 
 ## Quick start
 
-Build the binary from a checkout (Rust 1.98 or newer):
+Download the archive for your platform from the [releases page](https://github.com/sabafshin-tech/nask/releases) (`nask-<target>.tar.gz` or `nask-<target>.zip`), verify it against the matching `.sha256` checksum file, and put the `nask` binary on your `PATH`.
+
+Install the release artifact with [mise](https://mise.jdx.dev/) instead:
 
 ```console
-cargo install --path crates/nask-cli
+mise use -g "github:sabafshin-tech/nask[prerelease=true]@latest"
 ```
+
+mise writes `version = "latest"` and `prerelease = "true"`, so it follows future releases; once a stable release exists, `latest` resolves to it. In a project `mise.toml`, the equivalent form is:
+
+```toml
+[tools]
+"github:sabafshin-tech/nask" = { version = "latest", prerelease = true }
+```
+
+Then run `mise install` to install it.
+
+Or install it with [ubi](https://github.com/houseabsolute/ubi):
+
+```console
+ubi --project sabafshin-tech/nask --exe nask
+```
+
+While only prerelease tags exist, pass `--tag <tag>` with the tag shown on the releases page instead: ubi's default latest lookup calls GitHub `/releases/latest`, which returns a 404 while only prereleases exist.
+
+Build from a checkout instead (Rust 1.98 or newer):
+
+```console
+cargo build --release --locked -p nask
+```
+
+The binary is built at `target/release/nask`.
 
 Create a vault and put something in it:
 
