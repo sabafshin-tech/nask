@@ -44,8 +44,8 @@ Options:
           (`./foo.md`, `../family/foo.md`). The written link uses the canonical source-relative
           form; self-links are rejected
       --related
-          Add to the `## Related` section instead (created at the end of the doc when missing);
-          mutually exclusive with `path`
+          Add to the ## Related section instead (created at the end of the doc when missing);
+          mutually exclusive with path
   -h, --help
           Print help
   -V, --version

@@ -91,7 +91,7 @@ fn freshness_classifies_missing_then_fresh_and_hints_name_reindex() {
     assert!(
         reindex::reindex_hint(reindex::IndexFreshness::Missing)
             .unwrap()
-            .contains("`nask vault index rebuild`"),
+            .contains("nask vault index rebuild"),
         "the missing hint must name the reindex verb (B3 umbrella path)"
     );
 
@@ -101,7 +101,7 @@ fn freshness_classifies_missing_then_fresh_and_hints_name_reindex() {
     assert!(reindex::reindex_hint(reindex::IndexFreshness::Fresh).is_none());
     let stale_hint = reindex::reindex_hint(reindex::IndexFreshness::Stale).unwrap();
     assert!(
-        stale_hint.contains("`nask vault index rebuild`"),
+        stale_hint.contains("nask vault index rebuild"),
         "{stale_hint}"
     );
     assert!(!stale_hint.contains("doctor"), "{stale_hint}");
@@ -123,7 +123,7 @@ fn freshness_classifies_a_corrupt_index_as_unreadable_and_reindex_repairs_it() {
     assert!(
         reindex::reindex_hint(reindex::IndexFreshness::Unreadable)
             .unwrap()
-            .contains("`nask vault index rebuild`"),
+            .contains("nask vault index rebuild"),
         "the unreadable hint must name the reindex verb"
     );
 

@@ -39,13 +39,20 @@ use crate::vault::Vault;
 
 const FRONTMATTER_RESERVED_SUGGESTION: &str = "choose an unreserved field name (id/type/title and the auto fields are managed); ids are tool-generated";
 
-/// One folded element operation of a unified edit batch.
-///
-/// Internally tagged (`"op": <name>`); variant structs are the wire
-/// shapes the golden schema freezes. Adding a family's ops means adding
-/// variants HERE plus their executor arm in the unified seam — never a
-/// second tool.
+/// One folded element operation of a unified edit batch. Internally tagged ("op": <name>); variant structs are the wire shapes the golden schema freezes. Adding a family's ops means adding variants HERE plus their executor arm in the unified seam — never a second tool.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "model-facing schema text is plain prose with no markdown backticks"
+)]
+#[expect(
+    rustdoc::broken_intra_doc_links,
+    reason = "model-facing schema text is plain prose; bracket examples are literal text"
+)]
+#[expect(
+    rustdoc::invalid_html_tags,
+    reason = "model-facing schema text is plain prose; angle-bracket examples are literal text"
+)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ElementOp {
     /// Set one frontmatter field of a doc.
@@ -54,24 +61,21 @@ pub enum ElementOp {
     FrontmatterSetJson(FrontmatterSetJsonOp),
     /// Remove one frontmatter field of a doc.
     FrontmatterRemove(FrontmatterRemoveOp),
-    /// Relocate a research-note doc into another category directory
-    /// (frontmatter + directory placement, atomic).
+    /// Relocate a research-note doc into another category directory (frontmatter + directory placement, atomic).
     CategorySet(CategorySetOp),
-    /// Add a markdown link to the target section, or to the `## Related`
-    /// section when `related` is set (mutually exclusive with `path`).
+    /// Add a markdown link to the target section, or to the ## Related section when related is set (mutually exclusive with path).
     LinkAdd(LinkAddOp),
     /// Replace the label and/or uri of a markdown link by index.
     LinkEdit(LinkEditOp),
     /// Remove a markdown link by index.
     LinkRemove(LinkRemoveOp),
-    /// Add a `[[target]]` wikilink to the target section.
+    /// Add a [[target]] wikilink to the target section.
     WikilinkAdd(WikilinkAddOp),
     /// Replace the target and/or alias of a wikilink by index.
     WikilinkEdit(WikilinkEditOp),
     /// Remove a wikilink by index.
     WikilinkRemove(WikilinkRemoveOp),
-    /// Insert a new section after the section named by `path` (or at
-    /// the end of the target's body with `position: "end"`).
+    /// Insert a new section after the section named by path (or at the end of the target's body with position: "end").
     SectionAdd(SectionAddOp),
     /// Move a section (with its children) so it follows another section.
     SectionMove(SectionMoveOp),
@@ -83,46 +87,31 @@ pub enum ElementOp {
     TableInsertColumn(TableInsertColumnOp),
     /// Append a list item to the last list of the target section.
     ItemAdd(ItemAddOp),
-    /// Append a `> [!KIND]` callout at the end of the target section.
+    /// Append a > [!KIND] callout at the end of the target section.
     CalloutAdd(CalloutAddOp),
-    /// Add a fenced code block to the target's body (the MD040 language
-    /// rule applies).
+    /// Add a fenced code block to the target's body (the MD040 language rule applies).
     CodeblockAdd(CodeblockAddOp),
     /// Replace the language and/or content of a fenced code block.
     CodeblockEdit(CodeblockEditOp),
     /// Remove a fenced code block by index.
     CodeblockRemove(CodeblockRemoveOp),
-    /// Add a collapsible `<details>` block to the target's body.
+    /// Add a collapsible <details> block to the target's body.
     DetailsAdd(DetailsAddOp),
     /// Replace the summary and/or content of a details block.
     DetailsEdit(DetailsEditOp),
     /// Remove a details block by index.
     DetailsRemove(DetailsRemoveOp),
-    /// Append a `## Related` entry to the batch target's body — a doc OR
-    /// an issue. The related-target trio grammar (exactly one of
-    /// `issue` / `doc` / `uri`) is enforced at one constructor site.
+    /// Append a ## Related entry to the batch target's body — a doc OR an issue. The related-target trio grammar (exactly one of issue / doc / uri) is enforced at one constructor site.
     RelatedAdd(RelatedAddOp),
-    /// Remove every `## Related` entry of the given kind matching the
-    /// trio target from the batch target's body (doc or issue). An
-    /// entry is its list item: a matched item's whole line is removed —
-    /// every link the item carries and any trailing annotation go with
-    /// it, so a multi-link or annotated item is never left mangled.
+    /// Remove every ## Related entry of the given kind matching the trio target from the batch target's body (doc or issue). An entry is its list item: a matched item's whole line is removed — every link the item carries and any trailing annotation go with it, so a multi-link or annotated item is never left mangled.
     RelatedRemove(RelatedRemoveOp),
-    /// Add a `supersedes` edge to the batch target's frontmatter and
-    /// keep the target's inverse `superseded_by` in sync (two entities
-    /// written — the op runs ALONE in its batch).
+    /// Add a supersedes edge to the batch target's frontmatter and keep the target's inverse superseded_by in sync (two entities written — the op runs ALONE in its batch).
     SupersedesAdd(SupersedesAddOp),
-    /// Remove a `supersedes` edge from the batch target's frontmatter
-    /// (and the target's inverse list when it still resolves). Runs
-    /// ALONE like `supersedes_add`.
+    /// Remove a supersedes edge from the batch target's frontmatter (and the target's inverse list when it still resolves). Runs ALONE like supersedes_add.
     SupersedesRemove(SupersedesRemoveOp),
-    /// Add a `blocked_by` edge to the batch target issue's frontmatter
-    /// and keep the target's inverse `blocks` in sync (two entities
-    /// written — the op runs ALONE in its batch; issues only).
+    /// Add a blocked_by edge to the batch target issue's frontmatter and keep the target's inverse blocks in sync (two entities written — the op runs ALONE in its batch; issues only).
     DepsAdd(DepsAddOp),
-    /// Remove a `blocked_by` edge from the batch target issue's
-    /// frontmatter (and the target's inverse `blocks` when it still
-    /// resolves). Runs ALONE like `deps_add`.
+    /// Remove a blocked_by edge from the batch target issue's frontmatter (and the target's inverse blocks when it still resolves). Runs ALONE like deps_add.
     DepsRemove(DepsRemoveOp),
     /// Append a comment (or nested reply) to the target's managed
     /// `## Comments` — a doc body section OR an issue's struct-threaded
@@ -139,16 +128,11 @@ pub enum ElementOp {
     /// owns the write.
     #[serde(skip_serializing, skip_deserializing)]
     CommentUpdate(CommentUpdateOp),
-    /// Insert line(s) after (or, with `before`, before) a target line
-    /// of the batch target's text — doc or issue. The address is
-    /// resolved tolerantly against a fresh snapshot, so the op runs
-    /// ALONE in its batch.
+    /// Insert line(s) after (or, with before, before) a target line of the batch target's text — doc or issue. The address is resolved tolerantly against a fresh snapshot, so the op runs ALONE in its batch.
     LineInsert(LineInsertOp),
-    /// Replace the full content of a target line (doc or issue).
-    /// Runs ALONE like `line_insert`.
+    /// Replace the full content of a target line (doc or issue). Runs ALONE like line_insert.
     LineReplace(LineReplaceOp),
-    /// Remove a target line entirely (doc or issue). Runs ALONE like
-    /// `line_insert`.
+    /// Remove a target line entirely (doc or issue). Runs ALONE like line_insert.
     LineRemove(LineRemoveOp),
 }
 
@@ -160,10 +144,7 @@ pub enum ElementOp {
 pub struct FrontmatterSetOp {
     /// Frontmatter field name.
     pub field: String,
-    /// The value, parsed as YAML — flow scalars, lists, and maps
-    /// (`[a, b]` stores a list, `3` stores a number). Values that parse
-    /// to null only because they are comments (`# hash`) are stored as
-    /// strings.
+    /// The value, parsed as YAML — flow scalars, lists, and maps ([a, b] stores a list, 3 stores a number). Values that parse to null only because they are comments (# hash) are stored as strings.
     pub value: String,
     /// Store the value verbatim as a scalar string (no YAML parsing).
     #[serde(default)]
@@ -175,9 +156,7 @@ pub struct FrontmatterSetOp {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FrontmatterSetJsonOp {
-    /// A JSON object merged into the frontmatter (converted to YAML via
-    /// serde — no hand-rolled conversion; nested objects become nested
-    /// mappings).
+    /// A JSON object merged into the frontmatter (converted to YAML via serde — no hand-rolled conversion; nested objects become nested mappings).
     pub json: String,
 }
 
@@ -195,8 +174,7 @@ pub struct FrontmatterRemoveOp {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CategorySetOp {
-    /// The category subdir under docs/research/ — one safe path segment
-    /// (no whitespace, separators, `..`, or leading dot).
+    /// The category subdir under docs/research/ — one safe path segment (no whitespace, separators, .., or leading dot).
     pub category: String,
 }
 
@@ -209,14 +187,9 @@ pub struct CategorySetOp {
 pub struct LinkAddOp {
     /// Link label (single line, no brackets).
     pub label: String,
-    /// Link destination: an `http(s)://` URL or a path that resolves to
-    /// an existing doc — a vault-root-relative path like `docs/foo.md`,
-    /// or the canonical source-relative form (`./foo.md`,
-    /// `../family/foo.md`). The written link uses the canonical
-    /// source-relative form; self-links are rejected.
+    /// Link destination: an http(s):// URL or a path that resolves to an existing doc — a vault-root-relative path like docs/foo.md, or the canonical source-relative form (./foo.md, ../family/foo.md). The written link uses the canonical source-relative form; self-links are rejected.
     pub uri: String,
-    /// Add to the `## Related` section instead (created at the end of
-    /// the doc when missing); mutually exclusive with `path`.
+    /// Add to the ## Related section instead (created at the end of the doc when missing); mutually exclusive with path.
     #[serde(default)]
     pub related: Option<bool>,
     /// Heading path segments of the target section.
@@ -233,9 +206,12 @@ pub struct LinkEditOp {
     /// New label; omitted keeps the current one.
     #[serde(default)]
     pub label: Option<String>,
-    /// New uri (validated like `link_add`; written in the canonical
-    /// source-relative form); omitted keeps the current one.
+    /// New uri (validated like link_add; written in the canonical source-relative form); omitted keeps the current one.
     #[serde(default)]
+    #[expect(
+        clippy::doc_markdown,
+        reason = "model-facing schema text is plain prose with no markdown backticks"
+    )]
     pub uri: Option<String>,
     /// Heading path segments of the target section.
     #[serde(default)]
@@ -258,9 +234,7 @@ pub struct LinkRemoveOp {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WikilinkAddOp {
-    /// Link target (must resolve to a doc or issue in the vault, exact
-    /// path or stem match, or a closed-archived issue id; self-links
-    /// are rejected).
+    /// Link target (must resolve to a doc or issue in the vault, exact path or stem match, or a closed-archived issue id; self-links are rejected).
     pub target: String,
     /// Optional alias shown in place of the target.
     #[serde(default)]
@@ -277,12 +251,14 @@ pub struct WikilinkAddOp {
 pub struct WikilinkEditOp {
     /// 1-based wikilink index within the section.
     pub index: usize,
-    /// New target (validated like `wikilink_add`); omitted keeps the
-    /// current one.
+    /// New target (validated like wikilink_add); omitted keeps the current one.
     #[serde(default)]
+    #[expect(
+        clippy::doc_markdown,
+        reason = "model-facing schema text is plain prose with no markdown backticks"
+    )]
     pub target: Option<String>,
-    /// New alias; an empty value clears the alias; omitted keeps the
-    /// current one.
+    /// New alias; an empty value clears the alias; omitted keeps the current one.
     #[serde(default)]
     pub alias: Option<String>,
     /// Heading path segments of the target section.
@@ -310,18 +286,12 @@ pub struct WikilinkRemoveOp {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SectionAddOp {
-    /// Section content: must contain a heading; the level of its first
-    /// heading is normalized to the derived level.
+    /// Section content: must contain a heading; the level of its first heading is normalized to the derived level.
     pub content: String,
-    /// Where to insert: `after` the section named by `path` (default;
-    /// errors when the path resolves to nothing) or `end` of the
-    /// document. At `end` the section is a sibling of the last H2+
-    /// content section (level matches it; falls back to level 2 with no
-    /// H2+ section) and lands before the managed History/Comments tail.
+    /// Where to insert: after the section named by path (default; errors when the path resolves to nothing) or end of the document. At end the section is a sibling of the last H2+ content section (level matches it; falls back to level 2 with no H2+ section) and lands before the managed History/Comments tail.
     #[serde(default)]
     pub position: Option<String>,
-    /// Heading path segments of the section to insert after (required
-    /// with `after`; errors when the path resolves to nothing).
+    /// Heading path segments of the section to insert after (required with after; errors when the path resolves to nothing).
     #[serde(default)]
     pub path: Vec<String>,
 }
@@ -344,8 +314,7 @@ pub struct SectionMoveOp {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SectionDeleteOp {
-    /// Heading path segments of the section to delete (with its
-    /// children).
+    /// Heading path segments of the section to delete (with its children).
     #[serde(default)]
     pub path: Vec<String>,
 }
@@ -355,11 +324,9 @@ pub struct SectionDeleteOp {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TableInsertRowOp {
-    /// One cell per column (the table's column count); the row is
-    /// appended after the last data row.
+    /// One cell per column (the table's column count); the row is appended after the last data row.
     pub row: Vec<String>,
-    /// Heading path segments of the section containing the table
-    /// (required — the op is section-scoped).
+    /// Heading path segments of the section containing the table (required — the op is section-scoped).
     pub path: Vec<String>,
 }
 
@@ -373,8 +340,7 @@ pub struct TableInsertColumnOp {
     /// Exactly one cell per existing data row.
     #[serde(default)]
     pub values: Vec<String>,
-    /// Heading path segments of the section containing the table
-    /// (required — the op is section-scoped).
+    /// Heading path segments of the section containing the table (required — the op is section-scoped).
     pub path: Vec<String>,
 }
 
@@ -384,12 +350,10 @@ pub struct TableInsertColumnOp {
 pub struct ItemAddOp {
     /// Item text (single line; must not be empty).
     pub item: String,
-    /// List marker: `-`, `*`, `+`, or a numbered marker like `1.`
-    /// (default `-`).
+    /// List marker: -, *, +, or a numbered marker like 1. (default -).
     #[serde(default)]
     pub bullet: Option<String>,
-    /// Heading path segments of the target section (required — the op
-    /// is section-scoped).
+    /// Heading path segments of the target section (required — the op is section-scoped).
     pub path: Vec<String>,
 }
 
@@ -400,10 +364,9 @@ pub struct ItemAddOp {
 pub struct CalloutAddOp {
     /// Callout kind: NOTE, TIP, WARNING, DANGER (case-insensitive).
     pub kind: String,
-    /// Callout text (may span lines; blank lines become a bare `>`).
+    /// Callout text (may span lines; blank lines become a bare >).
     pub text: String,
-    /// Heading path segments of the target section (required — the op
-    /// is section-scoped).
+    /// Heading path segments of the target section (required — the op is section-scoped).
     pub path: Vec<String>,
 }
 
@@ -414,20 +377,19 @@ pub struct CalloutAddOp {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CodeblockAddOp {
-    /// Insert before block `index` (1-based); omitted appends at the
-    /// end. Mutually exclusive with `path`.
+    /// Insert before block index (1-based); omitted appends at the end. Mutually exclusive with path.
     #[serde(default)]
     pub index: Option<usize>,
-    /// Block language from the curated list — REQUIRED (MD040); the
-    /// list is enumerated at `nask://reference/op`.
+    /// Block language from the curated list — REQUIRED (MD040); the list is enumerated at nask://reference/op.
     #[serde(default)]
+    #[expect(
+        clippy::doc_markdown,
+        reason = "model-facing schema text is plain prose with no markdown backticks"
+    )]
     pub lang: Option<String>,
     /// Block content (free text; may be empty).
     pub content: String,
-    /// Root-anchored heading path of the section to receive the block:
-    /// the block lands at the end of that section, clamped against the
-    /// managed History/Comments tail. Omit to keep the document-end /
-    /// `index` behaviors. Mutually exclusive with `index`.
+    /// Root-anchored heading path of the section to receive the block: the block lands at the end of that section, clamped against the managed History/Comments tail. Omit to keep the document-end / index behaviors. Mutually exclusive with index.
     #[serde(default)]
     pub path: Vec<String>,
 }
@@ -439,9 +401,12 @@ pub struct CodeblockAddOp {
 pub struct CodeblockEditOp {
     /// 1-based block index.
     pub index: usize,
-    /// New language from the curated list (when omitted, guessed from
-    /// the new content); the list is enumerated at `nask://reference/op`.
+    /// New language from the curated list (when omitted, guessed from the new content); the list is enumerated at nask://reference/op.
     #[serde(default)]
+    #[expect(
+        clippy::doc_markdown,
+        reason = "model-facing schema text is plain prose with no markdown backticks"
+    )]
     pub lang: Option<String>,
     /// New block content (when omitted, the current content is kept).
     #[serde(default)]
@@ -462,8 +427,7 @@ pub struct CodeblockRemoveOp {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DetailsAddOp {
-    /// Insert before block `index` (1-based); omitted appends at the
-    /// end.
+    /// Insert before block index (1-based); omitted appends at the end.
     #[serde(default)]
     pub index: Option<usize>,
     /// Summary text (single line; must not be empty).
@@ -479,8 +443,7 @@ pub struct DetailsAddOp {
 pub struct DetailsEditOp {
     /// 1-based block index.
     pub index: usize,
-    /// New summary (an empty string removes the summary; when omitted,
-    /// the current summary is kept).
+    /// New summary (an empty string removes the summary; when omitted, the current summary is kept).
     #[serde(default)]
     pub summary: Option<String>,
     /// New content (when omitted, the current content is kept).
@@ -505,20 +468,24 @@ pub struct DetailsRemoveOp {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RelatedAddOp {
-    /// Issue id (PREFIX-xxxx): written as `[[PREFIX-xxxx]]` — live or
-    /// closed-archived issues resolve; deleted issues are rejected.
+    /// Issue id (PREFIX-xxxx): written as [[PREFIX-xxxx]] — live or closed-archived issues resolve; deleted issues are rejected.
     #[serde(default)]
     pub issue: Option<String>,
-    /// Vault-root-relative `docs/...` path (the source-relative form is
-    /// accepted too): written as `[label](path)` in the canonical
-    /// source-relative form (must resolve; no self-links).
+    /// Vault-root-relative docs/... path (the source-relative form is accepted too): written as [label](path) in the canonical source-relative form (must resolve; no self-links).
     #[serde(default)]
+    #[expect(
+        rustdoc::broken_intra_doc_links,
+        reason = "model-facing schema text is plain prose; bracket examples are literal text"
+    )]
     pub doc: Option<String>,
-    /// External `http(s)://` url: written as `[label](url)`.
+    /// External http(s):// url: written as [label](url).
     #[serde(default)]
+    #[expect(
+        rustdoc::broken_intra_doc_links,
+        reason = "model-facing schema text is plain prose; bracket examples are literal text"
+    )]
     pub uri: Option<String>,
-    /// Entry label (the wikilink alias for `issue`); defaults to the
-    /// target doc's title (`doc`) or the uri (`uri`).
+    /// Entry label (the wikilink alias for issue); defaults to the target doc's title (doc) or the uri (uri).
     #[serde(default)]
     pub label: Option<String>,
 }
@@ -529,14 +496,13 @@ pub struct RelatedAddOp {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RelatedRemoveOp {
-    /// Issue id (matches `[[PREFIX-xxxx]]` wikilink entries).
+    /// Issue id (matches [[PREFIX-xxxx]] wikilink entries).
     #[serde(default)]
     pub issue: Option<String>,
-    /// Vault-root-relative `docs/...` path (matches link entries
-    /// written in either the vault-root or the source-relative form).
+    /// Vault-root-relative docs/... path (matches link entries written in either the vault-root or the source-relative form).
     #[serde(default)]
     pub doc: Option<String>,
-    /// External `http(s)://` url (matches link entries).
+    /// External http(s):// url (matches link entries).
     #[serde(default)]
     pub uri: Option<String>,
 }
@@ -610,22 +576,17 @@ pub struct CommentUpdateOp {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, clap::Args)]
 #[serde(deny_unknown_fields)]
 pub struct LineInsertOp {
-    /// Unique anchor substring of the target line (alternative to
-    /// `line`). An anchor matching nothing or several lines is a loud
-    /// error; the ambiguity error lists the candidates.
+    /// Unique anchor substring of the target line (alternative to line). An anchor matching nothing or several lines is a loud error; the ambiguity error lists the candidates.
     #[serde(default)]
     #[arg(long)]
     pub anchor: Option<String>,
-    /// 1-based line number of the target line (alternative to `anchor`;
-    /// when both are given they must resolve to the same line).
+    /// 1-based line number of the target line (alternative to anchor; when both are given they must resolve to the same line).
     #[serde(default)]
     #[arg(long)]
     pub line: Option<usize>,
-    /// The new line content (multi-line allowed; a trailing newline is
-    /// not doubled).
+    /// The new line content (multi-line allowed; a trailing newline is not doubled).
     pub content: String,
-    /// Insert before the target line instead of after it (default
-    /// false).
+    /// Insert before the target line instead of after it (default false).
     #[serde(default)]
     #[arg(long)]
     pub before: bool,
@@ -637,18 +598,15 @@ pub struct LineInsertOp {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, clap::Args)]
 #[serde(deny_unknown_fields)]
 pub struct LineReplaceOp {
-    /// Unique anchor substring of the target line (alternative to
-    /// `line`).
+    /// Unique anchor substring of the target line (alternative to line).
     #[serde(default)]
     #[arg(long)]
     pub anchor: Option<String>,
-    /// 1-based line number of the target line (alternative to `anchor`;
-    /// when both are given they must resolve to the same line).
+    /// 1-based line number of the target line (alternative to anchor; when both are given they must resolve to the same line).
     #[serde(default)]
     #[arg(long)]
     pub line: Option<usize>,
-    /// The new line content (multi-line allowed; a trailing newline is
-    /// not doubled).
+    /// The new line content (multi-line allowed; a trailing newline is not doubled).
     pub content: String,
 }
 
@@ -658,13 +616,11 @@ pub struct LineReplaceOp {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, clap::Args)]
 #[serde(deny_unknown_fields)]
 pub struct LineRemoveOp {
-    /// Unique anchor substring of the target line (alternative to
-    /// `line`).
+    /// Unique anchor substring of the target line (alternative to line).
     #[serde(default)]
     #[arg(long)]
     pub anchor: Option<String>,
-    /// 1-based line number of the target line (alternative to `anchor`;
-    /// when both are given they must resolve to the same line).
+    /// 1-based line number of the target line (alternative to anchor; when both are given they must resolve to the same line).
     #[serde(default)]
     #[arg(long)]
     pub line: Option<usize>,
@@ -1056,7 +1012,7 @@ fn codeblock_suggestion(error: &crate::codeblock::CodeBlockError) -> String {
                 .to_string()
         }
         CodeBlockError::InvalidLang { .. } => {
-            "pick a language from the curated list — `text` for plain code with \
+            "pick a language from the curated list — text for plain code with \
              no highlighting"
                 .to_string()
         }
@@ -1064,12 +1020,12 @@ fn codeblock_suggestion(error: &crate::codeblock::CodeBlockError) -> String {
             "remove or re-fence the offending line so it cannot close the block's fence".to_string()
         }
         CodeBlockError::ProtectedComments { .. } | CodeBlockError::ProtectedCommentsSpan { .. } => {
-            "post to the comment thread through the dedicated `doc comment add` \
+            "post to the comment thread through the dedicated doc comment add \
              operation instead"
                 .to_string()
         }
         CodeBlockError::ProtectedCommentsAdd => {
-            "post to the comment thread through the dedicated `doc comment add` \
+            "post to the comment thread through the dedicated doc comment add \
              operation instead, or add the block to a section outside the comments \
              span"
                 .to_string()
@@ -1246,7 +1202,7 @@ pub(crate) fn comment_suggestion(error: &crate::comment::CommentError) -> String
     match error {
         CommentError::EmptyBody => "write a non-empty comment body".to_string(),
         CommentError::Malformed(_) => {
-            "re-read the doc: the `## Comments` section must stay in its canonical \
+            "re-read the doc: the ## Comments section must stay in its canonical \
              form (one heading per comment with an attribution line); fix or remove \
              the hand-edited content"
                 .to_string()
@@ -1299,11 +1255,11 @@ fn ensure_doc_section_enabled(
     if !sections.enabled(&doc_type, section) {
         return Err(ElementOpError::Failed {
             reason: format!(
-                "the `{}` section is disabled for doc type `{doc_type}` (nask.yaml doc_sections:)",
+                "the {} section is disabled for doc type {doc_type} (nask.yaml doc_sections:)",
                 section.key()
             ),
             suggestion: format!(
-                "enable the `{}` section in nask.yaml doc_sections: or write elsewhere",
+                "enable the {} section in nask.yaml doc_sections: or write elsewhere",
                 section.key()
             ),
         });
@@ -1539,9 +1495,9 @@ impl ElementOp {
                 };
                 let changed = out != text;
                 let phrase = if changed {
-                    format!("removed frontmatter field `{}`", op.field)
+                    format!("removed frontmatter field {}", op.field)
                 } else {
-                    format!("frontmatter field `{}` not present (unchanged)", op.field)
+                    format!("frontmatter field {} not present (unchanged)", op.field)
                 };
                 Ok(PreparedElementOp {
                     changed,
@@ -1949,7 +1905,7 @@ impl ElementOp {
                              code blocks must carry an info string); valid: {}",
                             crate::codeblock::CODEBLOCK_LANGS.join(", ")
                         ),
-                        "pass `lang` from the curated list — `text` for plain code \
+                        "pass lang from the curated list — text for plain code \
                          with no highlighting"
                             .to_string(),
                     );
@@ -1959,11 +1915,11 @@ impl ElementOp {
                 // ways to choose the insertion point.
                 if op.index.is_some() && !op.path.is_empty() {
                     return fail(
-                        "codeblock_add cannot combine `index` and `path`: they select \
+                        "codeblock_add cannot combine index and path: they select \
                          different insertion points"
                             .to_string(),
-                        "drop `index` when sending a `path`, or drop `path` when \
-                         sending an `index`"
+                        "drop index when sending a path, or drop path when \
+                         sending an index"
                             .to_string(),
                     );
                 }
@@ -2116,7 +2072,7 @@ impl ElementOp {
                 )
                 .map_err(|error| ElementOpError::Failed {
                     reason: error.to_string(),
-                    suggestion: "pass exactly one of `issue`, `doc`, or `uri` \
+                    suggestion: "pass exactly one of issue, doc, or uri \
                                  (the related-target grammar)"
                         .to_string(),
                 })?;
@@ -2247,7 +2203,7 @@ impl ElementOp {
                 )
                 .map_err(|error| ElementOpError::Failed {
                     reason: error.to_string(),
-                    suggestion: "pass exactly one of `issue`, `doc`, or `uri` \
+                    suggestion: "pass exactly one of issue, doc, or uri \
                                  (the related-target grammar)"
                         .to_string(),
                 })?;
@@ -2309,7 +2265,7 @@ impl ElementOp {
             }
             Self::SupersedesAdd(_) | Self::SupersedesRemove(_) => Err(ElementOpError::Failed {
                 reason: "supersedes ops write both entities (the source's frontmatter \
-                         list plus the target's inverse `superseded_by`) and run through \
+                         list plus the target's inverse superseded_by) and run through \
                          the links seam, not the text pipeline"
                     .to_string(),
                 suggestion:
@@ -2318,8 +2274,8 @@ impl ElementOp {
                         .to_string(),
             }),
             Self::DepsAdd(_) | Self::DepsRemove(_) => Err(ElementOpError::Failed {
-                reason: "deps ops write both entities (the source's `blocked_by` \
-                         list plus the target's inverse `blocks`) and run through \
+                reason: "deps ops write both entities (the source's blocked_by \
+                         list plus the target's inverse blocks) and run through \
                          the links seam, not the text pipeline"
                     .to_string(),
                 suggestion:
@@ -2357,7 +2313,7 @@ impl ElementOp {
                 let author = crate::author::resolve(vault).map_err(|error| {
                     ElementOpError::Failed {
                         reason: error.to_string(),
-                        suggestion: "set NASK_ACTOR, the vault `author:` config, or \
+                        suggestion: "set NASK_ACTOR, the vault author: config, or \
                                      git user.name so the identity resolves"
                             .to_string(),
                     }
@@ -2710,7 +2666,7 @@ mod tests {
         assert!(removed.changed);
         assert_eq!(
             removed.details,
-            vec!["removed frontmatter field `gone`".to_string()],
+            vec!["removed frontmatter field gone".to_string()],
         );
         let absent = ElementOp::FrontmatterRemove(FrontmatterRemoveOp {
             field: "never-there".to_string(),
@@ -2720,7 +2676,7 @@ mod tests {
         assert!(!absent.changed);
         assert_eq!(
             absent.details,
-            vec!["frontmatter field `never-there` not present (unchanged)".to_string()],
+            vec!["frontmatter field never-there not present (unchanged)".to_string()],
         );
     }
 

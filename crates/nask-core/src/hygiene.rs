@@ -425,7 +425,7 @@ pub fn findings(vault: &Vault) -> Result<Vec<HygieneFinding>, VaultError> {
                     findings.push(HygieneFinding {
                         path: target.path.clone(),
                         detail: "scoped ignore file lacks the nask section — run \
-                                 `nask vault doctor fix` to append it"
+                                 nask vault doctor fix to append it"
                             .to_string(),
                         fixable: true,
                     });
@@ -434,7 +434,7 @@ pub fn findings(vault: &Vault) -> Result<Vec<HygieneFinding>, VaultError> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 findings.push(HygieneFinding {
                     path: target.path.clone(),
-                    detail: "missing scoped ignore file — run `nask vault doctor fix` \
+                    detail: "missing scoped ignore file — run nask vault doctor fix \
                              to write it"
                         .to_string(),
                     fixable: true,
@@ -456,7 +456,7 @@ pub fn findings(vault: &Vault) -> Result<Vec<HygieneFinding>, VaultError> {
                 LegacySectionState::Identical => (
                     format!(
                         "legacy root section ({}) is byte-identical to the shipped \
-                         resource — run `nask vault doctor fix` to migrate it",
+                         resource — run nask vault doctor fix to migrate it",
                         legacy.label
                     ),
                     true,

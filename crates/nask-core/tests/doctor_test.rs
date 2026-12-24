@@ -1565,7 +1565,7 @@ fn doctor_dry_run_projects_a_ratio_the_compaction_clears() {
         "the set ratio counts the four superseded snapshots: {row}"
     );
     assert!(
-        row.contains("run `nask vault doctor fix` to compact"),
+        row.contains("run nask vault doctor fix to compact"),
         "a clearable ratio keeps the repair route: {row}"
     );
     assert!(
@@ -3593,7 +3593,7 @@ fn doctor_managed_index_rebuild_interaction_with_auto_off() {
         index_check
             .lines
             .iter()
-            .any(|row| row.contains("index: stale (run `nask vault index rebuild` to rebuild)")),
+            .any(|row| row.contains("index: stale (run nask vault index rebuild to rebuild)")),
         "{:?}",
         index_check.lines
     );
@@ -6332,8 +6332,8 @@ fn doctor_layout_moves_a_misplaced_doc_with_inbound_links_and_is_idempotent() {
     );
     assert!(
         check.lines.iter().any(|row| row
-            == "[LAYOUT] docs/misplaced.md: a document of type `doc` belongs under \
-                `docs/knowledge/` — destination docs/knowledge/misplaced.md"),
+            == "[LAYOUT] docs/misplaced.md: a document of type doc belongs under \
+                docs/knowledge/ — destination docs/knowledge/misplaced.md"),
         "the candidate row names both paths: {:?}",
         check.lines
     );
@@ -6496,13 +6496,13 @@ fn doctor_layout_reports_misplaced_register_types_and_never_moves_them() {
             "{label}: a register type is never a move candidate: {:?}",
             layout_move_rows(&run)
         );
-        let legal_phrase = "`.github/CONTRIBUTING.md`, `CONTRIBUTING.md` or `docs/CONTRIBUTING.md`";
+        let legal_phrase = ".github/CONTRIBUTING.md, CONTRIBUTING.md or docs/CONTRIBUTING.md";
         assert!(
             check
                 .lines
                 .iter()
                 .any(|row| row.contains("[LAYOUT] docs/notes/CONTRIBUTING.md:")
-                    && row.contains("`contributing-guide`")
+                    && row.contains("contributing-guide")
                     && row.contains(legal_phrase)
                     && row.contains("no repair")),
             "{label}: the docs-tree refusal row names the legal set: {:?}",
@@ -6513,7 +6513,7 @@ fn doctor_layout_reports_misplaced_register_types_and_never_moves_them() {
                 .lines
                 .iter()
                 .any(|row| row.contains("[LAYOUT] GUIDE.md:")
-                    && row.contains("`contributing-guide`")
+                    && row.contains("contributing-guide")
                     && row.contains(legal_phrase)
                     && row.contains("no repair")),
             "{label}: the registered refusal row names the legal set: {:?}",
@@ -6718,7 +6718,7 @@ fn doctor_layout_refuses_adr_identity_problems_and_continues_with_other_candidat
     );
     for row in &rows {
         assert!(
-            !row.contains("destination `docs/engineering/"),
+            !row.contains("destination docs/engineering/"),
             "the source is never labelled a destination: {row}"
         );
         assert!(
@@ -6898,9 +6898,8 @@ fn doctor_layout_placement_follows_the_configured_docs_root() {
     assert!(
         rows.iter()
             .any(|row| row.contains("[LAYOUT] notes/notes/CONTRIBUTING.md:")
-                && row.contains(
-                    "`.github/CONTRIBUTING.md`, `CONTRIBUTING.md` or `notes/CONTRIBUTING.md`"
-                )),
+                && row
+                    .contains(".github/CONTRIBUTING.md, CONTRIBUTING.md or notes/CONTRIBUTING.md")),
         "{rows:?}"
     );
     assert!(
@@ -6977,15 +6976,15 @@ fn doctor_layout_repairs_a_symlinked_docs_root_with_a_chain() {
     );
     assert!(
         check.lines.iter().any(|row| row
-            == "[LAYOUT] docs/knowledge/misplaced.md: a document of type `plan` belongs under \
-                `docs/planning/` — destination docs/planning/misplaced.md"),
+            == "[LAYOUT] docs/knowledge/misplaced.md: a document of type plan belongs under \
+                docs/planning/ — destination docs/planning/misplaced.md"),
         "{:?}",
         check.lines
     );
     assert!(
         check.lines.iter().any(|row| row
-            == "[LAYOUT] docs/misplaced.md: a document of type `doc` belongs under \
-                `docs/knowledge/` — destination docs/knowledge/misplaced.md"),
+            == "[LAYOUT] docs/misplaced.md: a document of type doc belongs under \
+                docs/knowledge/ — destination docs/knowledge/misplaced.md"),
         "{:?}",
         check.lines
     );
@@ -7351,8 +7350,8 @@ fn doctor_layout_refusal_row_keeps_an_invalid_category_error_verbatim() {
             "---\n\n# Evil\n",
         ),
     );
-    let expected = "[LAYOUT] docs/evil-note.md: a document of type `research-note` belongs \
-                    under `docs/research/` — no move: invalid category: ../outside";
+    let expected = "[LAYOUT] docs/evil-note.md: a document of type research-note belongs \
+                    under docs/research/ — no move: invalid category: ../outside";
 
     for (label, fix) in [("diagnose", false), ("fix", true)] {
         let run = doctor_run(&vault, &area_options(&[DoctorArea::Layout], fix, false)).unwrap();
@@ -7403,9 +7402,9 @@ fn doctor_layout_refusal_row_keeps_an_external_docs_root_config_error_verbatim()
     symlink(&outside, vault.docs_dir()).unwrap();
     let resolved_outside = fs::canonicalize(&outside).unwrap();
     let expected = format!(
-        "[LAYOUT] docs/doc.md: a document of type `doc` belongs under `docs/knowledge/` \
-         — no move: config error: the docs root `docs` resolves outside the vault root \
-         (`{}`): an external document store is not supported",
+        "[LAYOUT] docs/doc.md: a document of type doc belongs under docs/knowledge/ \
+         — no move: config error: the docs root docs resolves outside the vault root \
+         ({}): an external document store is not supported",
         resolved_outside.display()
     );
 

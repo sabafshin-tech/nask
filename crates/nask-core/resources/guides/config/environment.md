@@ -92,7 +92,7 @@ resolves, commands that record an author fail loudly:
 
 ```console
 nask issue comment add <id> --body "Probe."
-Error: no author identity: set NASK_ACTOR, add `author:` to .nask/nask.yaml, or configure git user.name (git config user.name)
+Error: no author identity: set NASK_ACTOR, add author: to .nask/nask.yaml, or configure git user.name (git config user.name)
 ```
 
 The chain drives the actor on the history entries that record one and

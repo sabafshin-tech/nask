@@ -688,7 +688,7 @@ pub const PAGES: &[Page] = &[
         title: "Configuration reference",
         description: "Every nask.yaml key with its type, default, strictness, set-ability \
                       verdict, and effect — generated from the config registry that also \
-                      drives `nask config list`.",
+                      drives nask config list.",
         family: PageFamily::Config,
         source: PageSource::Runtime {
             bytes: RuntimeBytes::Generated {

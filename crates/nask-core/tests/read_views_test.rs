@@ -2996,70 +2996,70 @@ fn markdown_view_neither_consults_nor_stores_the_read_cache() {
 fn all_read_options() -> Vec<(&'static str, ReadViewOptions)> {
     vec![
         (
-            "`range`",
+            "range",
             ReadViewOptions {
                 range: Some((1, 2)),
                 ..ReadViewOptions::default()
             },
         ),
         (
-            "`all`",
+            "all",
             ReadViewOptions {
                 all: true,
                 ..ReadViewOptions::default()
             },
         ),
         (
-            "`section`",
+            "section",
             ReadViewOptions {
                 section: vec!["Alpha".to_string()],
                 ..ReadViewOptions::default()
             },
         ),
         (
-            "`rows`",
+            "rows",
             ReadViewOptions {
                 rows: Some((1, 1)),
                 ..ReadViewOptions::default()
             },
         ),
         (
-            "`depth`",
+            "depth",
             ReadViewOptions {
                 depth: Some(1),
                 ..ReadViewOptions::default()
             },
         ),
         (
-            "`edge`",
+            "edge",
             ReadViewOptions {
                 edge: Some("all".to_string()),
                 ..ReadViewOptions::default()
             },
         ),
         (
-            "`direction`",
+            "direction",
             ReadViewOptions {
                 direction: Some("both".to_string()),
                 ..ReadViewOptions::default()
             },
         ),
         (
-            "`to`",
+            "to",
             ReadViewOptions {
                 to: Some("other".to_string()),
                 ..ReadViewOptions::default()
             },
         ),
         (
-            "`refresh`",
+            "refresh",
             ReadViewOptions {
                 refresh: true,
                 ..ReadViewOptions::default()
             },
         ),
         (
-            "`map_free`",
+            "map_free",
             ReadViewOptions {
                 map_free: true,
                 ..ReadViewOptions::default()
@@ -3297,7 +3297,7 @@ fn toc_and_links_report_no_id_and_the_declared_type_for_a_registered_doc() {
         "a register entry carries no id: {payload}"
     );
     assert!(
-        toc.note.contains("doc type `raw`"),
+        toc.note.contains("doc type raw"),
         "the note names the entry's declared type: {:?}",
         toc.note
     );
@@ -3372,7 +3372,7 @@ fn a_register_entry_with_a_stale_frontmatter_block_reports_the_entry_identity() 
     };
     assert_eq!(toc.id, None, "the register entry is the identity");
     assert!(
-        toc.note.contains("doc type `raw`"),
+        toc.note.contains("doc type raw"),
         "the note names the declared type: {:?}",
         toc.note
     );

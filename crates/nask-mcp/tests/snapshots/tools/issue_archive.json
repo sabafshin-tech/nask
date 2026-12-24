@@ -5,14 +5,14 @@
     "openWorldHint": false,
     "readOnlyHint": false
   },
-  "description": "Compact closed issues into the JSONL archive (restorable); only closed issues are touched, `dry_run` plans without writing. Details: nask://guide/issues.",
+  "description": "Compact closed issues into the JSONL archive (restorable); only closed issues are touched, dry_run plans without writing. Details: nask://guide/issues.",
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
     "properties": {
       "closed_only": {
         "default": null,
-        "description": "Archive closed issues only — the default and only supported scope;\n`false` is refused loudly.",
+        "description": "Archive closed issues only — the default and only supported scope; false is refused loudly.",
         "type": [
           "boolean",
           "null"
@@ -20,7 +20,7 @@
       },
       "dry_run": {
         "default": null,
-        "description": "List what would compact (ids in `archived`) without writing.",
+        "description": "List what would compact (ids in archived) without writing.",
         "type": [
           "boolean",
           "null"
@@ -28,12 +28,12 @@
       },
       "full_payload": {
         "default": false,
-        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "description": "full_payload: true returns the full serialized JSON in content regardless of size; results over 2048 bytes otherwise ship a compact summary.",
         "type": "boolean"
       },
       "ids": {
         "default": [],
-        "description": "Issue ids to archive (default: every closed issue). A named issue\nthat is not closed is refused loudly. Accepts a single string or a\nlist.",
+        "description": "Issue ids to archive (default: every closed issue). A named issue that is not closed is refused loudly. Accepts a single string or a list.",
         "items": {
           "type": "string"
         },

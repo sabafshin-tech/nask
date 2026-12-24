@@ -455,7 +455,7 @@ fn a_registered_file_runs_derived_schema_and_section_conformance() {
             .any(|finding| finding.rule == "SECTIONS"
                 && finding
                     .message
-                    .contains("missing required section: `Details`")),
+                    .contains("missing required section: Details")),
         "the declared section manifest is checked: {:?}",
         report.findings
     );
@@ -523,7 +523,7 @@ fn strict_mode_flags_authored_history_and_related_on_a_registered_file() {
                 .any(|finding| finding.rule == "SECTIONS"
                     && finding
                         .message
-                        .contains(&format!("extra section `{section}`"))),
+                        .contains(&format!("extra section {section}"))),
             "a registered target owns no managed section, so `{section}` is authored prose: {:?}",
             report.findings
         );
@@ -545,7 +545,7 @@ fn strict_mode_flags_authored_history_and_related_on_a_registered_file() {
                 .all(|finding| !(finding.rule == "SECTIONS"
                     && finding
                         .message
-                        .contains(&format!("extra section `{section}`")))),
+                        .contains(&format!("extra section {section}")))),
             "the docs-tree control exempts `{section}` in strict mode: {:?}",
             report.findings
         );
@@ -1134,7 +1134,7 @@ fn ambiguous_scalar_and_non_string_key_warn() {
         findings.iter().any(|f| {
             f.rule == "FRONTMATTER"
                 && f.severity == Severity::Warning
-                && f.message.contains("bare scalar `yes`")
+                && f.message.contains("bare scalar yes")
         }),
         "ambiguous scalar warning: {findings:?}"
     );
@@ -1142,7 +1142,7 @@ fn ambiguous_scalar_and_non_string_key_warn() {
         findings.iter().any(|f| {
             f.rule == "FRONTMATTER"
                 && f.severity == Severity::Warning
-                && f.message.contains("key `1` parses as")
+                && f.message.contains("key 1 parses as")
         }),
         "non-string key warning: {findings:?}"
     );
@@ -2443,7 +2443,7 @@ fn a_misplaced_adr_warns_with_the_expected_directory() {
     assert_eq!(finding.severity, Severity::Warning);
     assert_eq!((finding.line, finding.column), (0, 0));
     assert!(
-        finding.message.contains("`docs/adr/`"),
+        finding.message.contains("docs/adr/"),
         "the expected directory is named: {}",
         finding.message
     );
@@ -2453,7 +2453,7 @@ fn a_misplaced_adr_warns_with_the_expected_directory() {
         finding.message
     );
     assert!(
-        finding.message.contains("`adr`"),
+        finding.message.contains("adr"),
         "the declared type is named: {}",
         finding.message
     );
@@ -2517,7 +2517,7 @@ fn a_research_note_outside_the_research_tree_warns() {
     assert_eq!(findings[0].rule, "PLACEMENT");
     assert_eq!(findings[0].severity, Severity::Warning);
     assert!(
-        findings[0].message.contains("`docs/research/`"),
+        findings[0].message.contains("docs/research/"),
         "{}",
         findings[0].message
     );
@@ -2642,7 +2642,7 @@ fn placement_follows_the_configured_content_roots() {
     )));
     assert_eq!(misplaced.len(), 1, "{misplaced:#?}");
     assert!(
-        misplaced[0].message.contains("`notes/adr/`"),
+        misplaced[0].message.contains("notes/adr/"),
         "the configured base is rendered: {}",
         misplaced[0].message
     );
@@ -2757,8 +2757,9 @@ fn a_four_family_fixture_reports_eighteen_placement_findings() {
     for finding in &findings {
         let doc_type = finding
             .message
-            .split('`')
-            .nth(1)
+            .strip_prefix("a document of type ")
+            .and_then(|rest| rest.split_once(' '))
+            .map(|(doc_type, _)| doc_type)
             .expect("the message names the type");
         *by_type.entry(doc_type.to_string()).or_insert(0) += 1;
     }
@@ -2825,21 +2826,18 @@ fn assert_register_membership_finding(
     assert_eq!(finding.severity, Severity::Warning);
     assert_eq!((finding.line, finding.column), (0, 0));
     let message = &finding.message;
+    assert!(message.contains(doc_type), "the type is named: {message}");
     assert!(
-        message.contains(&format!("`{doc_type}`")),
-        "the type is named: {message}"
-    );
-    assert!(
-        message.contains(&format!("`{current}`")),
+        message.contains(current),
         "the current path is named: {message}"
     );
     for location in legal {
         assert!(
-            message.contains(&format!("`{location}`")),
+            message.contains(*location),
             "the legal location `{location}` is named: {message}"
         );
     }
-    let remedy = message.replace(&format!("`{current}`"), "");
+    let remedy = message.replace(current, "");
     assert!(!remedy.contains("NASK-"), "{message}");
     assert!(!remedy.contains("ADR-"), "{message}");
     assert!(
@@ -2873,7 +2871,7 @@ fn a_misplaced_contributing_guide_reports_the_legal_set_and_each_legal_location_
     assert!(
         findings[0]
             .message
-            .contains("`.github/CONTRIBUTING.md`, `CONTRIBUTING.md` or `docs/CONTRIBUTING.md`"),
+            .contains(".github/CONTRIBUTING.md, CONTRIBUTING.md or docs/CONTRIBUTING.md"),
         "the legal set keeps the table order: {}",
         findings[0].message
     );
@@ -3048,7 +3046,7 @@ fn fixed_location_types_report_their_one_repository_root_location() {
         assert!(
             misplaced[0]
                 .message
-                .contains(&format!("`{file_name}` at the repository root")),
+                .contains(&format!("{file_name} at the repository root")),
             "the fixed location is named as the repository-root location: {}",
             misplaced[0].message
         );
@@ -3238,7 +3236,7 @@ fn a_misplaced_docs_tree_doc_keeps_the_base_directory_finding() {
     assert!(
         findings[0]
             .message
-            .contains("belongs under `docs/knowledge/`")
+            .contains("belongs under docs/knowledge/")
             && findings[0].message.contains("docs/misc/loose.md"),
         "the existing base-directory message is unchanged: {}",
         findings[0].message

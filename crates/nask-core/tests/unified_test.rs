@@ -6555,11 +6555,11 @@ fn typed_ops_refuse_span_internal_targets_with_zero_bytes() {
     .expect_err("a span-continuing path is refused");
     let message = err.to_string();
     assert!(
-        message.contains("cannot address the managed `## Comments` span"),
+        message.contains("cannot address the managed ## Comments span"),
         "{message}"
     );
     assert!(
-        message.contains("op `show` with comment_id"),
+        message.contains("op show with comment_id"),
         "the address door names op `show`: {message}"
     );
 }
@@ -6614,12 +6614,11 @@ fn read_faces_refuse_span_paths_with_the_address_door() {
             .expect_err("a span-continuing path is refused");
         let message = error.to_string();
         assert!(
-            message.contains("cannot address the managed `## Comments` span"),
+            message.contains("cannot address the managed ## Comments span"),
             "{section:?}: {message}"
         );
         assert!(
-            message
-                .contains("read a comment through the `comments` tool: op `show` with comment_id"),
+            message.contains("read a comment through the comments tool: op show with comment_id"),
             "{section:?}: {message}"
         );
         assert!(
@@ -6639,7 +6638,7 @@ fn read_faces_refuse_span_paths_with_the_address_door() {
     assert!(
         error
             .to_string()
-            .contains("cannot address the managed `## Comments` span"),
+            .contains("cannot address the managed ## Comments span"),
         "{error}"
     );
     let error = read_view(
@@ -6652,7 +6651,7 @@ fn read_faces_refuse_span_paths_with_the_address_door() {
     assert!(
         error
             .to_string()
-            .contains("cannot address the managed `## Comments` span"),
+            .contains("cannot address the managed ## Comments span"),
         "{error}"
     );
 
@@ -6715,11 +6714,11 @@ fn the_span_door_fires_on_issue_targets_in_the_read_form() {
                 read_view(&vault, target, ReadView::Section, &options(&section)).unwrap_err();
             let message = error.to_string();
             assert!(
-                message.contains("cannot address the managed `## Comments` span"),
+                message.contains("cannot address the managed ## Comments span"),
                 "{label} {section:?}: {message}"
             );
             assert!(
-                message.contains("op `show` with comment_id"),
+                message.contains("op show with comment_id"),
                 "{label} {section:?}: the one door is named: {message}"
             );
             assert!(
@@ -6739,7 +6738,7 @@ fn the_span_door_fires_on_issue_targets_in_the_read_form() {
         assert!(
             error
                 .to_string()
-                .contains("cannot address the managed `## Comments` span"),
+                .contains("cannot address the managed ## Comments span"),
             "{label}: {error}"
         );
 
@@ -6911,7 +6910,7 @@ fn section_target_splices_refuse_span_paths_with_the_write_door() {
         .expect_err("a span-continuing section splice is refused");
     let message = error.to_string();
     assert!(
-        message.contains("cannot write into the managed `## Comments` span"),
+        message.contains("cannot write into the managed ## Comments span"),
         "{message}"
     );
     assert!(!message.contains("matched no heading"), "{message}");
@@ -6922,7 +6921,7 @@ fn section_target_splices_refuse_span_paths_with_the_write_door() {
     assert!(
         error
             .to_string()
-            .contains("cannot write into the managed `## Comments` span"),
+            .contains("cannot write into the managed ## Comments span"),
         "{error}"
     );
     assert_eq!(
@@ -6960,7 +6959,7 @@ fn section_target_splices_refuse_span_paths_with_the_write_door() {
     assert!(reason.contains("overlaps protected range"), "{reason}");
     let suggestion = rejection.ops[0].suggestion.as_deref().unwrap_or_default();
     assert!(
-        suggestion.contains("op `update` replaces a comment body"),
+        suggestion.contains("op update replaces a comment body"),
         "the span hit carries the comments door clause: {suggestion}"
     );
 
@@ -6988,7 +6987,7 @@ fn section_target_splices_refuse_span_paths_with_the_write_door() {
     assert!(
         !error
             .to_string()
-            .contains("op `update` replaces a comment body"),
+            .contains("op update replaces a comment body"),
         "the History refusal keeps the generic wording: {error}"
     );
     assert_eq!(
@@ -7075,7 +7074,7 @@ fn codeblock_add_to_a_span_path_carries_the_write_door() {
     .expect_err("a codeblock add into the span is refused");
     let message = error.to_string();
     assert!(
-        message.contains("cannot write into the managed `## Comments` span"),
+        message.contains("cannot write into the managed ## Comments span"),
         "{message}"
     );
     assert!(
@@ -7224,7 +7223,7 @@ fn span_refusals_are_identical_on_a_live_issue_target() {
     .expect_err("an issue-side span target is refused");
     assert!(
         err.to_string()
-            .contains("cannot write into the managed `## Comments` span"),
+            .contains("cannot write into the managed ## Comments span"),
         "{err}"
     );
     let err = unified::edit_elements(
@@ -7242,7 +7241,7 @@ fn span_refusals_are_identical_on_a_live_issue_target() {
     .expect_err("an issue-side span path with a nonexistent id is refused");
     assert!(
         err.to_string()
-            .contains("cannot write into the managed `## Comments` span"),
+            .contains("cannot write into the managed ## Comments span"),
         "{err}"
     );
     assert_eq!(
@@ -8938,7 +8937,7 @@ fn registered_target_refuses_a_frontmatter_block_a_body_op_would_write() {
         "the result check names the register: {error}"
     );
     assert!(
-        error.contains("first key `title`"),
+        error.contains("first key title"),
         "the refusal names the block's first key: {error}"
     );
     assert_eq!(
@@ -9282,7 +9281,7 @@ fn edit_elements_gates_a_register_entry_by_its_declared_type() {
         .expect_err("a `raw` override bounds the raw entry");
     let message = error.to_string();
     assert!(
-        message.contains("`related` section is disabled for doc type `raw`"),
+        message.contains("related section is disabled for doc type raw"),
         "the gate names the declared type: {message}"
     );
     assert!(

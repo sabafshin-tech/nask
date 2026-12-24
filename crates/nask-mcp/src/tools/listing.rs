@@ -166,20 +166,19 @@ impl NaskServer {
     }
 }
 
-/// Which listing the unified `list` tool serves. The values are stable
-/// wire identifiers — renames are breaking changes.
+/// Which listing the unified list tool serves. The values are stable wire identifiers — renames are breaking changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[expect(
+    clippy::doc_markdown,
+    reason = "model-facing schema text is plain prose with no markdown backticks"
+)]
 pub enum ListKind {
-    /// List docs under `docs/`.
+    /// List docs under docs/.
     Doc,
-    /// List issues under `issues/`.
+    /// List issues under issues/.
     Issue,
-    /// List the ready issues: the derived subset with no open blockers —
-    /// a `blocked_by` target that resolves (live or closed-archived) to
-    /// a non-closed issue. Readiness is derived at read time; closed,
-    /// deleted, and unresolvable targets never block, and the
-    /// issue-side filters compose.
+    /// List the ready issues: the derived subset with no open blockers — a blocked_by target that resolves (live or closed-archived) to a non-closed issue. Readiness is derived at read time; closed, deleted, and unresolvable targets never block, and the issue-side filters compose.
     Ready,
 }
 
@@ -194,45 +193,40 @@ pub enum ListKind {
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListArgs {
-    /// Which listing to serve: `doc`, `issue`, or the derived `ready`
-    /// queue (the issues with no open blockers).
+    /// Which listing to serve: doc, issue, or the derived ready queue (the issues with no open blockers).
     pub kind: ListKind,
-    /// (`kind: doc`) Only docs of this type; unknown types error
-    /// loudly.
+    /// (kind: doc) Only docs of this type; unknown types error loudly.
     #[serde(default)]
     pub doc_type: Option<String>,
-    /// (`kind: issue`) Only issues with this status (open,
-    /// `in_progress`, review, `needs_changes`, fix, `re_review`,
-    /// integrate, blocked, deferred, closed)
+    /// (kind: issue) Only issues with this status (open, in_progress, review, needs_changes, fix, re_review, integrate, blocked, deferred, closed)
     #[serde(default)]
+    #[expect(
+        clippy::doc_markdown,
+        reason = "model-facing schema text is plain prose with no markdown backticks"
+    )]
     pub status: Option<String>,
-    /// (`kind: issue`) Only issues of this type (a vault `types:` name;
-    /// unknown types error loudly).
+    /// (kind: issue) Only issues of this type (a vault types: name; unknown types error loudly).
     #[serde(default)]
     pub issue_type: Option<String>,
-    /// (`kind: issue`) Only the live children of this issue id. An id
-    /// that names no issue, or one with no children, yields an empty
-    /// list rather than an error.
+    /// (kind: issue) Only the live children of this issue id. An id that names no issue, or one with no children, yields an empty list rather than an error.
     #[serde(default)]
     pub parent: Option<String>,
-    /// (`kind: issue`) Sort column: id, severity, priority, status,
-    /// created, updated (default: severity, highest impact first)
+    /// (kind: issue) Sort column: id, severity, priority, status, created, updated (default: severity, highest impact first)
     #[serde(default)]
     pub sort: Option<String>,
-    /// (`kind: issue`) Only issues carrying this label (a string or a
-    /// list; matches any)
+    /// (kind: issue) Only issues carrying this label (a string or a list; matches any)
     #[serde(
         default,
         deserialize_with = "crate::tools::issues::deserialize_string_or_vec"
     )]
     pub label: Vec<String>,
-    /// (`kind: issue`) Reverse the sort order
+    /// (kind: issue) Reverse the sort order
     #[serde(default)]
     pub reverse: Option<bool>,
     /// Maximum results (default 20; 0 is rejected)
     #[serde(default = "default_list_limit")]
     pub limit: usize,
-    /// Skip this many results before `limit` (default 0)
+    /// Skip this many results before limit (default 0)
     #[serde(default)]
     pub offset: Option<usize>,
 }

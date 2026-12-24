@@ -20,7 +20,7 @@
 //!                     InitializeResult.instructions via
 //!                     `ServerConfig::with_instructions` (both protocol
 //!                     eras); directive-shaped, zero tool enumeration
-//! instructions-codex.md  the Codex-safe 498-char variant (fits under
+//! instructions-codex.md  the Codex-safe 494-char variant (fits under
 //!                     the harness's 512-char truncation wholesale)
 //! misc/              small fragments written into vaults (the
 //!                     .gitignore sections, the `nask init` config
@@ -72,11 +72,11 @@ pub use crate::guide::{
 /// only: the FSM close wall, template-following, no hand-editing, anchor
 /// uniqueness, validate-after-write, and the long-form guide pointer —
 /// zero tool-name enumeration (the harness already lists the tools).
-/// Serve `.trim()`ed: the content is 665 chars.
+/// Serve `.trim()`ed: the content is 661 chars.
 pub const INSTRUCTIONS: &str = include_str!("../resources/instructions.md");
 
 /// The Codex-safe instructions variant:
-/// 498 chars, fits under the ChatGPT/Codex 512-char truncation
+/// 494 chars, fits under the ChatGPT/Codex 512-char truncation
 /// wholesale. Embedded so harnesses with hard cutoffs can be wired to
 /// it without re-deriving the text; the wire ships [`INSTRUCTIONS`].
 pub const INSTRUCTIONS_CODEX_SAFE: &str = include_str!("../resources/instructions-codex.md");

@@ -2701,7 +2701,7 @@ fn doc_create_sections_follow_doc_types_override() {
     assert!(
         sections.iter().any(|finding| finding
             .message
-            .contains("missing required section: `Summary`")),
+            .contains("missing required section: Summary")),
         "override section must be enforced: {bad_findings:?}"
     );
     for builtin in ["Context", "Details", "Related"] {
@@ -2746,7 +2746,7 @@ fn doc_create_other_types_keep_builtin_manifests() {
     assert!(
         sections.iter().any(|finding| finding
             .message
-            .contains("missing required section: `Decision`")),
+            .contains("missing required section: Decision")),
         "built-in decision manifest must still be enforced: {findings:?}"
     );
     fs::remove_dir_all(&vault.root).ok();
@@ -10965,7 +10965,7 @@ fn an_unmanage_miss_names_the_input_once() {
     let error = doc::unmanage_doc(&vault, "./README.md", &gating_annotations()).unwrap_err();
     let message = error.to_string();
     assert!(
-        message.contains("declares no entry for `README.md`"),
+        message.contains("declares no entry for README.md"),
         "the miss names the key: {message}"
     );
     assert!(
@@ -11178,7 +11178,7 @@ fn an_entry_route_refuses_exactly_the_root_qualified_storage_set() {
             .unwrap_or_else(|| panic!("{input} must be refused"));
         let message = error.to_string();
         assert!(
-            message.contains(&format!("`{component}`")),
+            message.contains(component),
             "{input} must name the storage component: {message}"
         );
     }
@@ -11295,7 +11295,7 @@ fn an_md_destination_names_the_file_and_a_slash_destination_names_the_directory(
             .unwrap_or_else(|| panic!("{input:?} names neither a file nor a directory"));
         let message = error.to_string();
         assert!(
-            message.contains("`.md`") && message.contains("`/`") && message.contains(input),
+            message.contains(".md") && message.contains('/') && message.contains(input),
             "{input:?} must be refused by the grammar, naming the value and both spellings: \
              {message}"
         );
@@ -11324,7 +11324,7 @@ fn a_destination_that_traverses_or_leaves_the_root_is_refused() {
             .err()
             .unwrap_or_else(|| panic!("{input:?} must be refused"));
         assert!(
-            error.to_string().contains("`..`"),
+            error.to_string().contains(".."),
             "{input:?} is refused by the traversal clause: {error}"
         );
     }
@@ -11472,11 +11472,11 @@ fn a_destination_inside_the_issues_tree_or_the_storage_set_is_refused() {
         ("issues/note.md", "issues tree"),
         // The storage clause is the root-qualified one and fires first, as
         // it does on the import route.
-        ("issues/project/.archive/note.md", "`.archive`"),
-        (".nask/note.md", "`.nask`"),
-        (".git/note.md", "`.git`"),
-        ("docs/templates/tpl.md", "`templates`"),
-        ("docs/.trash/old.md", "`.trash`"),
+        ("issues/project/.archive/note.md", ".archive"),
+        (".nask/note.md", ".nask"),
+        (".git/note.md", ".git"),
+        ("docs/templates/tpl.md", "templates"),
+        ("docs/.trash/old.md", ".trash"),
     ] {
         let error = create_at(&vault, "raw", "Note", Some(input))
             .err()

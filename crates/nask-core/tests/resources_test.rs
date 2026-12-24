@@ -353,9 +353,9 @@ fn the_issues_guide_documents_the_close_rules_and_escape_hatch() {
 fn instructions_are_locked_directives_without_enumeration() {
     let main = resources::INSTRUCTIONS.trim();
     let codex = resources::INSTRUCTIONS_CODEX_SAFE.trim();
-    // The directive payload sizes are locked (665 / 498).
-    assert_eq!(main.chars().count(), 665, "{main}");
-    assert_eq!(codex.chars().count(), 498, "{codex}");
+    // The directive payload sizes are locked (661 / 494).
+    assert_eq!(main.chars().count(), 661, "{main}");
+    assert_eq!(codex.chars().count(), 494, "{codex}");
 
     for fragment in [
         "closes from in_progress only",

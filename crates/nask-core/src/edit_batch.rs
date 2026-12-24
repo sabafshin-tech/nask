@@ -636,7 +636,7 @@ fn degenerate_read_note(text: &str, total: usize) -> Option<String> {
         Some("(the file exists, but contains only whitespace)".to_string())
     } else if text.len() > NUMBERED_READ_SOFT_SIZE_BYTES {
         Some(format!(
-            "the file is {} bytes — prefer a `--range`/`section` slice over the full read",
+            "the file is {} bytes — prefer a --range/section slice over the full read",
             text.len()
         ))
     } else {
@@ -1049,7 +1049,7 @@ pub fn render_rejection(verdicts: &[OpVerdict]) -> String {
     for verdict in verdicts.iter().filter(|verdict| !verdict.ok) {
         let _ = write!(
             text,
-            "\n  op {} {} failed: {}; suggestion: {}",
+            " op {} {} failed: {}; suggestion: {}",
             verdict.op,
             kind_name(verdict.kind),
             verdict.reason.as_deref().unwrap_or("unknown failure"),
@@ -1952,11 +1952,11 @@ const PROTECTED_SUGGESTION: &str = "move the operation outside managed content �
 /// The comments-span door clause appended to a protected-range suggestion
 /// when the refused range intersects the `## Comments` span: the span's
 /// content is written through the `comments` tool alone.
-const COMMENTS_DOOR_CLAUSE: &str = "comment content is written through the `comments` tool alone: op `update` replaces a comment body (fetch it first with op `show`)";
+const COMMENTS_DOOR_CLAUSE: &str = "comment content is written through the comments tool alone: op update replaces a comment body (fetch it first with op show)";
 
 /// The recovery pointer for a section selector that names or resolves
 /// into the managed `## Comments` span.
-const SPAN_DOOR_SUGGESTION: &str = "write the comment through the `comments` tool — op `update` replaces a comment body (fetch it first with op `show`)";
+const SPAN_DOOR_SUGGESTION: &str = "write the comment through the comments tool — op update replaces a comment body (fetch it first with op show)";
 
 /// The overlap recovery suggestion.
 const OVERLAP_SUGGESTION: &str = "merge the overlapping operations or adjust their ranges; every range resolves against the original snapshot coordinates";
@@ -2597,9 +2597,7 @@ pub(crate) fn refuse_register_frontmatter(
     };
     let named = match first_frontmatter_key(raw) {
         Some(key) => {
-            format!(
-                "the write would give a registered file a frontmatter block (first key `{key}`)"
-            )
+            format!("the write would give a registered file a frontmatter block (first key {key})")
         }
         None => "the write would give a registered file a frontmatter block".to_string(),
     };
@@ -2626,7 +2624,7 @@ fn validate_frontmatter_shape(before: &str, after: &str) -> Result<(), String> {
     // would answer a refusal with a second refusal.
     let named = |verb: &str, raw: &str, option: &str| match first_frontmatter_key(raw) {
         Some(key) => format!(
-            "the edit would {verb} a frontmatter block (first key `{key}`): a body edit may \
+            "the edit would {verb} a frontmatter block (first key {key}): a body edit may \
              not change the target's frontmatter shape; {option}"
         ),
         None => format!(
@@ -2708,7 +2706,7 @@ fn lint_output_checked(
     let new_damage = crate::fold::new_details_damage(before, text, span);
     if new_damage > 0 {
         return Err(format!(
-            "edited output would damage the managed tail: {new_damage} new `</details>` \
+            "edited output would damage the managed tail: {new_damage} new </details> \
              defect(s) — a stray closer or an unclosed block (fold integrity is a write \
              invariant)"
         ));

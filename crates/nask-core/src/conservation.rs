@@ -63,7 +63,7 @@ pub(crate) fn check_produced_text(
     let before_markers = managed_markers(before);
     if before_markers.contains("History") && !managed_markers(after).contains("History") {
         return Err(
-            "the transform diverged from its input: the managed `## History` tail is not \
+            "the transform diverged from its input: the managed ## History tail is not \
              visible outside code fences in the produced text"
                 .to_string(),
         );
@@ -90,7 +90,7 @@ pub(crate) fn check_produced_text(
         if !after_titles.contains(&(heading.level, heading.title.clone())) {
             return Err(format!(
                 "the transform diverged from its input: the produced text dropped the heading \
-                 `{}` (level {}) the mutation was not asked to remove",
+                 {} (level {}) the mutation was not asked to remove",
                 heading.title, heading.level
             ));
         }

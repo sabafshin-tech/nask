@@ -42,7 +42,7 @@ pub enum LinkPlacement {
 pub enum ParamError {
     /// `--related` writes into `## Related`; a heading path cannot also
     /// name a target section.
-    #[error("--related adds to the `## Related` section: no heading path allowed")]
+    #[error("--related adds to the ## Related section: no heading path allowed")]
     RelatedWithPath,
     /// Unknown `doc section add --position` spelling (MCP-side guard;
     /// clap rejects the same set at parse time).
@@ -81,8 +81,7 @@ pub struct DocLinkAddParams {
     /// source-relative form; self-links are rejected.
     #[arg(long)]
     pub uri: String,
-    /// Add to the `## Related` section instead (created at the end of
-    /// the doc when missing); mutually exclusive with `path`.
+    /// Add to the ## Related section instead (created at the end of the doc when missing); mutually exclusive with path.
     //
     // `Option<bool>` keeps the MCP wire shape (`boolean | null`,
     // defaulted); the explicit `SetTrue` action keeps the CLI's bare
@@ -659,9 +658,7 @@ pub struct DocFrontmatterSetJsonParams {
     /// that serves it works; a stale token rejects loudly).
     #[arg(long = "expect-version")]
     pub expect_version: String,
-    /// A JSON object merged into the frontmatter (converted to YAML via
-    /// serde — no hand-rolled conversion; nested objects become nested
-    /// mappings).
+    /// A JSON object merged into the frontmatter (converted to YAML via serde — no hand-rolled conversion; nested objects become nested mappings).
     pub json: String,
 }
 
@@ -738,8 +735,7 @@ pub struct DocSectionAddParams {
     #[serde(default)]
     #[arg(long = "expect-version")]
     pub expect_version: Option<String>,
-    /// Section content: must contain a heading; the level of its first
-    /// heading is normalized to the derived level.
+    /// Section content: must contain a heading; the level of its first heading is normalized to the derived level.
     #[arg(long)]
     pub content: String,
     /// Where to insert: `after` the section named by `path` (default;
@@ -823,8 +819,7 @@ pub struct DocSectionDeleteParams {
     /// that serves it works; a stale token rejects loudly).
     #[arg(long = "expect-version")]
     pub expect_version: String,
-    /// Heading path segments of the section to delete (with its
-    /// children).
+    /// Heading path segments of the section to delete (with its children).
     #[serde(default)]
     #[arg(required = true)]
     pub path: Vec<String>,
@@ -861,8 +856,7 @@ pub struct DocTableInsertRowParams {
     #[serde(default)]
     #[arg(long = "expect-version")]
     pub expect_version: Option<String>,
-    /// One cell per column (the table's column count); the row is
-    /// appended after the last data row.
+    /// One cell per column (the table's column count); the row is appended after the last data row.
     #[arg(long = "row", value_name = "CELL", required = true)]
     pub row: Vec<String>,
     /// Heading path segments of the section containing the table.
@@ -915,8 +909,7 @@ pub struct DocItemAddParams {
     /// Item text (single line; must not be empty).
     #[arg(long)]
     pub item: String,
-    /// List marker: `-`, `*`, `+`, or a numbered marker like `1.`
-    /// (default `-`).
+    /// List marker: -, *, +, or a numbered marker like 1. (default -).
     #[serde(default = "default_bullet")]
     #[arg(long, default_value = "-")]
     pub bullet: String,
@@ -948,7 +941,7 @@ pub struct DocCalloutAddParams {
     /// Callout kind: NOTE, TIP, WARNING, DANGER (case-insensitive).
     #[arg(long)]
     pub kind: String,
-    /// Callout text (may span lines; blank lines become a bare `>`).
+    /// Callout text (may span lines; blank lines become a bare >).
     #[arg(long)]
     pub text: String,
     /// Heading path segments of the target section.
@@ -975,8 +968,7 @@ pub struct DocDetailsAddParams {
     #[serde(default)]
     #[arg(long = "expect-version")]
     pub expect_version: Option<String>,
-    /// Insert before block `index` (1-based); omitted appends at the
-    /// end.
+    /// Insert before block index (1-based); omitted appends at the end.
     #[serde(default)]
     #[arg(long)]
     pub index: Option<usize>,
@@ -1002,8 +994,7 @@ pub struct DocDetailsEditParams {
     /// 1-based block index.
     #[arg(long)]
     pub index: usize,
-    /// New summary (an empty string removes the summary; when omitted,
-    /// the current summary is kept).
+    /// New summary (an empty string removes the summary; when omitted, the current summary is kept).
     #[serde(default)]
     #[arg(long)]
     pub summary: Option<String>,
@@ -1164,36 +1155,29 @@ pub struct DocRenameParams {
     // for the subject parameter; `id` stays canonical on the wire.
     #[serde(alias = "target")]
     pub id: String,
-    /// The new file stem (sans `.md`), mutually exclusive with `path`.
-    /// A docs-tree document keeps its place: it lands in its type's
-    /// directory, preserving the sub-path it already occupies beneath that
-    /// directory, and a document outside its type's directory moves into
-    /// it. An ADR's name is `ADR-NNNN-<stem>`: the stem supplies the slug
-    /// and the number is the document's own, or the next free one when it
-    /// claims none. A registered file keeps its current parent directory
-    /// and its register key is rewritten to the new stem. Must be a safe
-    /// slug (lowercase alnum + hyphens, no leading dot, no path separators,
-    /// no ADR number prefix).
+    /// The new file stem (sans .md), mutually exclusive with path. A docs-tree document keeps its place: it lands in its type's directory, preserving the sub-path it already occupies beneath that directory, and a document outside its type's directory moves into it. An ADR's name is ADR-NNNN-<stem>: the stem supplies the slug and the number is the document's own, or the next free one when it claims none. A registered file keeps its current parent directory and its register key is rewritten to the new stem. Must be a safe slug (lowercase alnum + hyphens, no leading dot, no path separators, no ADR number prefix).
     #[serde(default)]
     #[arg(long, group = "rename_destination")]
+    #[expect(
+        rustdoc::invalid_html_tags,
+        reason = "model-facing schema text is plain prose; angle-bracket examples are literal text"
+    )]
     pub new_stem: Option<String>,
-    /// Vault-root-relative `.md` path naming the destination file exactly,
-    /// mutually exclusive with `new_stem`. A docs-tree destination is used
-    /// verbatim (no type directory is imposed); a registered destination
-    /// becomes the new register key. A rename may not cross the
-    /// content-root boundary between the register and the docs tree.
+    /// Vault-root-relative .md path naming the destination file exactly, mutually exclusive with new_stem. A docs-tree destination is used verbatim (no type directory is imposed); a registered destination becomes the new register key. A rename may not cross the content-root boundary between the register and the docs tree.
     #[serde(default)]
     #[arg(long = "path", group = "rename_destination")]
+    #[expect(
+        clippy::doc_markdown,
+        reason = "model-facing schema text is plain prose with no markdown backticks"
+    )]
     pub path: Option<String>,
-    /// Expect-version token for the doc's current bytes (the rename
-    /// class is MANDATORY — the seam validates a supplied token against
-    /// the current doc before any rename or inbound-link rewrite, and a
-    /// stale inbound-link file blocks the rename). The field is OPTIONAL
-    /// on both transports so an omitted token reaches the typed
-    /// `precondition_required` outcome, never a deserialize or clap
-    /// transport error (absence rides the empty-token convention).
+    /// Expect-version token for the doc's current bytes (the rename class is MANDATORY — the seam validates a supplied token against the current doc before any rename or inbound-link rewrite, and a stale inbound-link file blocks the rename). The field is OPTIONAL on both transports so an omitted token reaches the typed precondition_required outcome, never a deserialize or clap transport error (absence rides the empty-token convention).
     #[serde(default)]
     #[arg(long = "expect-version")]
+    #[expect(
+        clippy::doc_markdown,
+        reason = "model-facing schema text is plain prose with no markdown backticks"
+    )]
     pub expect_version: Option<String>,
 }
 
@@ -1220,23 +1204,27 @@ pub struct DocRelatedAddParams {
     #[serde(default)]
     #[arg(long = "expect-version")]
     pub expect_version: Option<String>,
-    /// Issue id (PREFIX-xxxx): written as `[[PREFIX-xxxx]]` — live or
-    /// closed-archived issues resolve; deleted issues are rejected.
+    /// Issue id (PREFIX-xxxx): written as [[PREFIX-xxxx]] — live or closed-archived issues resolve; deleted issues are rejected.
     #[serde(default)]
     #[arg(long, group = "target")]
     pub issue: Option<String>,
-    /// Vault-root-relative `docs/...` path (the source-relative form is
-    /// accepted too): written as `[label](path)` in the canonical
-    /// source-relative form (must resolve; no self-links).
+    /// Vault-root-relative docs/... path (the source-relative form is accepted too): written as [label](path) in the canonical source-relative form (must resolve; no self-links).
     #[serde(default)]
     #[arg(long, group = "target")]
+    #[expect(
+        rustdoc::broken_intra_doc_links,
+        reason = "model-facing schema text is plain prose; bracket examples are literal text"
+    )]
     pub doc: Option<String>,
-    /// External `http(s)://` url: written as `[label](url)`.
+    /// External http(s):// url: written as [label](url).
     #[serde(default)]
     #[arg(long, group = "target")]
+    #[expect(
+        rustdoc::broken_intra_doc_links,
+        reason = "model-facing schema text is plain prose; bracket examples are literal text"
+    )]
     pub uri: Option<String>,
-    /// Entry label (the wikilink alias for `issue`); defaults to the
-    /// target doc's title (`doc`) or the uri (`uri`).
+    /// Entry label (the wikilink alias for issue); defaults to the target doc's title (doc) or the uri (uri).
     #[serde(default)]
     #[arg(long)]
     pub label: Option<String>,
@@ -1268,16 +1256,15 @@ pub struct DocRelatedRemoveParams {
     /// no-op remove still validates the token).
     #[arg(long = "expect-version")]
     pub expect_version: String,
-    /// Issue id (matches `[[PREFIX-xxxx]]` wikilink entries).
+    /// Issue id (matches [[PREFIX-xxxx]] wikilink entries).
     #[serde(default)]
     #[arg(long, group = "target")]
     pub issue: Option<String>,
-    /// Vault-root-relative `docs/...` path (matches link entries
-    /// written in either the vault-root or the source-relative form).
+    /// Vault-root-relative docs/... path (matches link entries written in either the vault-root or the source-relative form).
     #[serde(default)]
     #[arg(long, group = "target")]
     pub doc: Option<String>,
-    /// External `http(s)://` url (matches link entries).
+    /// External http(s):// url (matches link entries).
     #[serde(default)]
     #[arg(long, group = "target")]
     pub uri: Option<String>,
@@ -1321,9 +1308,13 @@ pub struct IssueRelatedAddParams {
     #[serde(default)]
     #[arg(long, group = "target")]
     pub doc: Option<String>,
-    /// External `http(s)://` url: written as `[label](url)`.
+    /// External http(s):// url: written as [label](url).
     #[serde(default)]
     #[arg(long, group = "target")]
+    #[expect(
+        rustdoc::broken_intra_doc_links,
+        reason = "model-facing schema text is plain prose; bracket examples are literal text"
+    )]
     pub uri: Option<String>,
     /// Entry label (the wikilink alias for `issue`).
     #[serde(default)]
@@ -1356,16 +1347,15 @@ pub struct IssueRelatedRemoveParams {
     /// loudly; a no-op remove still validates the token).
     #[arg(long = "expect-version")]
     pub expect_version: String,
-    /// Issue id (matches `[[PREFIX-xxxx]]` wikilink entries).
+    /// Issue id (matches [[PREFIX-xxxx]] wikilink entries).
     #[serde(default)]
     #[arg(long, group = "target")]
     pub issue: Option<String>,
-    /// Vault-root-relative `docs/...` path (matches link entries
-    /// written in either the vault-root or the source-relative form).
+    /// Vault-root-relative docs/... path (matches link entries written in either the vault-root or the source-relative form).
     #[serde(default)]
     #[arg(long, group = "target")]
     pub doc: Option<String>,
-    /// External `http(s)://` url (matches link entries).
+    /// External http(s):// url (matches link entries).
     #[serde(default)]
     #[arg(long, group = "target")]
     pub uri: Option<String>,

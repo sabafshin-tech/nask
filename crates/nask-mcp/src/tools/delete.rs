@@ -30,7 +30,7 @@ impl NaskServer {
     /// Soft-delete a doc or issue into its trash (recoverable via
     /// `restore`).
     #[tool(
-        description = "Soft-delete a doc or issue into trash — recoverable and lossless via `restore`; token-mandatory, other target kinds reject. Details: nask://guide/editing.",
+        description = "Soft-delete a doc or issue into trash — recoverable and lossless via restore; token-mandatory, other target kinds reject. Details: nask://guide/editing.",
         annotations(
             read_only_hint = false,
             idempotent_hint = false,
@@ -188,16 +188,14 @@ impl NaskServer {
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteArgs {
-    /// Target reference: a doc id / file stem / documented path, or an
-    /// issue id (the same resolution as the `read` tool). Only live docs
-    /// and issues can be deleted.
+    /// Target reference: a doc id / file stem / documented path, or an issue id (the same resolution as the read tool). Only live docs and issues can be deleted.
     pub target: String,
-    /// The target's expect-version token: a stale token rejects loudly.
-    /// The wire field is OPTIONAL so an omitted token reaches the typed
-    /// `precondition_required` envelope (never a deserialize transport
-    /// error); a token from any read surface is accepted — the write
-    /// boundary compares it against the current bytes.
+    /// The target's expect-version token: a stale token rejects loudly. The wire field is OPTIONAL so an omitted token reaches the typed precondition_required envelope (never a deserialize transport error); a token from any read surface is accepted — the write boundary compares it against the current bytes.
     #[serde(default)]
+    #[expect(
+        clippy::doc_markdown,
+        reason = "model-facing schema text is plain prose with no markdown backticks"
+    )]
     pub expect_version: Option<String>,
 }
 
@@ -205,7 +203,6 @@ pub struct DeleteArgs {
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RestoreArgs {
-    /// Target reference: the id (or, for a doc, the original stem) of
-    /// the trashed doc or issue.
+    /// Target reference: the id (or, for a doc, the original stem) of the trashed doc or issue.
     pub target: String,
 }

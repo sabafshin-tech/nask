@@ -393,7 +393,7 @@ fn frontmatter_yaml_syntax_findings_fire_with_default_severities() {
     assert_eq!(duplicate.rule, "FRONTMATTER");
     let ambiguous = findings
         .iter()
-        .find(|f| f.message.contains("bare scalar `yes`"))
+        .find(|f| f.message.contains("bare scalar yes"))
         .expect("ambiguous scalar finding");
     assert_eq!(
         ambiguous.severity,
@@ -402,7 +402,7 @@ fn frontmatter_yaml_syntax_findings_fire_with_default_severities() {
     );
     let key = findings
         .iter()
-        .find(|f| f.message.contains("key `1` parses as"))
+        .find(|f| f.message.contains("key 1 parses as"))
         .expect("non-string key finding");
     assert_eq!(key.severity, Severity::Warning);
 }
@@ -424,7 +424,7 @@ fn frontmatter_yaml_syntax_severities_are_configurable() {
     );
     let ambiguous = findings
         .iter()
-        .find(|f| f.message.contains("bare scalar `yes`"))
+        .find(|f| f.message.contains("bare scalar yes"))
         .expect("style finding still fires");
     assert_eq!(
         ambiguous.severity,
@@ -1503,7 +1503,7 @@ doc_types:
     );
     assert!(
         findings.iter().any(|finding| finding.rule == "SECTIONS"
-            && finding.message.contains("renders to `What Ignored is`")),
+            && finding.message.contains("renders to What Ignored is")),
         "{findings:?}"
     );
 }
@@ -1552,7 +1552,7 @@ doc_types:
             registered.iter().any(|finding| finding.rule == "SECTIONS"
                 && finding
                     .message
-                    .contains(&format!("extra section `{section}`"))),
+                    .contains(&format!("extra section {section}"))),
             "a registered target owns no managed section: {registered:?}"
         );
     }
@@ -1570,7 +1570,7 @@ doc_types:
             docs_tree.iter().all(|finding| !(finding.rule == "SECTIONS"
                 && finding
                     .message
-                    .contains(&format!("extra section `{section}`")))),
+                    .contains(&format!("extra section {section}")))),
             "a docs-tree doc keeps the strict exemption: {docs_tree:?}"
         );
     }

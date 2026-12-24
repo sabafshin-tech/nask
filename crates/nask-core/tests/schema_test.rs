@@ -1062,7 +1062,7 @@ fn doc_types_override_drives_conformance_sections() {
     assert!(
         messages
             .iter()
-            .any(|m| m.contains("missing required section: `Summary`")),
+            .any(|m| m.contains("missing required section: Summary")),
         "{messages:?}"
     );
     for builtin_requirement in ["Context", "Details", "Related"] {

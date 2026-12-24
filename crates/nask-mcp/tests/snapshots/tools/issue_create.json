@@ -5,11 +5,11 @@
     "openWorldHint": false,
     "readOnlyHint": false
   },
-  "description": "Create an issue under issues/ from a bundled template or an explicit body, with type, parent, birth-state priority, and labels. Type and template are independent: a template named after a declared type infers that type when `issue_type` is omitted (`template: \"epic\"` creates type `epic`); an explicit `issue_type` overrides the inferred type while the template still renders; omitting `template` leaves the body empty unless `body` is given (`issue_type: \"epic\"` alone creates a bare epic; add `template: \"epic\"` for a filled typed body). Details: nask://guide/issues.",
+  "description": "Create an issue under issues/ from a bundled template or an explicit body, with type, parent, birth-state priority, and labels. Type and template are independent: a template named after a declared type infers that type when issue_type is omitted (template: \"epic\" creates type epic); an explicit issue_type overrides the inferred type while the template still renders; omitting template leaves the body empty unless body is given (issue_type: \"epic\" alone creates a bare epic; add template: \"epic\" for a filled typed body). Details: nask://guide/issues.",
   "inputSchema": {
     "$defs": {
       "Priority": {
-        "description": "The issue's relative-prioritisation value: the named, ordered set\n(`High` … `PriorityUnassigned`).\n\nDeclaration order is rank order — `High` is the most urgent and the\nexplicit `PriorityUnassigned` sentinel ranks lowest. An absent\nfrontmatter value parses as `PriorityUnassigned`: absence and the\nsentinel are one state. The set is fixed by the core and mirrored by\nthe vault's `issue_fields:` declaration.",
+        "description": "The issue's relative-prioritisation value: the named, ordered set (High … PriorityUnassigned). Declaration order is rank order — High is the most urgent and the explicit PriorityUnassigned sentinel ranks lowest. An absent frontmatter value parses as PriorityUnassigned: absence and the sentinel are one state. The set is fixed by the core and mirrored by the vault's issue_fields: declaration.",
         "oneOf": [
           {
             "const": "High",
@@ -39,7 +39,7 @@
     "properties": {
       "body": {
         "default": null,
-        "description": "Optional body for the `## Description` section.",
+        "description": "Optional body for the ## Description section.",
         "type": [
           "string",
           "null"
@@ -48,7 +48,7 @@
       "fields": {
         "additionalProperties": true,
         "default": null,
-        "description": "Extra frontmatter fields keyed by name (the CLI's repeatable\n`--field KEY=VALUE`); values use JSON scalar semantics. Reserved\nkeys (the fixed issue core) are rejected loudly; declared\n`issue_fields:` mandatory fields must all be present; undeclared\nkeys pass through.",
+        "description": "Extra frontmatter fields keyed by name (the CLI's repeatable --field KEY=VALUE); values use JSON scalar semantics. Reserved keys (the fixed issue core) are rejected loudly; declared issue_fields: mandatory fields must all be present; undeclared keys pass through.",
         "type": [
           "object",
           "null"
@@ -56,12 +56,12 @@
       },
       "full_payload": {
         "default": false,
-        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "description": "full_payload: true returns the full serialized JSON in content regardless of size; results over 2048 bytes otherwise ship a compact summary.",
         "type": "boolean"
       },
       "issue_type": {
         "default": null,
-        "description": "Issue type (one of the vault's configured `types:`; defaults to\nthe type inferred from the `template` name when that name is a\ndeclared type, else the vault default, `task`). `issue_type` sets\nthe type only and does not select a template (`doc_create`'s\n`doc_type` selects the template to render; `issue_type` does\nnot): an explicit value overrides the inferred type while\n`template` still renders the body, so `issue_type: \"epic\"` alone\ncreates a bare epic and `issue_type: \"epic\"` with\n`template: \"epic\"` creates a filled typed body. Unknown types\nerror listing the valid types.",
+        "description": "Issue type (one of the vault's configured types:; defaults to the type inferred from the template name when that name is a declared type, else the vault default, task). issue_type sets the type only and does not select a template (doc_create's doc_type selects the template to render; issue_type does not): an explicit value overrides the inferred type while template still renders the body, so issue_type: \"epic\" alone creates a bare epic and issue_type: \"epic\" with template: \"epic\" creates a filled typed body. Unknown types error listing the valid types.",
         "type": [
           "string",
           "null"
@@ -69,7 +69,7 @@
       },
       "label": {
         "default": [],
-        "description": "Birth-state labels (a single string or a list, mirroring\n`issue_update`'s `label`): the issue is born with them — no\nupdate history entries are written. Values are trimmed, must be\nnon-empty, and duplicates collapse.",
+        "description": "Birth-state labels (a single string or a list, mirroring issue_update's label): the issue is born with them — no update history entries are written. Values are trimmed, must be non-empty, and duplicates collapse.",
         "items": {
           "type": "string"
         },
@@ -93,11 +93,11 @@
           }
         ],
         "default": null,
-        "description": "Birth-state priority (`High`, `Medium`, `Low`, or\n`PriorityUnassigned`; default: `PriorityUnassigned`): the issue\nis born with the value in its frontmatter — no update history\nentry is written. A value outside the set errors loudly."
+        "description": "Birth-state priority (High, Medium, Low, or PriorityUnassigned; default: PriorityUnassigned): the issue is born with the value in its frontmatter — no update history entry is written. A value outside the set errors loudly."
       },
       "project": {
         "default": null,
-        "description": "Project name: required when `projects:` is configured in\nnask.yaml; must be a known project name.",
+        "description": "Project name: required when projects: is configured in nask.yaml; must be a known project name.",
         "type": [
           "string",
           "null"
@@ -105,7 +105,7 @@
       },
       "slug": {
         "default": null,
-        "description": "Stable filename slug: overrides the auto-derived slug from the\ntitle; sanitized and must be unique within the status dir.",
+        "description": "Stable filename slug: overrides the auto-derived slug from the title; sanitized and must be unique within the status dir.",
         "type": [
           "string",
           "null"
@@ -113,7 +113,7 @@
       },
       "template": {
         "default": null,
-        "description": "Optional bundled issue template (Built-in templates: task, bug,\nfeature, sub-issue, epic, chore, qa-review, security-review;\nserved at `nask://template/issues/{name}`, guide at\n`nask://guide/issues`) or a user override in\n`.nask/templates/issues/`; mutually exclusive with `body`.\n`template` selects the body only and is independent of\n`issue_type`: a template named after a declared type infers that\ntype when `issue_type` is omitted (`template: \"epic\"` creates type\n`epic`); an explicit `issue_type` overrides the inferred type\nwhile the template still renders; a template not named after a\ndeclared type leaves the type at the vault default. Omitting\n`template` leaves the body empty unless `body` is given\n(`issue_type: \"epic\"` alone creates a bare epic; add\n`template: \"epic\"` for a filled typed body). Unknown names error\nloudly.",
+        "description": "Optional bundled issue template (Built-in templates: task, bug, feature, sub-issue, epic, chore, qa-review, security-review; served at nask://template/issues/{name}, guide at nask://guide/issues) or a user override in .nask/templates/issues/; mutually exclusive with body. template selects the body only and is independent of issue_type: a template named after a declared type infers that type when issue_type is omitted (template: \"epic\" creates type epic); an explicit issue_type overrides the inferred type while the template still renders; a template not named after a declared type leaves the type at the vault default. Omitting template leaves the body empty unless body is given (issue_type: \"epic\" alone creates a bare epic; add template: \"epic\" for a filled typed body). Unknown names error loudly.",
         "type": [
           "string",
           "null"

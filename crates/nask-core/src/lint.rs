@@ -1067,13 +1067,13 @@ fn restore_comments_span(original: &str, candidate: &mut String) -> Result<(), L
     let (original_start, original_end) =
         crate::comment::comments_span(original).ok_or_else(|| {
             LintError::Fix(
-                "the managed `## Comments` span could not be located in the input".to_string(),
+                "the managed ## Comments span could not be located in the input".to_string(),
             )
         })?;
     let (candidate_start, candidate_end) =
         crate::comment::comments_span(candidate).ok_or_else(|| {
             LintError::Fix(
-                "the fix pass lost the managed `## Comments` span; refusing to restore verbatim \
+                "the fix pass lost the managed ## Comments span; refusing to restore verbatim \
              bytes"
                     .to_string(),
             )
@@ -1606,7 +1606,7 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
                     line: 0,
                     column: 0,
                     message: format!(
-                        "issue has no `type` field (defaults to {})",
+                        "issue has no type field (defaults to {})",
                         machine.default_type()
                     ),
                 });
@@ -1977,8 +1977,8 @@ fn placement_findings(
         line: 0,
         column: 0,
         message: format!(
-            "a document of type `{doc_type}` belongs under `{}/` — this one is \
-             at `{display}`; move it under that directory, or declare the type that \
+            "a document of type {doc_type} belongs under {}/ — this one is \
+             at {display}; move it under that directory, or declare the type that \
              matches where it lives",
             crate::graph::vault_relative_path(vault, &base),
         ),
@@ -2003,8 +2003,8 @@ fn register_placement_finding(doc_type: &str, display: &str, legal: &[String]) -
         line: 0,
         column: 0,
         message: format!(
-            "a document of type `{doc_type}` is read by its consumer at {} — this one is \
-             at `{display}`; move it {remedy}, or change its declared type",
+            "a document of type {doc_type} is read by its consumer at {} — this one is \
+             at {display}; move it {remedy}, or change its declared type",
             crate::config::register_legal_locations_phrase(legal),
         ),
     })

@@ -3575,7 +3575,7 @@ fn assert_no_bytes_written(error: &EditBatchError, path: &Path, before: &str) {
         "the refusal names the shape change: {message}"
     );
     assert!(
-        message.contains("`title`"),
+        message.contains("title"),
         "the refusal names the block's first key: {message}"
     );
     assert!(
@@ -3679,7 +3679,7 @@ fn a_body_delete_that_would_remove_a_frontmatter_block_is_refused() {
         "{message}"
     );
     assert!(
-        message.contains("`title`"),
+        message.contains("title"),
         "the refusal names the block's first key: {message}"
     );
     assert!(
@@ -3738,7 +3738,7 @@ fn registered_target_refuses_a_produced_frontmatter_block() {
         "the result gate names the register: {error}"
     );
     assert!(
-        error.contains("first key `title`"),
+        error.contains("first key title"),
         "the result gate names the block's first key: {error}"
     );
     assert_eq!(

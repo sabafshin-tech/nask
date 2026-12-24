@@ -27,7 +27,7 @@ use crate::{NaskServer, list_issues_on_disk};
 pub struct NewAdrArgs {
     /// The ADR title.
     pub title: String,
-    /// ADR status (default `proposed`).
+    /// ADR status (default proposed).
     #[serde(default)]
     pub status: Option<String>,
 }

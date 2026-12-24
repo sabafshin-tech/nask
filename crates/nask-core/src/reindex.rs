@@ -60,11 +60,11 @@ pub const fn reindex_hint(freshness: IndexFreshness) -> Option<&'static str> {
     match freshness {
         IndexFreshness::Fresh => None,
         IndexFreshness::Missing => {
-            Some("index: not built (run `nask vault index rebuild` to rebuild)")
+            Some("index: not built (run nask vault index rebuild to rebuild)")
         }
-        IndexFreshness::Stale => Some("index: stale (run `nask vault index rebuild` to rebuild)"),
+        IndexFreshness::Stale => Some("index: stale (run nask vault index rebuild to rebuild)"),
         IndexFreshness::Unreadable => {
-            Some("index: unreadable (run `nask vault index rebuild` to rebuild)")
+            Some("index: unreadable (run nask vault index rebuild to rebuild)")
         }
     }
 }

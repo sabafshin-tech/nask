@@ -189,8 +189,8 @@ pub struct DoctorRun {
 pub enum DoctorError {
     /// Paths were combined with a vault-level `--only` area.
     #[error(
-        "cannot combine paths with the vault-level `--only` area `{area}`: paths select the \
-         document scope (`--only sections`)"
+        "cannot combine paths with the vault-level --only area {area}: paths select the \
+         document scope (--only sections)"
     )]
     PathsWithVaultArea {
         /// The offending area's wire name.
@@ -227,7 +227,7 @@ pub enum DoctorError {
     #[error(transparent)]
     Ids(#[from] crate::ids::IdsError),
     /// A document carries no frontmatter `type` to resolve its manifest.
-    #[error("missing `type` in the document frontmatter")]
+    #[error("missing type in the document frontmatter")]
     MissingType,
     /// A repair addresses a path the vault's `managed_paths:` register
     /// declares. The register is repository-authored and the repair is
@@ -333,7 +333,7 @@ fn doctor_run_with_hooks(
                     "index config: auto (auto-indexing on)".to_string()
                 } else {
                     "index config: manual (auto-indexing off — queries use the last built index; \
-                     `nask vault index rebuild` rebuilds, or `nask vault doctor fix`)"
+                     nask vault index rebuild rebuilds, or nask vault doctor fix)"
                         .to_string()
                 },
                 Vec::new(),
@@ -563,7 +563,7 @@ fn doctor_run_with_hooks(
                 // frontmatter repair fixes it; genuinely foreign docs
                 // keep the conversion hint.
                 let hint = if doc::import_can_convert(&reason) {
-                    "run `nask doc import` to convert"
+                    "run nask doc import to convert"
                 } else {
                     "repair the frontmatter to satisfy the schema"
                 };
@@ -757,7 +757,7 @@ fn managed_check_with(vault: &Vault, b: &mut ReportBuilder<'_>, findings: &[Mana
                             removed.push(key);
                         }
                         Ok(_) => residual.push(format!(
-                            "{} (removal made no change: `{key}` is not declared in the register)",
+                            "{} (removal made no change: {key} is not declared in the register)",
                             row(finding)
                         )),
                         Err(error) => {
@@ -1007,7 +1007,7 @@ fn workflow_check(vault: &Vault, b: &mut ReportBuilder<'_>) {
             "workflow",
             Some(DoctorArea::Workflow),
             true,
-            "workflow: default (simple — no status config; `nask vault doctor fix` pins it \
+            "workflow: default (simple — no status config; nask vault doctor fix pins it \
              explicitly)"
                 .to_string(),
             Vec::new(),
@@ -1120,7 +1120,7 @@ fn gating_check(vault: &Vault, b: &mut ReportBuilder<'_>) {
                     b.push_unindexed_repair(
                         Some(DoctorArea::Gating),
                         "tools gating: would rewrite nask.yaml (the rewrite does not preserve \
-                         comments; unknown keys inside `tools:` are dropped)"
+                         comments; unknown keys inside tools: are dropped)"
                             .to_string(),
                     );
                 } else {
@@ -1136,7 +1136,7 @@ fn gating_check(vault: &Vault, b: &mut ReportBuilder<'_>) {
                             b.push_unindexed_repair(
                                 Some(DoctorArea::Gating),
                                 "tools gating: nask.yaml rewritten (rewrite does not preserve \
-                                 comments; unknown keys inside `tools:` are dropped)"
+                                 comments; unknown keys inside tools: are dropped)"
                                     .to_string(),
                             );
                             // R5: a successful rewrite leaves no findings.
@@ -1158,7 +1158,7 @@ fn gating_check(vault: &Vault, b: &mut ReportBuilder<'_>) {
             }
             if retired && !repaired {
                 lines.push(
-                    "tools gating: run `nask vault doctor fix` to substitute the retired names \
+                    "tools gating: run nask vault doctor fix to substitute the retired names \
                      with their successors"
                         .to_string(),
                 );
@@ -1483,7 +1483,7 @@ fn register_placement_row(display: &str, doc_type: &str, legal: &[String]) -> Op
         "to one of those locations"
     };
     Some(format!(
-        "[LAYOUT] {display}: a document of type `{doc_type}` is placed by its consumer at {} \
+        "[LAYOUT] {display}: a document of type {doc_type} is placed by its consumer at {} \
          — no repair; move it {remedy}, or change its declared type",
         crate::config::register_legal_locations_phrase(legal),
     ))
@@ -1514,12 +1514,13 @@ fn walked_doc_display(vault: &Vault, destination: &Path) -> String {
 /// about `subject`; every other error — a noun phrase such as an invalid
 /// category, a config error, or a precondition — stays verbatim.
 fn doc_refusal_detail(error: &doc::DocError, subject: &str) -> String {
-    let doc::DocError::EntryPath { reason, .. } = error else {
+    let doc::DocError::EntryPath { path, reason } = error else {
         return error.to_string();
     };
-    let Some((_, clause)) = reason
-        .strip_prefix("destination `")
-        .and_then(|rest| rest.split_once("` "))
+    let Some(clause) = reason
+        .strip_prefix("destination ")
+        .and_then(|rest| rest.strip_prefix(path.as_str()))
+        .and_then(|rest| rest.strip_prefix(' '))
     else {
         return reason.clone();
     };
@@ -1544,7 +1545,7 @@ fn doc_placement_row(
     base: &Path,
 ) -> String {
     format!(
-        "[LAYOUT] {}: a document of type `{doc_type}` belongs under `{}/` — destination {}",
+        "[LAYOUT] {}: a document of type {doc_type} belongs under {}/ — destination {}",
         lint::display_path(vault, source),
         lint::display_path(vault, base),
         walked_doc_display(vault, destination),
@@ -1613,7 +1614,7 @@ fn scan_doc_placements(vault: &Vault) -> Result<DocPlacementScan, DoctorError> {
             Err(error) if doc_move_aborts(&error) => return Err(DoctorError::Doc(error)),
             Err(error) => {
                 items.push(DocPlacementItem::Refusal(format!(
-                    "[LAYOUT] {display}: a document of type `{doc_type}` belongs under `{}/` \
+                    "[LAYOUT] {display}: a document of type {doc_type} belongs under {}/ \
                      — no move: {}",
                     lint::display_path(vault, &base),
                     doc_refusal_detail(&error, "the destination directory"),
@@ -2789,8 +2790,8 @@ fn archive_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
             .iter()
             .map(|key| {
                 format!(
-                    "archive config: archive.{} is retired — run `nask vault doctor fix --only \
-                     archive` to remove it",
+                    "archive config: archive.{} is retired — run nask vault doctor fix --only \
+                     archive to remove it",
                     key.key
                 )
             })
@@ -3168,7 +3169,7 @@ fn archive_report_rows(
             let clears = crate::archive::dirty_ratio_after_compaction_in_log(&log.log)
                 .is_ok_and(|ratio| ratio <= log.threshold);
             let route = if clears {
-                "; run `nask vault doctor fix` to compact"
+                "; run nask vault doctor fix to compact"
             } else {
                 " — the retained deltas are permanently non-canonical, so compaction cannot \
                  clear this row; appending snapshots lowers it"
@@ -3199,7 +3200,7 @@ fn archive_report_rows(
                     .is_ok_and(|plan| plan.seals_anything() && plan.remainder_bytes <= log.bound);
                 let mut row = format!(
                     "[ARCHIVE] {}: {bytes} bytes, over the {}-byte archive.segment.max_bytes \
-                     bound; run `nask vault doctor fix --only archive` to seal it into ordered \
+                     bound; run nask vault doctor fix --only archive to seal it into ordered \
                      segments",
                     path.display(),
                     log.bound
@@ -3209,11 +3210,11 @@ fn archive_report_rows(
                         Ok(plan) if plan.seals_anything() => {
                             " (the seal cannot bring the file under the bound: the remainder \
                              still exceeds it — a JSONL record cannot be split; raise \
-                             `archive.segment.max_bytes` or set it to 0)"
+                             archive.segment.max_bytes or set it to 0)"
                         }
                         Ok(_) => {
                             " (nothing can be sealed here — this month's 999-segment name \
-                             space is spent: raise `archive.segment.max_bytes` or set it to 0)"
+                             space is spent: raise archive.segment.max_bytes or set it to 0)"
                         }
                         Err(_) => {
                             " (the seal cannot be planned while a line does not parse — see \
@@ -3227,7 +3228,7 @@ fn archive_report_rows(
                 rows.push(format!(
                     "[ARCHIVE] {}: {bytes} bytes, over the {}-byte archive.segment.max_bytes \
                      bound; a sealed segment is never re-chunked, so raise \
-                     `archive.segment.max_bytes` (or set it to 0) to clear this row",
+                     archive.segment.max_bytes (or set it to 0) to clear this row",
                     path.display(),
                     log.bound
                 ));
@@ -3251,7 +3252,7 @@ fn archive_report_rows(
         rows.push(format!(
             "[ARCHIVE] {}: {} archived record(s) carry a status outside \
              archive.archive_statuses (stored: {statuses}) — historical residue, not an \
-             eviction; recover one with `nask vault archive hydrate {example}`",
+             eviction; recover one with nask vault archive hydrate {example}",
             log.log.current().display(),
             log.residue.len()
         ));
@@ -3541,7 +3542,7 @@ fn hygiene_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
                             "gitignore",
                             format!(
                                 "gitignore: skipped {} (tree missing — create it and rerun \
-                                 `nask vault doctor fix`)",
+                                 nask vault doctor fix)",
                                 note.path.display()
                             ),
                         ),
@@ -3552,7 +3553,7 @@ fn hygiene_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
                             String::new(),
                             vec![format!(
                                 "gitignore: skipped {} (cannot read: {error}) — no bytes were \
-                                 written; fix the file and rerun `nask vault doctor fix`",
+                                 written; fix the file and rerun nask vault doctor fix",
                                 note.path.display()
                             )],
                             false,
@@ -4511,7 +4512,7 @@ mod tests {
     fn doc_refusal_detail_keeps_predicate_clauses_reading_about_their_subject() {
         let claimed = doc::DocError::EntryPath {
             path: "docs/adr/ADR-0010-claim.md".to_string(),
-            reason: "destination `docs/adr/ADR-0010-claim.md` claims ADR number ADR-0010, \
+            reason: "destination docs/adr/ADR-0010-claim.md claims ADR number ADR-0010, \
                      which docs/adr/ADR-0010-holder.md already holds: give this document a \
                      number no other document claims, then rename it again"
                 .to_string(),
@@ -4523,25 +4524,25 @@ mod tests {
         );
         let unmarked = doc::DocError::EntryPath {
             path: "docs/adr/plain-adr.md".to_string(),
-            reason: "destination `docs/adr/plain-adr.md` carries no ADR number in its file \
-                     name: name it `ADR-NNNN-<slug>.md` so the explicit destination carries a \
+            reason: "destination docs/adr/plain-adr.md carries no ADR number in its file \
+                     name: name it ADR-NNNN-<slug>.md so the explicit destination carries a \
                      number"
                 .to_string(),
         };
         assert_eq!(
             doc_refusal_detail(&unmarked, "the document"),
             "the document carries no ADR number in its file name: name it \
-             `ADR-NNNN-<slug>.md` so the file name carries a number"
+             ADR-NNNN-<slug>.md so the file name carries a number"
         );
         let symlinked = doc::DocError::EntryPath {
             path: "docs".to_string(),
-            reason: "destination `docs` has a symlinked component below the docs root \
-                     (`sub`): every directory between the file and the root must be real"
+            reason: "destination docs has a symlinked component below the docs root \
+                     (sub): every directory between the file and the root must be real"
                 .to_string(),
         };
         assert_eq!(
             doc_refusal_detail(&symlinked, "the destination directory"),
-            "the destination directory has a symlinked component below the docs root (`sub`): \
+            "the destination directory has a symlinked component below the docs root (sub): \
              every directory between the file and the root must be real"
         );
     }

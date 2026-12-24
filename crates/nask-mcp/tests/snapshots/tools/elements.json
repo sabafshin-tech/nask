@@ -9,11 +9,11 @@
   "inputSchema": {
     "$defs": {
       "ElementView": {
-        "description": "The view of an [`elements`] call: the `map` kind catalogue plus the\nsix element kinds a target's body carries — code blocks, details\nblocks, links, wikilinks, related entries, and subtasks. The wire\nvalues are stable lowercase tags — renames are breaking changes.\n\nFrontmatter is deliberately NOT an element kind: frontmatter reads\nabsorb into the `read` tool's `meta` view, and the `supersedes` and\ndependency edges are read there (the edge lists) or through the\n`read` tool's graph views (typed edges).",
+        "description": "The view of an [elements] call: the map kind catalogue plus the six element kinds a target's body carries — code blocks, details blocks, links, wikilinks, related entries, and subtasks. The wire values are stable lowercase tags — renames are breaking changes. Frontmatter is deliberately NOT an element kind: frontmatter reads absorb into the read tool's meta view, and the supersedes and dependency edges are read there (the edge lists) or through the read tool's graph views (typed edges).",
         "oneOf": [
           {
             "const": "map",
-            "description": "The target-scoped kind catalogue: the element kinds the resolved\ntarget serves, each with its section scoping. Whole-entity,\nwindowless, and tiny: a positive `limit`/`offset` has no effect\non it, while `limit: 0` rejects loudly on every view.",
+            "description": "The target-scoped kind catalogue: the element kinds the resolved target serves, each with its section scoping. Whole-entity, windowless, and tiny: a positive limit/offset has no effect on it, while limit: 0 rejects loudly on every view.",
             "type": "string"
           },
           {
@@ -23,7 +23,7 @@
           },
           {
             "const": "details",
-            "description": "Top-level `<details>` blocks (docs only).",
+            "description": "Top-level <details> blocks (docs only).",
             "type": "string"
           },
           {
@@ -38,12 +38,12 @@
           },
           {
             "const": "related",
-            "description": "`## Related` entries (docs AND issues).",
+            "description": "## Related entries (docs AND issues).",
             "type": "string"
           },
           {
             "const": "subtask",
-            "description": "The `## Subtasks` checklist (issues only).",
+            "description": "The ## Subtasks checklist (issues only).",
             "type": "string"
           }
         ]
@@ -54,19 +54,19 @@
     "properties": {
       "full_payload": {
         "default": false,
-        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "description": "full_payload: true returns the full serialized JSON in content regardless of size; results over 2048 bytes otherwise ship a compact summary.",
         "type": "boolean"
       },
       "limit": {
         "default": 20,
-        "description": "Maximum items returned (default 20; 0 is rejected on every view;\na positive window has no effect on the windowless `map`)",
+        "description": "Maximum items returned (default 20; 0 is rejected on every view; a positive window has no effect on the windowless map)",
         "format": "uint",
         "minimum": 0,
         "type": "integer"
       },
       "offset": {
         "default": null,
-        "description": "Skip this many items before applying `limit` (default 0; no\neffect on the windowless `map`)",
+        "description": "Skip this many items before applying limit (default 0; no effect on the windowless map)",
         "format": "uint",
         "minimum": 0,
         "type": [
@@ -76,7 +76,7 @@
       },
       "section": {
         "default": [],
-        "description": "Root-anchored heading path of the target section (link/wikilink\nviews only).",
+        "description": "Root-anchored heading path of the target section (link/wikilink views only).",
         "items": {
           "type": "string"
         },
@@ -88,7 +88,7 @@
       },
       "view": {
         "$ref": "#/$defs/ElementView",
-        "description": "The view to serve: the `map` kind catalogue or one element kind."
+        "description": "The view to serve: the map kind catalogue or one element kind."
       }
     },
     "required": [

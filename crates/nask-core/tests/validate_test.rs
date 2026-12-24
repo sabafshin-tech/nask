@@ -435,7 +435,7 @@ fn a_registered_readme_declared_readme_validates_with_zero_sections_findings() {
             .any(|finding| finding.rule == "SECTIONS"
                 && finding
                     .message
-                    .contains("missing required section: `Highlights`")),
+                    .contains("missing required section: Highlights")),
         "{:?}",
         report.findings
     );
@@ -458,7 +458,7 @@ fn a_registered_readme_declared_readme_validates_with_zero_sections_findings() {
             .iter()
             .any(|finding| finding.rule == "SECTIONS"
                 && finding.message.contains("What {{ title }} is")
-                && finding.message.contains("renders to `What other is`")),
+                && finding.message.contains("renders to What other is")),
         "the finding names the declaration and the rendered heading: {:?}",
         report.findings
     );
@@ -599,7 +599,7 @@ fn a_registered_file_derives_its_title_from_the_first_heading_then_the_stem() {
             .findings
             .iter()
             .any(|finding| finding.rule == "SECTIONS"
-                && finding.message.contains("renders to `What OTHER is`")),
+                && finding.message.contains("renders to What OTHER is")),
         "{:?}",
         report.findings
     );
@@ -654,7 +654,7 @@ fn a_registered_adr_reports_its_missing_mandatory_status() {
             .any(|finding| finding.rule == "SECTIONS"
                 && finding
                     .message
-                    .contains("missing required section: `Decision Drivers`")),
+                    .contains("missing required section: Decision Drivers")),
         "section conformance runs for the declared type: {:?}",
         report.findings
     );

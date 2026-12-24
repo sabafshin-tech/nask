@@ -163,8 +163,8 @@ pub enum DocError {
     /// which adopts it without touching a byte and records the type the
     /// create asked for.
     #[error(
-        "could not record `{key}` in the managed_paths register ({reason}); the file was written \
-         and is unmanaged — `doc import {key} --type {declared_type}` manages it"
+        "could not record {key} in the managed_paths register ({reason}); the file was written \
+         and is unmanaged — doc import {key} --type {declared_type} manages it"
     )]
     RegisterIncomplete {
         /// The register key the entry would have declared.
@@ -181,8 +181,8 @@ pub enum DocError {
     /// to the route rule and the choices a caller has, because every
     /// surface already names the input.
     #[error(
-        "is in the docs tree, so its type comes from the file's own frontmatter — drop `--type` \
-         and let the file's own frontmatter declare the type, or pass `--raw` for the shape-free \
+        "is in the docs tree, so its type comes from the file's own frontmatter — drop --type \
+         and let the file's own frontmatter declare the type, or pass --raw for the shape-free \
          caliber; a declared type applies to a registered file, so register the file in place to \
          declare one"
     )]
@@ -221,7 +221,7 @@ pub enum DocError {
     /// Category operations are only supported on research-note docs
     /// (the only type with a `category` field in the default schema;
     /// the category convention is research-note's).
-    #[error("category is only supported for research-note docs (this doc's type is `{0}`)")]
+    #[error("category is only supported for research-note docs (this doc's type is {0})")]
     CategoryType(String),
     /// The category is not a safe `docs/research/<category>/` subdir
     /// name: empty, whitespace, path separators, `..`, or a leading
@@ -242,7 +242,7 @@ pub enum DocError {
     /// A built-in section is disabled for this doc type in the
     /// `doc_sections:` config — the operation would manage a section
     /// the vault disabled.
-    #[error("the `{1}` section is disabled for doc type `{0}` (nask.yaml doc_sections:)")]
+    #[error("the {1} section is disabled for doc type {0} (nask.yaml doc_sections:)")]
     SectionDisabled(String, String),
     /// The move's inbound set cannot be completed: a path the graph
     /// reported is not a live file, or it no longer carries the reference
@@ -298,8 +298,8 @@ pub enum DocError {
     #[error(
         "cannot move: the inbound file {file} sits at {current} but its canonical location is \
          {canonical}; nothing was written — settle the issue's location first: write the issue \
-         once, or, when its directory disagrees with its status, run `nask vault doctor fix \
-         --only layout`; then run the move again"
+         once, or, when its directory disagrees with its status, run nask vault doctor fix \
+         --only layout; then run the move again"
     )]
     InboundSourceNotCanonical {
         /// The inbound source's identity: the issue id.
@@ -371,7 +371,7 @@ pub enum DocError {
     /// id would silently duplicate on the next read). The write is
     /// refused with zero bytes.
     #[error(
-        "comment element `{element}` sits outside the '## Comments' section; the next write \
+        "comment element {element} sits outside the '## Comments' section; the next write \
          would orphan it — move it into the section (or remove it)"
     )]
     OrphanedCommentElement {
@@ -386,9 +386,9 @@ pub enum DocError {
     /// the heading line and everything behind it as a bare duplicate
     /// managed section at the tail.
     #[error(
-        "`## {title}` at line {line} ends the '## Comments' section — a managed-section \
+        "## {title} at line {line} ends the '## Comments' section — a managed-section \
          heading cannot sit inside a comment body; writing it back would leave a bare \
-         duplicate `## {title}` at the tail — rename the heading or move the content out \
+         duplicate ## {title} at the tail — rename the heading or move the content out \
          of the comments section"
     )]
     ManagedHeadingEndsComments {
@@ -591,10 +591,10 @@ impl PartialMove {
                 "the register entry was rewritten to the new path"
             } else if self.completed.contains(&MovePhase::RegisterSet) {
                 "the managed_paths register holds both entries: the new key is declared and \
-                 the old key is stale — run `nask vault doctor` to report the stale entry"
+                 the old key is stale — run nask vault doctor to report the stale entry"
             } else {
                 "the managed_paths register was not updated: the old key is stale with the \
-                 file at the new path — run `nask vault doctor` to report the stale entry"
+                 file at the new path — run nask vault doctor to report the stale entry"
             };
             format!("; register: {state}")
         } else {
@@ -821,7 +821,11 @@ fn parse_create_destination(input: &str) -> Result<CreateDestination, DocError> 
     // names the destination itself.
     let refusal = |reason: &str| DocError::EntryPath {
         path: input.to_string(),
-        reason: format!("destination `{input}` {reason}"),
+        reason: if input.is_empty() {
+            format!("destination {reason}")
+        } else {
+            format!("destination {input} {reason}")
+        },
     };
     if input.is_empty() {
         return Err(refusal(
@@ -831,12 +835,12 @@ fn parse_create_destination(input: &str) -> Result<CreateDestination, DocError> 
     if has_drive_prefix(input) {
         return Err(refusal(
             "starts with a drive prefix: a destination is one vault-root-relative path, never a \
-             `C:` form",
+             C: form",
         ));
     }
     if input.contains('\\') {
         return Err(refusal(
-            "carries a backslash: a destination is one `/`-separated vault-root-relative path",
+            "carries a backslash: a destination is one /-separated vault-root-relative path",
         ));
     }
     if input.chars().any(char::is_control) {
@@ -856,7 +860,7 @@ fn parse_create_destination(input: &str) -> Result<CreateDestination, DocError> 
     let (file_leg, body) = if let Some(file) = relative.strip_suffix(".md") {
         if file.is_empty() {
             return Err(refusal(
-                "names no file: a `.md` destination names the file, not the suffix",
+                "names no file: a .md destination names the file, not the suffix",
             ));
         }
         (true, relative)
@@ -864,7 +868,7 @@ fn parse_create_destination(input: &str) -> Result<CreateDestination, DocError> 
         (false, directory.trim_end_matches('/'))
     } else {
         return Err(refusal(
-            "names neither a file nor a directory: a destination ends in `.md` (a file) or `/` (a \
+            "names neither a file nor a directory: a destination ends in .md (a file) or / (a \
              directory)",
         ));
     };
@@ -886,19 +890,19 @@ fn normalise_destination_components(relative: &str) -> Result<PathBuf, String> {
             "" | "." => {}
             ".." => {
                 return Err(
-                    "names a `..` component: a destination is one vault-root-relative path"
+                    "names a .. component: a destination is one vault-root-relative path"
                         .to_string(),
                 );
             }
             name if name.ends_with('.') => {
                 return Err(format!(
-                    "has a component ending in `.` (`{name}`): some filesystems strip a trailing \
+                    "has a component ending in . ({name}): some filesystems strip a trailing \
                      dot, so it names no stable path"
                 ));
             }
             name if name.ends_with(' ') => {
                 return Err(format!(
-                    "has a component ending in a space (`{name}`): some filesystems strip a \
+                    "has a component ending in a space ({name}): some filesystems strip a \
                      trailing space, so it names no stable path"
                 ));
             }
@@ -1133,7 +1137,7 @@ pub fn create_doc_with_destination(
             && !crate::conformance::value_matches_enum(value, allowed)
         {
             let found = match value.as_str() {
-                Some(text) => format!("`{text}`"),
+                Some(text) => text.to_string(),
                 None => crate::conformance::scalar_kind(value).to_string(),
             };
             return Err(DocError::Schema(SchemaError::Config(format!(
@@ -1201,8 +1205,8 @@ pub fn create_doc_with_destination(
                     vault,
                     &refusal_path,
                     format!(
-                        "names the category `{segment}` but the category argument names \
-                         `{explicit}`: a research-note's category is its `docs/research/` \
+                        "names the category {segment} but the category argument names \
+                         {explicit}: a research-note's category is its docs/research/ \
                          subdirectory"
                     ),
                 ));
@@ -1214,7 +1218,7 @@ pub fn create_doc_with_destination(
                     vault,
                     &refusal_path,
                     "is not under a category directory: a research-note lives under \
-                     `docs/research/<category>/` — name a destination there, or omit the \
+                     docs/research/<category>/ — name a destination there, or omit the \
                      destination to use the category's directory",
                 ));
             }
@@ -1259,7 +1263,7 @@ pub fn create_doc_with_destination(
         };
         let relative = base.strip_prefix(vault.docs_dir()).map_err(|_| {
             DocError::Config(format!(
-                "the declared placement `{}` does not resolve under the docs root {}",
+                "the declared placement {} does not resolve under the docs root {}",
                 base.display(),
                 vault.docs_dir().display()
             ))
@@ -1308,7 +1312,7 @@ pub fn create_doc_with_destination(
                             |resolved| resolved.absolute.clone(),
                         ),
                         "carries no ADR number in its file name: name it \
-                         `ADR-NNNN-<slug>.md`, or name a directory destination and the number is \
+                         ADR-NNNN-<slug>.md, or name a directory destination and the number is \
                          derived",
                     )
                 })?;
@@ -1516,7 +1520,7 @@ fn create_refusal(vault: &Vault, path: &Path, reason: impl Into<String>) -> DocE
     let display = vault_relative_display(vault, path);
     DocError::EntryPath {
         path: display.clone(),
-        reason: format!("destination `{display}` {}", reason.into()),
+        reason: format!("destination {display} {}", reason.into()),
     }
 }
 
@@ -1532,7 +1536,7 @@ fn create_path_context(
     DocError::EntryPath {
         path: display.clone(),
         reason: format!(
-            "could not create the `{doc_type}` document at `{display}`: {cause} — a \
+            "could not create the {doc_type} document at {display}: {cause} — a \
              component of the path is not a directory or is not writable"
         ),
     }
@@ -1615,7 +1619,7 @@ fn resolve_create_destination(
                     vault,
                     &label,
                     format!(
-                        "differs only by ASCII case from the existing `{existing}`: a \
+                        "differs only by ASCII case from the existing {existing}: a \
                          case-insensitive filesystem would resolve it there, so it names no new \
                          path"
                     ),
@@ -1664,14 +1668,14 @@ fn docs_route_root(vault: &Vault) -> Result<PathBuf, DocError> {
     let docs = vault.docs_dir();
     let resolved = resolve_existing_prefix(&docs).ok_or_else(|| {
         DocError::Config(format!(
-            "the docs root `{}` does not resolve under the vault root {}",
+            "the docs root {} does not resolve under the vault root {}",
             vault_relative_display(vault, &docs),
             vault.root.display()
         ))
     })?;
     if !resolved.starts_with(&canonical_vault) {
         return Err(DocError::Config(format!(
-            "the docs root `{}` resolves outside the vault root (`{}`): an external document \
+            "the docs root {} resolves outside the vault root ({}): an external document \
              store is not supported",
             vault_relative_display(vault, &docs),
             resolved.display()
@@ -1728,7 +1732,7 @@ fn guard_contained_directory(
                             vault,
                             label,
                             format!(
-                                "has a {kind} component below the {root_name} (`{display}`): every directory between the file and the root must be real",
+                                "has a {kind} component below the {root_name} ({display}): every directory between the file and the root must be real",
                             ),
                         ));
                     }
@@ -1736,7 +1740,7 @@ fn guard_contained_directory(
                         return Err(create_refusal(
                             vault,
                             label,
-                            format!("has an ancestor that is not a directory (`{display}`)"),
+                            format!("has an ancestor that is not a directory ({display})"),
                         ));
                     }
                     Ok(_) => current = exact,
@@ -1746,7 +1750,7 @@ fn guard_contained_directory(
                                 vault,
                                 label,
                                 format!(
-                                    "differs only by ASCII case from the existing `{existing}`: a case-insensitive filesystem would resolve it there, so it names no new path",
+                                    "differs only by ASCII case from the existing {existing}: a case-insensitive filesystem would resolve it there, so it names no new path",
                                 ),
                             ));
                         }
@@ -1777,7 +1781,7 @@ fn guard_contained_directory(
             vault,
             label,
             format!(
-                "resolves outside the {root_name} {} (`{}`)",
+                "resolves outside the {root_name} {} ({})",
                 root.display(),
                 resolved.display()
             ),
@@ -1824,7 +1828,7 @@ fn refuse_hidden_docs_component(
         vault,
         &destination.absolute(vault),
         format!(
-            "names a hidden component (`{component}`) in the docs tree: the docs tree's \
+            "names a hidden component ({component}) in the docs tree: the docs tree's \
              content walk never lists a dot-name, so the document would be reachable only by \
              its exact path — name a visible path, or create the file outside the docs tree \
              and register it"
@@ -1853,7 +1857,7 @@ fn create_destination_route(
             vault,
             &label,
             format!(
-                "resolves outside the vault root {} (`{}`)",
+                "resolves outside the vault root {} ({})",
                 vault.root.display(),
                 absolute.display()
             ),
@@ -1865,7 +1869,7 @@ fn create_destination_route(
             vault,
             &label,
             format!(
-                "is inside nask's own storage (`{component}`): a storage path is never a document"
+                "is inside nask's own storage ({component}): a storage path is never a document"
             ),
         ));
     }
@@ -2273,10 +2277,10 @@ fn refuse_unrepresentable_fields(
         vault,
         path,
         format!(
-            "cannot carry the effective `{doc_type}` manifest's mandatory field(s) `{}`: a \
-             registered file carries no frontmatter, so the derived field set is only `type` and \
-             `title` — create the document in the docs tree, or choose a type without that field",
-            fields.join("`, `")
+            "cannot carry the effective {doc_type} manifest's mandatory field(s) {}: a \
+             registered file carries no frontmatter, so the derived field set is only type and \
+             title — create the document in the docs tree, or choose a type without that field",
+            fields.join(", ")
         ),
     ))
 }
@@ -2355,7 +2359,7 @@ fn create_register_entry(
                 vault,
                 &resolved.absolute,
                 "derives no file name from the title — name the file with a destination ending \
-                 in `.md`, or choose a title with ASCII letters or digits",
+                 in .md, or choose a title with ASCII letters or digits",
             ));
         }
         resolved.file_path(&format!("{slug}.md"))
@@ -2386,7 +2390,7 @@ fn create_register_entry(
             vault,
             &path,
             format!(
-                "is already managed: the managed_paths register declares `{key}` as type `{}` — \
+                "is already managed: the managed_paths register declares {key} as type {} — \
                  choose another destination, or remove the entry first",
                 entry.declared_type
             ),
@@ -2400,7 +2404,7 @@ fn create_register_entry(
             vault,
             &path,
             format!(
-                "differs only by ASCII case from the registered key `{existing}`: two keys that \
+                "differs only by ASCII case from the registered key {existing}: two keys that \
                  differ only by ASCII case cannot both be registered"
             ),
         ));
@@ -2473,7 +2477,7 @@ fn create_register_entry(
             vault,
             &path,
             format!(
-                "carries a frontmatter block at byte 0 (`{first_key}`): two identities in one \
+                "carries a frontmatter block at byte 0 ({first_key}): two identities in one \
                  file — remove the block from the body, or create the document in the docs tree"
             ),
         ));
@@ -2509,10 +2513,10 @@ fn create_register_entry(
             vault,
             &path,
             format!(
-                "cannot satisfy the effective `{doc_type}` manifest's required section(s) `{}`: \
+                "cannot satisfy the effective {doc_type} manifest's required section(s) {}: \
                  {source}, and a registered file's sections are only what the create writes — \
                  {remedy}",
-                missing.join("`, `")
+                missing.join(", ")
             ),
         ));
     }
@@ -4528,7 +4532,7 @@ fn import_relocation_target(
     // form is the path the move, its locks and its key use.
     let relative = base.strip_prefix(vault.docs_dir()).map_err(|_| {
         DocError::Config(format!(
-            "the declared placement `{}` does not resolve under the docs root {}",
+            "the declared placement {} does not resolve under the docs root {}",
             base.display(),
             vault.docs_dir().display()
         ))
@@ -4613,9 +4617,9 @@ fn adr_import_identity(
                 vault,
                 source,
                 format!(
-                    "names ADR number {} in its file name and ADR number {} in its `adr` \
+                    "names ADR number {} in its file name and ADR number {} in its adr \
                      field: one document carries one number — make the two agree, or remove \
-                     the `adr` field",
+                     the adr field",
                     adr_number_label(from_name),
                     adr_number_label(from_field)
                 ),
@@ -5038,7 +5042,7 @@ pub fn resolve_import(vault: &Vault, input: &str) -> Result<ImportTarget, DocErr
     }
     if has_parent_component(Path::new(trimmed)) {
         return Err(refuse(
-            "names a `..` component: an import path is one vault-root-relative path".to_string(),
+            "names a .. component: an import path is one vault-root-relative path".to_string(),
         ));
     }
     let path = resolve_import_file(vault, trimmed)?;
@@ -5080,7 +5084,7 @@ fn resolve_import_file(vault: &Vault, input: &str) -> Result<PathBuf, DocError> 
         let path = vault.root.join(relative);
         if fs::symlink_metadata(&path).is_err() && !ancestor_is_not_directory(&vault.root, relative)
         {
-            return Err(DocError::NotFound(format!("no file at `{relative}`")));
+            return Err(DocError::NotFound(format!("no file at {relative}")));
         }
         return Ok(path);
     }
@@ -5091,7 +5095,7 @@ fn resolve_import_file(vault: &Vault, input: &str) -> Result<PathBuf, DocError> 
     let docs_exists = fs::symlink_metadata(&docs_candidate).is_ok();
     match (root_exists, docs_exists) {
         (true, true) if !same_entry(&root_candidate, &docs_candidate) => Err(refuse(format!(
-            "names two files: `{relative}` and `{}` — name one by its path",
+            "names two files: {relative} and {} — name one by its path",
             vault_relative_display(vault, &docs_candidate)
         ))),
         (true, _) => Ok(root_candidate),
@@ -5104,7 +5108,7 @@ fn resolve_import_file(vault: &Vault, input: &str) -> Result<PathBuf, DocError> 
         // The surface already names the input it was called with, so the
         // miss names the spellings that were tried and nothing else.
         (false, false) => Err(DocError::NotFound(format!(
-            "no file at `{relative}` or `{}`",
+            "no file at {relative} or {}",
             vault_relative_display(vault, &docs_candidate)
         ))),
     }
@@ -5243,7 +5247,7 @@ impl ImportRouteRefusal {
     fn into_error(self, input: &str) -> DocError {
         let reason = match self {
             Self::Storage(component) => format!(
-                "is inside nask's own storage (`{component}`): a storage path is never a document"
+                "is inside nask's own storage ({component}): a storage path is never a document"
             ),
             Self::Issue => {
                 "is inside the issues tree: an issue is an issue record, not an imported document"
@@ -5305,7 +5309,7 @@ fn validate_entry_path(vault: &Vault, path: &Path) -> Result<String, DocError> {
         return Err(entry_refusal(
             vault,
             path,
-            "names a `..` component: an entry path is one vault-root-relative path".to_string(),
+            "names a .. component: an entry path is one vault-root-relative path".to_string(),
         ));
     }
     let lexical = lexical_entry_key(vault, path)?;
@@ -5313,7 +5317,7 @@ fn validate_entry_path(vault: &Vault, path: &Path) -> Result<String, DocError> {
         return Err(entry_refusal(
             vault,
             path,
-            "is not a Markdown file: an entry names one `.md` file".to_string(),
+            "is not a Markdown file: an entry names one .md file".to_string(),
         ));
     }
     walk_entry_path(vault, path, &lexical)?;
@@ -5337,7 +5341,7 @@ fn validate_entry_path(vault: &Vault, path: &Path) -> Result<String, DocError> {
             vault,
             path,
             format!(
-                "is inside nask's own storage (`{component}`): a storage path is never a document"
+                "is inside nask's own storage ({component}): a storage path is never a document"
             ),
         ));
     }
@@ -5377,13 +5381,13 @@ fn walk_entry_path(vault: &Vault, path: &Path, key: &str) -> Result<(), DocError
         let last = index + 1 == components.len();
         let exact = current.join(component);
         let metadata = fs::symlink_metadata(&exact)
-            .map_err(|_| entry_refusal(vault, path, format!("does not exist: `{component}`")))?;
+            .map_err(|_| entry_refusal(vault, path, format!("does not exist: {component}")))?;
         if metadata.file_type().is_symlink() {
             let reason = if last {
-                format!("is a symlink: an entry is a regular file, never a link (`{component}`)")
+                format!("is a symlink: an entry is a regular file, never a link ({component})")
             } else {
                 format!(
-                    "has a symlinked component below the vault root (`{component}`): every \
+                    "has a symlinked component below the vault root ({component}): every \
                      directory between the file and the root must be real"
                 )
             };
@@ -5394,14 +5398,14 @@ fn walk_entry_path(vault: &Vault, path: &Path, key: &str) -> Result<(), DocError
                 return Err(entry_refusal(
                     vault,
                     path,
-                    format!("names a directory (`{component}`), not a document"),
+                    format!("names a directory ({component}), not a document"),
                 ));
             }
             if !metadata.file_type().is_file() {
                 return Err(entry_refusal(
                     vault,
                     path,
-                    format!("is not a regular file (`{component}`)"),
+                    format!("is not a regular file ({component})"),
                 ));
             }
             return Ok(());
@@ -5410,7 +5414,7 @@ fn walk_entry_path(vault: &Vault, path: &Path, key: &str) -> Result<(), DocError
             return Err(entry_refusal(
                 vault,
                 path,
-                format!("has an ancestor that is not a directory (`{component}`)"),
+                format!("has an ancestor that is not a directory ({component})"),
             ));
         }
         current = exact;
@@ -5610,7 +5614,7 @@ pub fn import_register_entry(
             vault,
             path,
             format!(
-                "carries a frontmatter block at byte 0 (`{first_key}`): two identities in one \
+                "carries a frontmatter block at byte 0 ({first_key}): two identities in one \
                  file — remove the block and import in place, or keep the document in the docs \
                  tree"
             ),
@@ -5624,7 +5628,7 @@ pub fn import_register_entry(
             vault,
             path,
             format!(
-                "differs only by ASCII case from the registered key `{existing}`: two keys that \
+                "differs only by ASCII case from the registered key {existing}: two keys that \
                  differ only by ASCII case cannot both be registered"
             ),
         ));
@@ -5818,7 +5822,7 @@ pub fn unmanage_doc(
     let register = crate::config::managed_paths_register(&text);
     let Some(entry) = register.get(&key) else {
         return Err(DocError::NotFound(format!(
-            "the managed_paths register in nask.yaml declares no entry for `{key}`"
+            "the managed_paths register in nask.yaml declares no entry for {key}"
         )));
     };
     let declared_type = entry.declared_type.clone();
@@ -5844,7 +5848,7 @@ fn unmanage_key(vault: &Vault, input: &str) -> Result<String, DocError> {
     }
     if has_parent_component(Path::new(trimmed)) {
         return Err(refuse(
-            "names a `..` component: an entry path is one vault-root-relative path".to_string(),
+            "names a .. component: an entry path is one vault-root-relative path".to_string(),
         ));
     }
     let relative = trimmed.strip_prefix("./").unwrap_or(trimmed);
@@ -7120,7 +7124,7 @@ pub(crate) fn placement_directory(
     let base = base.map_or_else(|| vault.docs_dir(), Path::to_path_buf);
     let relative = base.strip_prefix(vault.docs_dir()).map_err(|_| {
         DocError::Config(format!(
-            "the declared placement `{}` does not resolve under the docs root {}",
+            "the declared placement {} does not resolve under the docs root {}",
             base.display(),
             vault.docs_dir().display()
         ))
@@ -7169,7 +7173,7 @@ fn adr_rename_identity(
     adr_import_identity(vault, source, doc_type, AdrMovement::Rename)?.map_or_else(
         || {
             Err(DocError::Config(
-                "an `adr` document carries no identity to weld into its name".to_string(),
+                "an adr document carries no identity to weld into its name".to_string(),
             ))
         },
         |identity| Ok(Some(identity)),
@@ -7198,8 +7202,8 @@ fn parse_rename_path(input: &str) -> Result<PathBuf, DocError> {
     match parse_create_destination(input)? {
         CreateDestination::File(path) => Ok(path),
         CreateDestination::Directory(_) => Err(DocError::RenameDestination(format!(
-            "rename destination `{input}` names a directory: a rename names the destination \
-             file ending in `.md` — it has no title to derive a file name from"
+            "rename destination {input} names a directory: a rename names the destination \
+             file ending in .md — it has no title to derive a file name from"
         ))),
     }
 }
@@ -7222,10 +7226,10 @@ fn rename_boundary_refusal(
     destination_route: ImportRoute,
 ) -> DocError {
     DocError::RenameBoundary(format!(
-        "cannot rename `{old_rel}` to `{new_rel}`: the source takes the {}, the destination \
+        "cannot rename {old_rel} to {new_rel}: the source takes the {}, the destination \
          takes the {} — a rename may not cross the content-root boundary. Use the explicit \
-         operations instead: `doc unmanage {old_rel}`, `git mv {old_rel} {new_rel}`, \
-         `doc import {new_rel}`",
+         operations instead: doc unmanage {old_rel}, git mv {old_rel} {new_rel}, \
+         doc import {new_rel}",
         rename_route_label(source_route),
         rename_route_label(destination_route)
     ))
@@ -7238,7 +7242,7 @@ fn validate_rename_stem(new_stem: &str) -> Result<String, DocError> {
         return Err(DocError::InvalidStem {
             stem: new_stem.to_string(),
             reason: format!(
-                "carries the ADR number marker `{number}`: a rename supplies the slug alone, \
+                "carries the ADR number marker {number}: a rename supplies the slug alone, \
                  and a number comes from the document's own claim"
             ),
         });
@@ -7266,7 +7270,7 @@ fn validate_rename_stem(new_stem: &str) -> Result<String, DocError> {
     if clean.contains('/') || clean.contains('\\') || clean.contains("..") {
         return Err(DocError::InvalidStem {
             stem: new_stem.to_string(),
-            reason: "must not contain path separators or `..`".to_string(),
+            reason: "must not contain path separators or ..".to_string(),
         });
     }
     Ok(clean)
@@ -7320,8 +7324,8 @@ pub(crate) fn adr_explicit_path_identity(
             vault,
             source,
             format!(
-                "names ADR number {} in its file name and ADR number {} in its `adr` field: \
-                 one document carries one number — make the two agree, or remove the `adr` field",
+                "names ADR number {} in its file name and ADR number {} in its adr field: \
+                 one document carries one number — make the two agree, or remove the adr field",
                 adr_number_label(from_name),
                 adr_number_label(from_field)
             ),
@@ -7351,8 +7355,8 @@ pub(crate) fn adr_explicit_path_identity(
                 vault,
                 destination,
                 format!(
-                    "{}: an `adr` destination must carry the document's own \
-                         `{expected}-<slug>.md` marker",
+                    "{}: an adr destination must carry the document's own \
+                         {expected}-<slug>.md marker",
                     dest_marker.map_or_else(
                         || "carries no ADR number in its file name".to_string(),
                         |label| format!(
@@ -7373,7 +7377,7 @@ pub(crate) fn adr_explicit_path_identity(
             return Err(create_refusal(
                 vault,
                 destination,
-                "carries no ADR number in its file name: name it `ADR-NNNN-<slug>.md` so \
+                "carries no ADR number in its file name: name it ADR-NNNN-<slug>.md so \
                      the explicit destination carries a number",
             ));
         };
@@ -7381,7 +7385,7 @@ pub(crate) fn adr_explicit_path_identity(
             return Err(create_refusal(
                 vault,
                 destination,
-                "carries no ADR number in its file name: name it `ADR-NNNN-<slug>.md`",
+                "carries no ADR number in its file name: name it ADR-NNNN-<slug>.md",
             ));
         };
         if let Some(holder) = claims.iter().find(|claim| claim.numbers.contains(&value)) {
@@ -7429,8 +7433,8 @@ fn validate_register_rename_destination(
         return Err(DocError::EntryPath {
             path: new_key.clone(),
             reason: format!(
-                "destination `{new_key}` differs only by ASCII case from the current register \
-                 key `{old_key}`: a case-only register move is refused because two keys that \
+                "destination {new_key} differs only by ASCII case from the current register \
+                 key {old_key}: a case-only register move is refused because two keys that \
                  differ only by ASCII case cannot both be registered"
             ),
         });
@@ -7443,8 +7447,8 @@ fn validate_register_rename_destination(
         return Err(DocError::EntryPath {
             path: new_key.clone(),
             reason: format!(
-                "destination `{new_key}` differs only by ASCII case from the registered key \
-                 `{}`: two keys that differ only by ASCII case cannot both be registered",
+                "destination {new_key} differs only by ASCII case from the registered key \
+                 {}: two keys that differ only by ASCII case cannot both be registered",
                 existing.key
             ),
         });
@@ -7455,9 +7459,9 @@ fn validate_register_rename_destination(
         return Err(DocError::EntryPath {
             path: new_key.clone(),
             reason: format!(
-                "destination `{new_key}` is already managed: the managed_paths register \
-                 declares `{new_key}` as type `{}` — choose another destination, or remove \
-                 the entry first with `doc unmanage {new_key}`",
+                "destination {new_key} is already managed: the managed_paths register \
+                 declares {new_key} as type {} — choose another destination, or remove \
+                 the entry first with doc unmanage {new_key}",
                 entry.declared_type
             ),
         });
@@ -7476,7 +7480,7 @@ fn validate_register_rename_destination(
             vault,
             new_path,
             format!(
-                "differs only by ASCII case from the existing `{existing}`: a case-insensitive \
+                "differs only by ASCII case from the existing {existing}: a case-insensitive \
                  filesystem would resolve it there, so it names no new path"
             ),
         ));
@@ -7485,7 +7489,7 @@ fn validate_register_rename_destination(
         return Err(DocError::EntryPath {
             path: new_key.clone(),
             reason: format!(
-                "destination `{new_key}` is gitignored ({reason}); the register is committed \
+                "destination {new_key} is gitignored ({reason}); the register is committed \
                  and the file is not — track the file, or choose another destination"
             ),
         });
@@ -7494,7 +7498,7 @@ fn validate_register_rename_destination(
         return Err(DocError::EntryPath {
             path: new_key.clone(),
             reason: format!(
-                "destination `{new_key}` is inside nask's own storage (`{component}`): a \
+                "destination {new_key} is inside nask's own storage ({component}): a \
                  storage path is never a document"
             ),
         });
@@ -7675,7 +7679,7 @@ fn doc_rename_checked_inner_full(
                 let display = vault_relative_display(vault, destination);
                 return Err(DocError::EntryPath {
                     path: display.clone(),
-                    reason: format!("`{display}` does not resolve under the docs root"),
+                    reason: format!("{display} does not resolve under the docs root"),
                 });
             }
             if source_route != ImportRoute::Frontmatter {
@@ -7720,9 +7724,9 @@ fn doc_rename_checked_inner_full(
             0,
             0,
             format!(
-                "research-note has no `category` field, so it landed at `{landed}`; set \
-                 `category` in its frontmatter (for example, `category: projects`) to place \
-                 it under `docs/research/<category>/`"
+                "research-note has no category field, so it landed at {landed}; set \
+                 category in its frontmatter (for example, category: projects) to place \
+                 it under docs/research/<category>/"
             ),
         ));
     }
@@ -8150,8 +8154,8 @@ pub fn repair_links_checked_with_report(
         match parse_create_destination(input) {
             Ok(CreateDestination::File(path)) => Ok(path),
             Ok(CreateDestination::Directory(_)) => Err(refuse(format!(
-                "repair-links {role} `{input}` names a directory: name one vault-root-relative \
-                 `.md` file"
+                "repair-links {role} {input} names a directory: name one vault-root-relative \
+                 .md file"
             ))),
             Err(error) => Err(error),
         }
@@ -8171,7 +8175,7 @@ pub fn repair_links_checked_with_report(
     let new_rel = rel_string(&new_path_rel);
     if old_rel == new_rel {
         return Err(refuse(format!(
-            "moved-from and moved-to name the same path `{old_rel}`: name the old and new \
+            "moved-from and moved-to name the same path {old_rel}: name the old and new \
              paths of a moved file"
         )));
     }
@@ -8182,13 +8186,13 @@ pub fn repair_links_checked_with_report(
         .map_err(|error| DocError::Io(std::io::Error::other(error.to_string())))?;
     if old_os.exists() || graph.has_node(&old_rel) {
         return Err(refuse(format!(
-            "moved-from `{old_rel}` still resolves to a live file or document: use `doc rename` \
-             or `doc category set` for a live document"
+            "moved-from {old_rel} still resolves to a live file or document: use doc rename \
+             or doc category set for a live document"
         )));
     }
     if !new_os.is_file() {
         return Err(refuse(format!(
-            "moved-to `{new_rel}` does not exist on disk: name the file the moved document \
+            "moved-to {new_rel} does not exist on disk: name the file the moved document \
              now occupies"
         )));
     }
@@ -8300,8 +8304,8 @@ fn repair_verification_error(error: DocError, new_rel: &str) -> DocError {
                 "the source could not be classified while planning the repair"
             };
             DocError::RepairLinks(format!(
-                "cannot repair links: the inbound source `{path}` {problem} against \
-                 `{new_rel}`: {detail}; nothing was written"
+                "cannot repair links: the inbound source {path} {problem} against \
+                 {new_rel}: {detail}; nothing was written"
             ))
         }
         DocError::ReanchorRetargets {
@@ -8309,8 +8313,8 @@ fn repair_verification_error(error: DocError, new_rel: &str) -> DocError {
             uri,
             resolves_to,
         } => DocError::RepairLinks(format!(
-            "cannot repair links: the inbound source `{path}` destination `{uri}` would resolve \
-             to `{resolves_to}` after the move; nothing was written"
+            "cannot repair links: the inbound source {path} destination {uri} would resolve \
+             to {resolves_to} after the move; nothing was written"
         )),
         other => other,
     }
@@ -15011,7 +15015,7 @@ mod rename_destination_tests {
             warning.message
         );
         assert!(
-            warning.message.contains("set `category`"),
+            warning.message.contains("set category"),
             "the advisory suggests the fix: {}",
             warning.message
         );

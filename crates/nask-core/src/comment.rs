@@ -96,7 +96,7 @@ pub enum CommentError {
     #[error("cannot reply to a reply ({0}); replies nest one level deep")]
     NestedReply(String),
     /// `comment_id` named no comment in the thread.
-    #[error("comment id `{0}` not found on this target")]
+    #[error("comment id {0} not found on this target")]
     CommentNotFound(String),
     /// The comment body was empty after trimming.
     #[error("comment body must not be empty after trimming")]
@@ -291,7 +291,7 @@ fn validated_body(comment_body: &str) -> Result<&str, CommentError> {
         let line = line.trim_end();
         if element_heading(line).is_some() {
             return Err(CommentError::Malformed(format!(
-                "comment body line {}: `{line}` is an element heading, not body content",
+                "comment body line {}: {line} is an element heading, not body content",
                 index + 1
             )));
         }
@@ -299,7 +299,7 @@ fn validated_body(comment_body: &str) -> Result<&str, CommentError> {
     for heading in parse::flat_headings(body) {
         if heading.level == 2 && managed_title(heading.title.trim()) {
             return Err(CommentError::Malformed(format!(
-                "comment body line {}: `## {}` is a managed-section heading, not body content",
+                "comment body line {}: ## {} is a managed-section heading, not body content",
                 line_of(body, heading.start),
                 heading.title.trim()
             )));
@@ -314,7 +314,7 @@ fn validated_author(author: &str) -> Result<&str, CommentError> {
     let author = author.trim();
     if author.is_empty() || author.contains(['\n', '\r']) {
         return Err(CommentError::Malformed(format!(
-            "the comment author must be one non-empty line: `{author}`"
+            "the comment author must be one non-empty line: {author}"
         )));
     }
     Ok(author)
@@ -326,7 +326,7 @@ fn validated_author(author: &str) -> Result<&str, CommentError> {
 fn validated_timestamp(at: &str) -> Result<(), CommentError> {
     if chrono::DateTime::parse_from_rfc3339(at.trim()).is_err() {
         return Err(CommentError::Malformed(format!(
-            "the comment timestamp must be RFC3339: `{at}`"
+            "the comment timestamp must be RFC3339: {at}"
         )));
     }
     Ok(())
@@ -597,7 +597,7 @@ fn scan_regions(
 
     if lines.first().is_none_or(|line| !line.trim().is_empty()) {
         return Err(CommentError::Malformed(format!(
-            "line {}: expected exactly one blank line after the `## Comments` heading",
+            "line {}: expected exactly one blank line after the ## Comments heading",
             line_no(0)
         )));
     }
@@ -607,7 +607,7 @@ fn scan_regions(
         .is_none()
     {
         return Err(CommentError::Malformed(format!(
-            "line {}: expected an element heading (`### comment-<id>`) after the blank line",
+            "line {}: expected an element heading (### comment-<id>) after the blank line",
             line_no(1)
         )));
     }
@@ -626,21 +626,21 @@ fn scan_regions(
             .is_none_or(|line| !line.trim().is_empty())
         {
             return Err(CommentError::Malformed(format!(
-                "line {}: element heading `comment-{id}` must be followed by exactly one blank line",
+                "line {}: element heading comment-{id} must be followed by exactly one blank line",
                 line_no(index + 1)
             )));
         }
         let attribution_index = index + 2;
         let Some(attribution) = lines.get(attribution_index) else {
             return Err(CommentError::Malformed(format!(
-                "line {}: element `comment-{id}` has no attribution line (`<author>, <timestamp>`)",
+                "line {}: element comment-{id} has no attribution line (<author>, <timestamp>)",
                 line_no(attribution_index)
             )));
         };
         let Some((author, at)) = parse_attribution(attribution) else {
             return Err(CommentError::Malformed(format!(
-                "line {}: element `comment-{id}` attribution line is not \
-                 `<author>, <RFC3339 timestamp>`: `{}`",
+                "line {}: element comment-{id} attribution line is not \
+                 <author>, <RFC3339 timestamp>: {}",
                 line_no(attribution_index),
                 attribution.trim()
             )));
@@ -655,7 +655,7 @@ fn scan_regions(
             .is_some_and(|line| !line.trim().is_empty())
         {
             return Err(CommentError::Malformed(format!(
-                "line {}: element `comment-{id}` attribution line must be followed by exactly \
+                "line {}: element comment-{id} attribution line must be followed by exactly \
                  one blank line",
                 line_no(body_start)
             )));
@@ -707,11 +707,11 @@ fn consume_separator(
         Some(last) if last.trim().is_empty() => Ok(region[..region.len() - 1].join("\n")),
         Some(_) => Err(CommentError::Malformed(match next {
             Some(next_id) => format!(
-                "line {at_line}: a blank line must separate the body of `comment-{id}` \
-                 from the next element `comment-{next_id}`"
+                "line {at_line}: a blank line must separate the body of comment-{id} \
+                 from the next element comment-{next_id}"
             ),
             None => format!(
-                "line {at_line}: a blank line must separate the body of `comment-{id}` \
+                "line {at_line}: a blank line must separate the body of comment-{id} \
                  from the section terminator"
             ),
         })),
@@ -728,7 +728,7 @@ fn build_tree(regions: Vec<ElementRegion>) -> Result<Vec<DocComment>, CommentErr
     for region in regions {
         if let Some(first) = seen.get(&region.id) {
             return Err(CommentError::Malformed(format!(
-                "line {}: duplicate element id `{}` (already defined at line {first})",
+                "line {}: duplicate element id {} (already defined at line {first})",
                 region.line, region.id
             )));
         }
@@ -746,22 +746,22 @@ fn build_tree(regions: Vec<ElementRegion>) -> Result<Vec<DocComment>, CommentErr
         }
         let Some(parent) = comments.last_mut() else {
             return Err(CommentError::Malformed(format!(
-                "line {}: reply `comment-{}` appears before any top-level comment",
+                "line {}: reply comment-{} appears before any top-level comment",
                 region.line, comment.id
             )));
         };
         let expected = format!("{}-r", parent.id);
         let Some(suffix) = comment.id.strip_prefix(&expected) else {
             return Err(CommentError::Malformed(format!(
-                "line {}: reply `comment-{}` does not attach to the preceding \
-                 top-level comment `{}` (expected an id of the form `{expected}<N>`)",
+                "line {}: reply comment-{} does not attach to the preceding \
+                 top-level comment {} (expected an id of the form {expected}<N>)",
                 region.line, comment.id, parent.id
             )));
         };
         if !reply_number(suffix) {
             return Err(CommentError::Malformed(format!(
-                "line {}: reply `comment-{}` must end with `-r<N>`, \
-                 `N` a positive decimal integer",
+                "line {}: reply comment-{} must end with -r<N>, \
+                 N a positive decimal integer",
                 region.line, comment.id
             )));
         }
@@ -801,7 +801,7 @@ fn decode_legacy(content: &str) -> Result<Vec<DocComment>, CommentError> {
     let Some((fence_start, fence_end)) = yaml_fence(content) else {
         return Err(CommentError::Malformed(
             "the section is not a canonical comment sequence and carries no decodable \
-             legacy `yaml` list"
+             legacy yaml list"
                 .to_string(),
         ));
     };
@@ -977,7 +977,7 @@ fn splice_comments(body: &str, block: &str) -> Result<String, CommentError> {
 /// and the managed fold's own structural wrapper lines — never strays.
 fn unmodelled_section() -> CommentError {
     CommentError::Malformed(
-        "'## Comments' accepts only its comment elements — `### comment-<id>` headings, \
+        "'## Comments' accepts only its comment elements — ### comment-<id> headings, \
          attribution lines, and bodies; move other content out of the section"
             .to_string(),
     )

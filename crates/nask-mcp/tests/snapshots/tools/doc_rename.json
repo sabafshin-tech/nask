@@ -12,7 +12,7 @@
     "properties": {
       "expect_version": {
         "default": null,
-        "description": "Expect-version token for the doc's current bytes (the rename\nclass is MANDATORY — the seam validates a supplied token against\nthe current doc before any rename or inbound-link rewrite, and a\nstale inbound-link file blocks the rename). The field is OPTIONAL\non both transports so an omitted token reaches the typed\n`precondition_required` outcome, never a deserialize or clap\ntransport error (absence rides the empty-token convention).",
+        "description": "Expect-version token for the doc's current bytes (the rename class is MANDATORY — the seam validates a supplied token against the current doc before any rename or inbound-link rewrite, and a stale inbound-link file blocks the rename). The field is OPTIONAL on both transports so an omitted token reaches the typed precondition_required outcome, never a deserialize or clap transport error (absence rides the empty-token convention).",
         "type": [
           "string",
           "null"
@@ -20,7 +20,7 @@
       },
       "full_payload": {
         "default": false,
-        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "description": "full_payload: true returns the full serialized JSON in content regardless of size; results over 2048 bytes otherwise ship a compact summary.",
         "type": "boolean"
       },
       "id": {
@@ -29,7 +29,7 @@
       },
       "new_stem": {
         "default": null,
-        "description": "The new file stem (sans `.md`), mutually exclusive with `path`.\nA docs-tree document keeps its place: it lands in its type's\ndirectory, preserving the sub-path it already occupies beneath that\ndirectory, and a document outside its type's directory moves into\nit. An ADR's name is `ADR-NNNN-<stem>`: the stem supplies the slug\nand the number is the document's own, or the next free one when it\nclaims none. A registered file keeps its current parent directory\nand its register key is rewritten to the new stem. Must be a safe\nslug (lowercase alnum + hyphens, no leading dot, no path separators,\nno ADR number prefix).",
+        "description": "The new file stem (sans .md), mutually exclusive with path. A docs-tree document keeps its place: it lands in its type's directory, preserving the sub-path it already occupies beneath that directory, and a document outside its type's directory moves into it. An ADR's name is ADR-NNNN-<stem>: the stem supplies the slug and the number is the document's own, or the next free one when it claims none. A registered file keeps its current parent directory and its register key is rewritten to the new stem. Must be a safe slug (lowercase alnum + hyphens, no leading dot, no path separators, no ADR number prefix).",
         "type": [
           "string",
           "null"
@@ -37,7 +37,7 @@
       },
       "path": {
         "default": null,
-        "description": "Vault-root-relative `.md` path naming the destination file exactly,\nmutually exclusive with `new_stem`. A docs-tree destination is used\nverbatim (no type directory is imposed); a registered destination\nbecomes the new register key. A rename may not cross the\ncontent-root boundary between the register and the docs tree.",
+        "description": "Vault-root-relative .md path naming the destination file exactly, mutually exclusive with new_stem. A docs-tree destination is used verbatim (no type directory is imposed); a registered destination becomes the new register key. A rename may not cross the content-root boundary between the register and the docs tree.",
         "type": [
           "string",
           "null"

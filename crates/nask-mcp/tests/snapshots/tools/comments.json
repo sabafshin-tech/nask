@@ -9,7 +9,7 @@
   "inputSchema": {
     "$defs": {
       "CommentOp": {
-        "description": "The op of a [`comments`] call: enumerate the thread, fetch one comment\nby id, append a comment, or replace an existing comment's body.",
+        "description": "The op of a [comments] call: enumerate the thread, fetch one comment by id, append a comment, or replace an existing comment's body.",
         "oneOf": [
           {
             "const": "list",
@@ -18,17 +18,17 @@
           },
           {
             "const": "show",
-            "description": "Fetch one comment by id (a top-level comment with its reply\nsubtree, or a reply on its own).",
+            "description": "Fetch one comment by id (a top-level comment with its reply subtree, or a reply on its own).",
             "type": "string"
           },
           {
             "const": "add",
-            "description": "Append a comment (or, with `reply_to`, a reply nested under an\nexisting top-level comment).",
+            "description": "Append a comment (or, with reply_to, a reply nested under an existing top-level comment).",
             "type": "string"
           },
           {
             "const": "update",
-            "description": "Replace an existing comment's body (id, author, and creation time\npreserved).",
+            "description": "Replace an existing comment's body (id, author, and creation time preserved).",
             "type": "string"
           }
         ]
@@ -39,7 +39,7 @@
     "properties": {
       "body": {
         "default": null,
-        "description": "The comment body (free text; may span lines) — required for add\nand update.",
+        "description": "The comment body (free text; may span lines) — required for add and update.",
         "type": [
           "string",
           "null"
@@ -47,7 +47,7 @@
       },
       "comment_id": {
         "default": null,
-        "description": "The comment id (`c1`, `c2`, ...; a reply is `c1-r1`) — required\nfor show and update; the id scheme is per-target and stable.",
+        "description": "The comment id (c1, c2, ...; a reply is c1-r1) — required for show and update; the id scheme is per-target and stable.",
         "type": [
           "string",
           "null"
@@ -55,7 +55,7 @@
       },
       "expect_version": {
         "default": null,
-        "description": "Expect-version token for the target's current bytes. Optional\non `add` (without a token the write proceeds safely on its own;\na supplied token is still enforced) and required on `update` —\nan absent token where the operation requires one is the typed\n`precondition_required` outcome, never a transport error. The\nread ops (`list`/`show`) ignore it.",
+        "description": "Expect-version token for the target's current bytes. Optional on add (without a token the write proceeds safely on its own; a supplied token is still enforced) and required on update — an absent token where the operation requires one is the typed precondition_required outcome, never a transport error. The read ops (list/show) ignore it.",
         "type": [
           "string",
           "null"
@@ -63,19 +63,19 @@
       },
       "full_payload": {
         "default": false,
-        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "description": "full_payload: true returns the full serialized JSON in content regardless of size; results over 2048 bytes otherwise ship a compact summary.",
         "type": "boolean"
       },
       "limit": {
         "default": 20,
-        "description": "Maximum index entries returned by `list`, replies included\n(default 20; 0 is rejected on every op; the single-comment ops\ncarry no window).",
+        "description": "Maximum index entries returned by list, replies included (default 20; 0 is rejected on every op; the single-comment ops carry no window).",
         "format": "uint",
         "minimum": 0,
         "type": "integer"
       },
       "offset": {
         "default": null,
-        "description": "Skip this many index entries (replies included) before applying\n`limit` (default 0; `list` only).",
+        "description": "Skip this many index entries (replies included) before applying limit (default 0; list only).",
         "format": "uint",
         "minimum": 0,
         "type": [
@@ -89,7 +89,7 @@
       },
       "reply_to": {
         "default": null,
-        "description": "Reply to an existing top-level comment id (e.g. `c1`); replies\nnest one level deep. `add` only.",
+        "description": "Reply to an existing top-level comment id (e.g. c1); replies nest one level deep. add only.",
         "type": [
           "string",
           "null"

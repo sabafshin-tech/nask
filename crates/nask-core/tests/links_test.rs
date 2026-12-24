@@ -1607,7 +1607,7 @@ fn doc_related_add_gates_a_register_entry_by_its_declared_type() {
     .expect_err("a `raw` override bounds the raw entry");
     let message = error.to_string();
     assert!(
-        message.contains("`related` section is disabled for doc type `raw`"),
+        message.contains("related section is disabled for doc type raw"),
         "the gate names the declared type: {message}"
     );
     assert!(

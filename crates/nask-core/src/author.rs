@@ -27,7 +27,7 @@ use crate::vault::Vault;
 pub enum AuthorError {
     /// No stage of the chain produced a non-empty identity.
     #[error(
-        "no author identity: set NASK_ACTOR, add `author:` to .nask/nask.yaml, \
+        "no author identity: set NASK_ACTOR, add author: to .nask/nask.yaml, \
          or configure git user.name (git config user.name)"
     )]
     Unresolved,

@@ -561,17 +561,17 @@ fn refuse_unless_settable(
             Ok(())
         }
         (ConfigOp::Set, Ability::SetList) => {
-            refusal("list-managed key: use `--add <item>` / `--remove <item>`".to_string())
+            refusal("list-managed key: use --add <item> / --remove <item>".to_string())
         }
         (ConfigOp::Add | ConfigOp::Remove, Ability::Set) => {
-            refusal("not a list key: use a scalar value with `set`".to_string())
+            refusal("not a list key: use a scalar value with set".to_string())
         }
         (_, Ability::File) => refusal(format!(
-            "file-only in v1 — {}; edit .nask/nask.yaml directly, or run `nask config edit`",
+            "file-only in v1 — {}; edit .nask/nask.yaml directly, or run nask config edit",
             entry.effect
         )),
         (_, Ability::ReadOnly) => refusal(format!(
-            "read-only — {}; edit .nask/nask.yaml directly, or run `nask config edit`",
+            "read-only — {}; edit .nask/nask.yaml directly, or run nask config edit",
             entry.effect
         )),
         (_, Ability::Rejected) => refusal(format!("rejected by the loaders ({})", entry.effect)),
@@ -584,7 +584,7 @@ fn refuse_unless_settable(
 fn parse_scalar(raw: &str) -> Result<PatchValue, String> {
     let value: PatchValue = yaml_serde::from_str(raw).map_err(|error| error.to_string())?;
     match value {
-        PatchValue::Null => Err("null is not a value; use `unset` to remove the key".to_string()),
+        PatchValue::Null => Err("null is not a value; use unset to remove the key".to_string()),
         PatchValue::Sequence(_) | PatchValue::Mapping(_) => {
             Err("value must be a YAML scalar".to_string())
         }
@@ -741,7 +741,7 @@ fn plan_key_removal(
     for route in &removals {
         let span = locate_key_span(text, &doc, route).ok_or_else(|| {
             config::ConfigError::Patch(format!(
-                "cannot locate `{}` in nask.yaml; remove the key by hand",
+                "cannot locate {} in nask.yaml; remove the key by hand",
                 route.join(".")
             ))
         })?;

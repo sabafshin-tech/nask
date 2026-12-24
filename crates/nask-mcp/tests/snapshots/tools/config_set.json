@@ -9,7 +9,7 @@
   "inputSchema": {
     "$defs": {
       "ConfigSetOpArg": {
-        "description": "The `config_set` op enum.",
+        "description": "The config_set op enum.",
         "oneOf": [
           {
             "const": "set",
@@ -46,7 +46,7 @@
       },
       "expect_version": {
         "default": null,
-        "description": "Expect-version token for the config file's current bytes (the\nwrite class is MANDATORY; a stale token rejects loudly with the\ncurrent one). The wire field is OPTIONAL so an omitted token\nreaches the typed `precondition_required` envelope, never a\ndeserialize transport error.",
+        "description": "Expect-version token for the config file's current bytes (the write class is MANDATORY; a stale token rejects loudly with the current one). The wire field is OPTIONAL so an omitted token reaches the typed precondition_required envelope, never a deserialize transport error.",
         "type": [
           "string",
           "null"
@@ -54,11 +54,11 @@
       },
       "full_payload": {
         "default": false,
-        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "description": "full_payload: true returns the full serialized JSON in content regardless of size; results over 2048 bytes otherwise ship a compact summary.",
         "type": "boolean"
       },
       "key": {
-        "description": "The dotted key, e.g. `index.auto`.",
+        "description": "The dotted key, e.g. index.auto.",
         "type": "string"
       },
       "op": {
@@ -70,7 +70,7 @@
             "type": "null"
           }
         ],
-        "description": "The op: `set` (default) | `unset` | `add` | `remove`."
+        "description": "The op: set (default) | unset | add | remove."
       },
       "value": {
         "default": null,

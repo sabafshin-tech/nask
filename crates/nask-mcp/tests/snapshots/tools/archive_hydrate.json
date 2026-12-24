@@ -5,7 +5,7 @@
     "openWorldHint": false,
     "readOnlyHint": false
   },
-  "description": "Materialize archived issues back to markdown; the record survives (the live file shadows it); `if_missing` no-ops, `force` overwrites. Details: nask://guide/issues.",
+  "description": "Materialize archived issues back to markdown; the record survives (the live file shadows it); if_missing no-ops, force overwrites. Details: nask://guide/issues.",
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
@@ -20,7 +20,7 @@
       },
       "force": {
         "default": null,
-        "description": "Overwrite a live file (through the canonical writer) and bypass\nthe `archive.hydrate_statuses` policy gate.",
+        "description": "Overwrite a live file (through the canonical writer) and bypass the archive.hydrate_statuses policy gate.",
         "type": [
           "boolean",
           "null"
@@ -28,11 +28,11 @@
       },
       "full_payload": {
         "default": false,
-        "description": "`full_payload: true` returns the full serialized JSON in `content` regardless of size; results over 2048 bytes otherwise ship a compact summary.",
+        "description": "full_payload: true returns the full serialized JSON in content regardless of size; results over 2048 bytes otherwise ship a compact summary.",
         "type": "boolean"
       },
       "ids": {
-        "description": "Issue ids to hydrate (at least one). Accepts a single string or a\nlist.",
+        "description": "Issue ids to hydrate (at least one). Accepts a single string or a list.",
         "items": {
           "type": "string"
         },

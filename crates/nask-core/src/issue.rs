@@ -147,16 +147,13 @@ impl FromStr for IssueStatus {
     }
 }
 
-/// The issue's relative-prioritisation value: the named, ordered set
-/// (`High` … `PriorityUnassigned`).
-///
-/// Declaration order is rank order — `High` is the most urgent and the
-/// explicit `PriorityUnassigned` sentinel ranks lowest. An absent
-/// frontmatter value parses as `PriorityUnassigned`: absence and the
-/// sentinel are one state. The set is fixed by the core and mirrored by
-/// the vault's `issue_fields:` declaration.
+/// The issue's relative-prioritisation value: the named, ordered set (High … PriorityUnassigned). Declaration order is rank order — High is the most urgent and the explicit PriorityUnassigned sentinel ranks lowest. An absent frontmatter value parses as PriorityUnassigned: absence and the sentinel are one state. The set is fixed by the core and mirrored by the vault's issue_fields: declaration.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, schemars::JsonSchema,
+)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "model-facing schema text is plain prose with no markdown backticks"
 )]
 pub enum Priority {
     /// Do next.
@@ -557,13 +554,13 @@ pub enum IssueError {
     /// close guard-rail's bypass — a separate axis that does not open
     /// this write.
     #[error(
-        "refusing the whole-container body replacement: `body` replaces the whole \
-         `## Description` content container and destroys every sibling section inside \
-         it (frontmatter, `## History`, and `## Comments` are the only protected \
-         regions). Pass `allow_replace` (the CLI flag is `--allow-replace`) to confirm \
+        "refusing the whole-container body replacement: body replaces the whole \
+         ## Description content container and destroys every sibling section inside \
+         it (frontmatter, ## History, and ## Comments are the only protected \
+         regions). Pass allow_replace (the CLI flag is --allow-replace) to confirm \
          the wholesale replacement, or make a non-destructive write instead: a \
-         section-scoped `edit` write, or a relationships op (`related_*` / \
-         `supersedes_*`) for links, or the `comments` tool (`op: add`) for comments."
+         section-scoped edit write, or a relationships op (related_* / \
+         supersedes_*) for links, or the comments tool (op: add) for comments."
     )]
     BodyReplaceNotAllowed,
     /// Materialize-on-edit was denied by the archive config
@@ -601,7 +598,7 @@ pub enum IssueError {
     /// record and prunes it; writes then bind the live file again.
     #[error(
         "issue {id} is trashed: writes refuse a deleted issue — restore it first \
-         (`restore` / the restore tool), then write against the live file"
+         (restore / the restore tool), then write against the live file"
     )]
     Trashed {
         /// The trashed issue id.
@@ -1219,7 +1216,7 @@ pub fn apply_issue_fields(
             && !crate::conformance::value_matches_enum(value, allowed)
         {
             let found = match value.as_str() {
-                Some(text) => format!("`{text}`"),
+                Some(text) => text.to_string(),
                 None => crate::conformance::scalar_kind(value).to_string(),
             };
             return Err(IssueError::Parse(format!(
@@ -4935,7 +4932,7 @@ fn check_comments_section(
             }
             _ => {
                 violation = Some(IssueError::Parse(format!(
-                    "{path}: '## Comments' accepts only its comment elements — `### comment-<id>` headings, attribution lines, and bodies — or its legacy yaml block; move other content into '## Description'"
+                    "{path}: '## Comments' accepts only its comment elements — ### comment-<id> headings, attribution lines, and bodies — or its legacy yaml block; move other content into '## Description'"
                 )));
                 break;
             }

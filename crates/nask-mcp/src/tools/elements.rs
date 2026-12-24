@@ -121,18 +121,15 @@ impl NaskServer {
 pub struct ElementsArgs {
     /// Doc id/stem/path under docs/, or an issue id (live or archived).
     pub target: String,
-    /// The view to serve: the `map` kind catalogue or one element kind.
+    /// The view to serve: the map kind catalogue or one element kind.
     pub view: ElementView,
-    /// Root-anchored heading path of the target section (link/wikilink
-    /// views only).
+    /// Root-anchored heading path of the target section (link/wikilink views only).
     #[serde(default)]
     pub section: Vec<String>,
-    /// Maximum items returned (default 20; 0 is rejected on every view;
-    /// a positive window has no effect on the windowless `map`)
+    /// Maximum items returned (default 20; 0 is rejected on every view; a positive window has no effect on the windowless map)
     #[serde(default = "default_elements_limit")]
     pub limit: usize,
-    /// Skip this many items before applying `limit` (default 0; no
-    /// effect on the windowless `map`)
+    /// Skip this many items before applying limit (default 0; no effect on the windowless map)
     #[serde(default)]
     pub offset: Option<usize>,
 }
@@ -156,33 +153,26 @@ pub struct CommentsArgs {
     pub target: String,
     /// The op to run: list, show, add, update.
     pub op: nask_core::unified::CommentOp,
-    /// The comment id (`c1`, `c2`, ...; a reply is `c1-r1`) — required
-    /// for show and update; the id scheme is per-target and stable.
+    /// The comment id (c1, c2, ...; a reply is c1-r1) — required for show and update; the id scheme is per-target and stable.
     #[serde(default)]
     pub comment_id: Option<String>,
-    /// The comment body (free text; may span lines) — required for add
-    /// and update.
+    /// The comment body (free text; may span lines) — required for add and update.
     #[serde(default)]
     pub body: Option<String>,
-    /// Reply to an existing top-level comment id (e.g. `c1`); replies
-    /// nest one level deep. `add` only.
+    /// Reply to an existing top-level comment id (e.g. c1); replies nest one level deep. add only.
     #[serde(default)]
     pub reply_to: Option<String>,
-    /// Expect-version token for the target's current bytes. Optional
-    /// on `add` (without a token the write proceeds safely on its own;
-    /// a supplied token is still enforced) and required on `update` —
-    /// an absent token where the operation requires one is the typed
-    /// `precondition_required` outcome, never a transport error. The
-    /// read ops (`list`/`show`) ignore it.
+    /// Expect-version token for the target's current bytes. Optional on add (without a token the write proceeds safely on its own; a supplied token is still enforced) and required on update — an absent token where the operation requires one is the typed precondition_required outcome, never a transport error. The read ops (list/show) ignore it.
     #[serde(default)]
+    #[expect(
+        clippy::doc_markdown,
+        reason = "model-facing schema text is plain prose with no markdown backticks"
+    )]
     pub expect_version: Option<String>,
-    /// Maximum index entries returned by `list`, replies included
-    /// (default 20; 0 is rejected on every op; the single-comment ops
-    /// carry no window).
+    /// Maximum index entries returned by list, replies included (default 20; 0 is rejected on every op; the single-comment ops carry no window).
     #[serde(default = "default_comments_limit")]
     pub limit: usize,
-    /// Skip this many index entries (replies included) before applying
-    /// `limit` (default 0; `list` only).
+    /// Skip this many index entries (replies included) before applying limit (default 0; list only).
     #[serde(default)]
     pub offset: Option<usize>,
 }

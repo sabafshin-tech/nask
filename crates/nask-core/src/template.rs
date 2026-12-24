@@ -109,7 +109,7 @@ pub enum TemplateError {
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     /// A template frontmatter block opens but never closes.
-    #[error("template frontmatter block is missing a closing `---` or `...` delimiter")]
+    #[error("template frontmatter block is missing a closing --- or ... delimiter")]
     MissingFrontmatterDelimiter,
     /// A template frontmatter block is not a valid YAML mapping.
     #[error("template frontmatter is not a valid YAML mapping: {0}")]
@@ -937,7 +937,7 @@ pub fn fix_legacy_flat_templates(vault: &Vault) -> Result<Vec<(PathBuf, PathBuf)
                 return Err(TemplateError::Config(format!(
                     "legacy flat template {} matches both the doc and issue registries — \
                      refusing to guess a side; move it to \
-                     `.nask/templates/docs/{}/{}.md` or `.nask/templates/issues/{}.md` manually",
+                     .nask/templates/docs/{}/{}.md or .nask/templates/issues/{}.md manually",
                     finding.path.display(),
                     finding.stem,
                     finding.stem,
@@ -1066,9 +1066,9 @@ pub fn template_pairing_findings(
         if validate_template_name(&name).is_err() {
             findings.push(PairingFinding {
                 message: format!(
-                    "user doc template directory `.nask/templates/docs/{name}` has an invalid \
+                    "user doc template directory .nask/templates/docs/{name} has an invalid \
                      name {name:?} — it cannot be addressed as a resource; rename the directory \
-                     and its `{name}.md` file to a single path segment without '/', '\\', ':', \
+                     and its {name}.md file to a single path segment without '/', '\\', ':', \
                      or NUL"
                 ),
             });
@@ -1078,13 +1078,13 @@ pub fn template_pairing_findings(
             continue;
         }
         let message = if name == "bug-report" {
-            "orphan template `bug-report` — `bug-report` is a retired doc type name (bug \
+            "orphan template bug-report — bug-report is a retired doc type name (bug \
              reports are tracker issues); remove or rename the template — do not register the \
              type"
                 .to_string()
         } else {
             format!(
-                "orphan template `{name}` — no doc_types entry and no built-in type of \
+                "orphan template {name} — no doc_types entry and no built-in type of \
                  that name (a typo? register the type or remove the template)"
             )
         };
@@ -1110,7 +1110,7 @@ pub fn template_pairing_findings(
         if validate_template_name(&name).is_err() {
             findings.push(PairingFinding {
                 message: format!(
-                    "user issue template `.nask/templates/issues/{name}.md` has an invalid name \
+                    "user issue template .nask/templates/issues/{name}.md has an invalid name \
                      {name:?} — it cannot be addressed as a resource; rename the file to a single \
                      path segment without '/', '\\', ':', or NUL"
                 ),
@@ -1122,7 +1122,7 @@ pub fn template_pairing_findings(
             findings.push(PairingFinding {
                 message: format!(
                     "issue template {name:?} carries a frontmatter block — it is never \
-                     rendered (issue frontmatter is tracker-owned); remove the `---` block"
+                     rendered (issue frontmatter is tracker-owned); remove the --- block"
                 ),
             });
         }

@@ -739,7 +739,7 @@ fn validate_manifest(name: &str, doc_type: &DocType) -> Result<(), SchemaError> 
     for (index, section) in doc_type.sections.iter().enumerate() {
         if !(1..=6).contains(&section.level) {
             return Err(SchemaError::Config(format!(
-                "doc_types.{name}: section {index} (`{}`) level must be 1-6, found {}",
+                "doc_types.{name}: section {index} ({}) level must be 1-6, found {}",
                 section.name, section.level
             )));
         }
@@ -747,7 +747,7 @@ fn validate_manifest(name: &str, doc_type: &DocType) -> Result<(), SchemaError> 
             && min > max
         {
             return Err(SchemaError::Config(format!(
-                "doc_types.{name}: section {index} (`{}`) min ({min}) exceeds max ({max})",
+                "doc_types.{name}: section {index} ({}) min ({min}) exceeds max ({max})",
                 section.name
             )));
         }
@@ -758,7 +758,7 @@ fn validate_manifest(name: &str, doc_type: &DocType) -> Result<(), SchemaError> 
                 .build()
                 .map_err(|error| {
                     SchemaError::Config(format!(
-                        "doc_types.{name}: section {index} (`{}`) pattern {pattern:?} \
+                        "doc_types.{name}: section {index} ({}) pattern {pattern:?} \
                          does not compile: {error}",
                         section.name
                     ))
@@ -780,18 +780,20 @@ fn validate_section_name(
     if section.is_templated() {
         if section.pattern.is_some() {
             return Err(SchemaError::Config(format!(
-                "doc_types.{name}: section {index} (`{}`) declares both a templated name and a \
+                "doc_types.{name}: section {index} ({}) declares both a templated name and a \
                  pattern — a section has one matching mechanism",
                 section.name
             )));
         }
         let environment = crate::template::environment();
-        let template = environment.template_from_str(&section.name).map_err(|error| {
-            SchemaError::Config(format!(
-                "doc_types.{name}: section {index} (`{}`) name template does not parse: {error}",
-                section.name
-            ))
-        })?;
+        let template = environment
+            .template_from_str(&section.name)
+            .map_err(|error| {
+                SchemaError::Config(format!(
+                    "doc_types.{name}: section {index} ({}) name template does not parse: {error}",
+                    section.name
+                ))
+            })?;
         let mut variables: Vec<String> = template.undeclared_variables(false).into_iter().collect();
         variables.sort();
         let illegal: Vec<String> = variables
@@ -799,13 +801,9 @@ fn validate_section_name(
             .filter(|variable| !SECTION_TEMPLATE_VARIABLES.contains(&variable.as_str()))
             .collect();
         if !illegal.is_empty() {
-            let listed = illegal
-                .iter()
-                .map(|variable| format!("`{variable}`"))
-                .collect::<Vec<_>>()
-                .join(", ");
+            let listed = illegal.join(", ");
             return Err(SchemaError::Config(format!(
-                "doc_types.{name}: section {index} (`{}`) uses disallowed template variable(s) \
+                "doc_types.{name}: section {index} ({}) uses disallowed template variable(s) \
                  {listed} — legal variables: {{title}}",
                 section.name
             )));

@@ -63,7 +63,7 @@ impl NaskServer {
                     }
                     ConfigAction::Get => {
                         let key = args.key.as_deref().ok_or_else(|| {
-                            crate::tools::ToolError::rejection("config get requires `key`")
+                            crate::tools::ToolError::rejection("config get requires key")
                         })?;
                         let view = config_core::get(&vault, key)
                             .map_err(crate::tools::ToolError::rejection)?;
@@ -144,17 +144,17 @@ impl NaskServer {
 /// Arguments of the `config` read tool.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct ConfigArgs {
-    /// The action: `list` | `get` | `effective` | `where` | `check`.
+    /// The action: list | get | effective | where | check.
     action: ConfigAction,
-    /// The dotted key for `get`, e.g. `index.auto`.
+    /// The dotted key for get, e.g. index.auto.
     #[serde(default)]
     key: Option<String>,
-    /// `list`: keep only keys present in the config file.
+    /// list: keep only keys present in the config file.
     #[serde(default)]
     file_only: Option<bool>,
 }
 
-/// The `config` tool's action enum.
+/// The config tool's action enum.
 #[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum ConfigAction {
@@ -186,29 +186,33 @@ impl ConfigAction {
 /// Arguments of the `config_set` mutation tool.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct ConfigSetArgs {
-    /// The dotted key, e.g. `index.auto`.
+    /// The dotted key, e.g. index.auto.
     key: String,
     /// The value (YAML scalar semantics) or the list item.
     #[serde(default)]
     value: Option<String>,
-    /// The op: `set` (default) | `unset` | `add` | `remove`.
+    /// The op: set (default) | unset | add | remove.
     #[serde(default)]
     op: Option<ConfigSetOpArg>,
     /// Validate and report without writing.
     #[serde(default)]
     dry_run: Option<bool>,
-    /// Expect-version token for the config file's current bytes (the
-    /// write class is MANDATORY; a stale token rejects loudly with the
-    /// current one). The wire field is OPTIONAL so an omitted token
-    /// reaches the typed `precondition_required` envelope, never a
-    /// deserialize transport error.
+    /// Expect-version token for the config file's current bytes (the write class is MANDATORY; a stale token rejects loudly with the current one). The wire field is OPTIONAL so an omitted token reaches the typed precondition_required envelope, never a deserialize transport error.
     #[serde(default)]
+    #[expect(
+        clippy::doc_markdown,
+        reason = "model-facing schema text is plain prose with no markdown backticks"
+    )]
     expect_version: Option<String>,
 }
 
-/// The `config_set` op enum.
+/// The config_set op enum.
 #[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[expect(
+    clippy::doc_markdown,
+    reason = "model-facing schema text is plain prose with no markdown backticks"
+)]
 enum ConfigSetOpArg {
     /// Set/replace a scalar value.
     Set,

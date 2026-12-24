@@ -1665,7 +1665,7 @@ fn retired_bug_report_orphan_warning_states_retirement_and_remedy() {
         .iter()
         .map(std::string::ToString::to_string)
         .collect();
-    let expected = "orphan template `bug-report` — `bug-report` is a retired doc type name \
+    let expected = "orphan template bug-report — bug-report is a retired doc type name \
                     (bug reports are tracker issues); remove or rename the template — do not \
                     register the type";
     assert!(
@@ -1677,7 +1677,7 @@ fn retired_bug_report_orphan_warning_states_retirement_and_remedy() {
             && message.contains("register the type or remove the template")),
         "the retired name must not carry the generic register-the-type advice: {messages:?}"
     );
-    let generic = "orphan template `indcident` — no doc_types entry and no built-in type of \
+    let generic = "orphan template indcident — no doc_types entry and no built-in type of \
                    that name (a typo? register the type or remove the template)";
     assert!(
         messages.iter().any(|message| message == generic),
