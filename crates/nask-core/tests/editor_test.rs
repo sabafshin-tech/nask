@@ -136,7 +136,7 @@ fn validate_against_schema(nask_yaml: &str) -> Vec<String> {
 /// single source of truth and `nask_yaml_json_schema()` loads it. This
 /// parity test pins that the on-disk file parses as JSON and its
 /// content is byte-identical (after the deterministic `BTreeMap`
-/// serialization `nask schema --print` also uses) to the emitted
+/// serialization `nask config schema --print` also uses) to the emitted
 /// schema, so a hand-edit of the resource can never silently drift from
 /// what the CLI and the jsonschema validation tests see.
 #[test]
@@ -153,7 +153,7 @@ fn emitted_schema_is_byte_identical_to_the_bundled_resource() {
     let from_file: serde_json::Value =
         serde_json::from_str(&on_disk).expect("bundled schema resource must parse as JSON");
     // The emitted schema is equal to the file, and serializes to the
-    // exact same pretty text `nask schema --print` produces (BTreeMap
+    // exact same pretty text `nask config schema --print` produces (BTreeMap
     // key order makes the round-trip byte-identical).
     let emitted = nask_yaml_json_schema();
     assert_eq!(

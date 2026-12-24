@@ -97,7 +97,7 @@ pub const PROMPT_TRIAGE_ISSUE: &str = include_str!("../resources/prompts/triage_
 pub const DEFAULT_SCHEMA_YAML: &str = include_str!("../resources/schemas/default.yaml");
 
 /// The JSON Schema (Draft 7) describing the `nask.yaml` config surface,
-/// served by `nask schema --print` / `--install`: the file
+/// served by `nask config schema --print` / `--install`: the file
 /// under `resources/schemas/nask-yaml.json` is the single source of
 /// truth, embedded at build time and loaded by
 /// [`crate::editor::nask_yaml_json_schema`]. The editor crate keeps the
@@ -286,8 +286,9 @@ pub fn resource_listing(vault: &Vault) -> Result<Vec<ResourceEntry>, TemplateErr
         uri: "nask://schema".to_string(),
         name: "Effective vault schema".to_string(),
         title: "Effective vault schema".to_string(),
-        description: "The effective doc-type schema of this vault (the built-in manifest with \
-                      nask.yaml doc_types: overrides applied), as YAML text."
+        description: "The effective schema of this vault (the built-in doc-type manifest with \
+                      nask.yaml doc_types: overrides applied and any declared issue_fields: \
+                      included), as YAML text."
             .to_string(),
         mime_type: "application/yaml",
         audience: None,

@@ -16,9 +16,8 @@ open-ended namespaces (`types`, `issue_fields`, `doc_types`,
 user's to choose, except in `status_oslc_state`, which is keyed by the
 core status names — with their entry shapes closed, except a
 `tools.clients.<id>` entry, whose shape is open: an unknown sub-key is
-tolerated there. A config written
-for a newer nask fails loudly; the `version:` marker is the intended
-compatibility mechanism for a real format change.
+tolerated there. The `version:` marker is reserved for a format
+change.
 
 ## archive
 
@@ -163,7 +162,7 @@ compatibility mechanism for a real format change.
 
 | Key | Kind | Default | Set | Strictness | Effect |
 | --- | --- | --- | --- | --- | --- |
-| `status_fsm` | bool | false (absent = simple machine) | set | mixed | Enables/disables transition enforcement |
+| `status_fsm` | bool | absent = simple machine (enforced); explicit false = free-form | set | mixed | Transition-enforcement switch: absent runs the simple machine; true activates the configured machine (requires status_sequence and status_exit_rules); false is free-form |
 | `status_custom` | csv | — | set | fatal | Extra statuses beyond the base set |
 | `status_sequence` | csv | — | set | fatal | Forward path for rule-less statuses |
 | `status_exit_rules` | rules | — | set | fatal | Allowed targets per status (overrides the sequence) |

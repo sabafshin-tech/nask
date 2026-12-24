@@ -827,7 +827,7 @@ pub const PAGES: &[Page] = &[
         stem: "config/paths",
         wiki_path: "config/paths.md",
         title: "Configuring paths and multi-board layout",
-        description: "Content roots and multi-board layouts: docs_dir, issues_dir, and \
+        description: "Content roots and multi-board layouts: `paths.docs`, `paths.issues`, and \
                       project scoping.",
         family: PageFamily::Config,
         source: PageSource::Authored {

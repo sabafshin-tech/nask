@@ -2,8 +2,8 @@
 # Each doc type declares frontmatter fields (mandatory / optional /
 # custom; the auto fields id/created/updated are injected at parse
 # time, never declared) plus the body-skeleton conformance manifest
-# (`sections:`: name/level/kind required|optional|repeatable + pattern
-# for repeatable blocks) and optional per-field `field_type` and
+# (`sections:`: name/level/kind required|optional|repeatable + pattern for
+# any section kind) and optional per-field `field_type` and
 # `enum_values` constraints (FRONTMATTER rule). The bundled doc formats
 # are declared with a mandatory title; their templates supply the
 # remaining frontmatter defaults.
@@ -941,8 +941,8 @@ doc_types:
       - name: "Related"
         kind: required
   # ── Design-doc platform variants ──
-  # Each variant inherits the base design-doc sections plus
-  # 3-7 platform-specific sections.
+  # Each variant inherits the base design-doc sections plus 8-11
+  # platform-specific sections.
   design-doc-web-app:
     fields:
       title:
