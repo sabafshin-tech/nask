@@ -3,8 +3,9 @@
 //!
 //! The DSL grammar reference lives in the static `nask://reference/query-dsl`
 //! resource — the tool description carries the query shape summary
-//! (field filters, quoted phrases, scopes), the limit mechanics, and the
-//! resource pointer.
+//! (field filters, quoted phrases, scopes) and the resource pointer, while
+//! the `limit` parameter documents the default and the zero-size-page
+//! rejection.
 
 use nask_api::{QueryHit, QueryResult};
 use nask_core::index;

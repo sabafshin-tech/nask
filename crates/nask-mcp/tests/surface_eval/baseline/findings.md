@@ -4,8 +4,8 @@ Advisory signals (measured vs expected; deviations are findings to investigate, 
 
 | signal | measured | expected (advisory) |
 | --- | --- | --- |
-| bill_bytes | 83728 B | Δ +1761 B (+2.15%) vs pre-fold baseline 81967 B; corpus ref 161547 B (secondary); final band 71835-145393 B (re-set over the corpus-ratio band) |
-| tokens_est | ~20932 (chars/4 approx) | advisory ±20%; bytes authoritative |
+| bill_bytes | 83808 B | Δ +80 B (+0.10%) vs pre-fold baseline 83728 B; corpus ref 161547 B (secondary); final band 71835-145393 B (re-set over the corpus-ratio band) |
+| tokens_est | ~20952 (chars/4 approx) | advisory ±20%; bytes authoritative |
 | SDR_core | 1.000 | 1.000 floor — no core case loses UNIQUE |
 | AR_all | 0.000 | program aim ≤ 0.100, non-increasing |
 | MGR_all | 0.000 | ↓ toward 0.0 as folds land |

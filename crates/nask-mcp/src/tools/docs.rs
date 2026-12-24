@@ -1231,7 +1231,7 @@ impl SpliceArgs {
     }
 }
 
-/// One operation of the unified edit tool: EITHER a typed element operation tagged with its "op" discriminator OR a coordinate splice over snapshot lines/sections. Splice objects accept only the keys kind, range, section, and text; a present op key wins and classifies the object as an element op, and callout_add requires its kind payload field.
+/// One operation of the unified edit tool: EITHER a typed element operation tagged with its "op" discriminator OR a coordinate splice over snapshot lines/sections. Splice objects accept only the keys kind, range, section, and text; a present op key wins and routes the object by its op name — an element op, or the search_replace op — and callout_add requires its kind payload field.
 //
 // Discriminator convention: `ElementOp` is serde-internally tagged, so
 // schemars emits its `oneOf` members each carrying an

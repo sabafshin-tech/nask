@@ -14,12 +14,15 @@
 //!   `heading::toc_*`, `graph::build_vault_graph`) — no re-implementations.
 //! - `meta` serves doc and live-issue targets; the kind-limited views
 //!   refuse loudly per their recorded reason: `toc` is doc-only (no
-//!   auto-TOC subject), and `links` refuses a target outside the graph's
-//!   node space (one node per Markdown file under `docs/` and `issues/`).
-//!   `section`/`table` serve docs, live and archived issues, and plain
-//!   Markdown through one canonical-text resolution; `links` serves
-//!   docs, live and archived issues. Per-view params
-//!   reject misuse loudly instead of being silently ignored.
+//!   auto-TOC subject), and `links` refuses a target outside its served
+//!   kinds — the graph holds one node per Markdown file under `docs/` and
+//!   `issues/` plus files declared in the `managed_paths:` register
+//!   (archived records hydrate as nodes), while the view serves imported
+//!   docs (docs-tree documents and registered files), live issues, and
+//!   archived issues. `section`/`table` serve docs, live and archived
+//!   issues, and plain Markdown through one canonical-text resolution.
+//!   Per-view params reject misuse loudly instead of being silently
+//!   ignored.
 #![expect(
     clippy::unwrap_used,
     reason = "tests exercise failure paths and unwrap freely"

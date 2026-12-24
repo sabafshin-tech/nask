@@ -1310,7 +1310,7 @@ pub enum ReadView {
     /// levels, line ranges, protected markers, link inventories) plus
     /// the version token, no body lines. Accepted parameters: none.
     Map,
-    /// The canonical section map plus one targeted slice: a section (by heading path) or a line range, resolved from the map with loud bounds. range disables the 2,048-line cap only; the 2,000-character per-line cap remains. Accepted parameters: exactly one of section or range, plus all, refresh, and map_free.
+    /// The canonical section map plus one targeted slice: a section (by heading path) or a line range, resolved from the map with loud bounds. A slice span is explicit, so the 2,048-line cap does not apply; the 2,000-character per-line cap remains. Accepted parameters: exactly one of section or range, plus all, refresh, and map_free.
     Slice,
     /// The cooked read: the canonical document text — the version
     /// preimage (`to_markdown()` for docs, `render_issue` for live and
