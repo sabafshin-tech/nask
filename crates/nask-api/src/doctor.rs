@@ -24,7 +24,9 @@ pub struct DoctorCheckDto {
     /// The human detail: the ok line, or every finding row joined.
     pub detail: String,
     /// Whether a fix run over the selected areas repairs every finding
-    /// this check reported (a dry run projects on this flag).
+    /// this check reported (a dry run projects on this flag); omitted
+    /// when false.
+    #[serde(default, skip_serializing_if = "nask_core::warning::is_false")]
     pub fixable: bool,
 }
 
@@ -47,7 +49,8 @@ pub struct DoctorResult {
     pub healthy: bool,
     /// Every check outcome, in execution order.
     pub checks: Vec<DoctorCheckDto>,
-    /// Every repair that ran (or would run).
+    /// Every repair that ran (or would run); omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repairs: Vec<DoctorRepairDto>,
 }
 

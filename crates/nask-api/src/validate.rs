@@ -26,10 +26,12 @@ pub const SAMPLE_CAP: usize = 20;
 pub struct ValidateResult {
     /// Number of documents checked.
     pub validated: usize,
-    /// Per-file violations (empty when the vault is clean).
+    /// Per-file violations; omitted when empty (a clean vault).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub violations: Vec<String>,
-    /// Per-file lint reports (findings + block validation); empty when the
-    /// vault is clean.
+    /// Per-file lint reports (findings + block validation); omitted when
+    /// empty (a clean vault).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub findings: Vec<nask_core::lint::FileReport>,
     /// The whole set's count of files with findings or failing blocks,
     /// before the unscoped sample cap; omitted when zero (scoped calls

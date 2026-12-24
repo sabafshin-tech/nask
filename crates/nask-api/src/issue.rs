@@ -13,6 +13,15 @@ use serde::Serialize;
 
 use nask_core::issue::Priority;
 
+/// `skip_serializing_if` helper: the unassigned priority is the default.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if requires fn(&Priority) -> bool"
+)]
+const fn is_priority_unassigned(priority: &Priority) -> bool {
+    matches!(priority, Priority::PriorityUnassigned)
+}
+
 /// An issue's summary fields.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct IssueSummary {
@@ -22,21 +31,27 @@ pub struct IssueSummary {
     pub title: String,
     /// Issue type (frontmatter `type`; mandatory).
     pub r#type: String,
-    /// Parent issue id, when the issue declares a `parent` link.
+    /// Parent issue id, when the issue declares a `parent` link;
+    /// omitted when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
     /// How many issues link to this one as their parent (computed at
     /// read time; never stored).
     pub child_count: usize,
     /// Children progress for `done_when_children_done` types
     /// (epic-style rollup: closed children over total children), present
-    /// when the type rolls up and the issue has children.
+    /// when the type rolls up and the issue has children; omitted when
+    /// absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<RollupProgress>,
     /// Lifecycle status: open, `in_progress`, blocked, deferred, closed.
     pub status: String,
     /// Relative prioritisation: `High`, `Medium`, `Low`, or
-    /// `PriorityUnassigned` (the default).
+    /// `PriorityUnassigned` (the default, omitted).
+    #[serde(default, skip_serializing_if = "is_priority_unassigned")]
     pub priority: Priority,
-    /// Labels.
+    /// Labels; omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<String>,
     /// RFC3339 creation time.
     pub created_at: String,
@@ -44,7 +59,8 @@ pub struct IssueSummary {
     pub updated_at: String,
     /// Subtask rollup (done/total), present when the issue has a
     /// `## Subtasks` section with checklist items (computed at read
-    /// time; never stored).
+    /// time; never stored); omitted when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtasks: Option<SubtaskRollup>,
     /// SHA-256 version token of the issue's current rendered bytes
     /// — for a mutation result this is
@@ -125,8 +141,10 @@ pub struct IssueArchiveResult {
     /// would be compacted).
     pub archived: Vec<String>,
     /// Named ids already archived (no live markdown file) — idempotent
-    /// no-ops.
+    /// no-ops; omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub already_archived: Vec<String>,
-    /// Whether this was a dry run (nothing written).
+    /// Whether this was a dry run (nothing written); omitted when false.
+    #[serde(default, skip_serializing_if = "nask_core::warning::is_false")]
     pub dry_run: bool,
 }

@@ -196,7 +196,9 @@ Batch rules (shared by every op):
   class (`match_kind`), the `similarity` score, and a `verify the edit`
   hint on the result. The result carries the same verification report as
   every other op (`reparse_ok`, `new_lint_findings`, link counts,
-  `version`). Runs ALONE in its batch; `dry_run` is not supported for it
+  `version`); default-valued verification fields are omitted as
+  described under Result shape below. Runs ALONE in its batch;
+  `dry_run` is not supported for it
   — a `dry_run: true` call rejects loudly with the op-0 rejection
   envelope (`{applied: false, ops: [{op: 0, kind: "Update", ok: false,
   reason, suggestion}], version}` carrying the target's current
@@ -310,6 +312,47 @@ SHA-256 `version` token — the same token the write boundary compares.
   exposes append/reply as the `doc comment add` / `issue comment add`
   porcelain (body update is MCP-only). The managed `## Comments` span
   stays protected here — a write refusal names the `comments` route.
+
+## Result shape
+
+An edit result omits every field that equals its documented default;
+absence means the default. The fields that always ride are `target`,
+`version`, `changed`, the per-op verdicts (`ops`, omitted only when
+empty), and the non-default signals below. Default-valued fields are
+omitted:
+
+- `text_omitted` when false; `text` is absent when the caller did not
+  opt into the resulting document (`text_omitted: true` then reports
+  the omission).
+- `dry_run` when false; a dry run carries `dry_run: true` and the
+  pre-edit snapshot `version`.
+- `reparse_ok` when true; `reparse_ok: false` is the anomaly signal.
+- `match_kind` when `exact`; tolerant matches emit their class
+  (`whitespace` or `similarity`) with `similarity`/`verify_hint`/`verify`
+  where applicable.
+- `new_lint_findings`, `links_resolved`, and `links_broken` when zero;
+  `links_verified` when true (`links_verified: false` is the
+  graph-build-failure signal).
+- `history_entry` when no history entry was recorded; `ops` and
+  `elements` when empty (the two shapes stay distinct: delegated ops
+  skip verdict synthesis and carry only `elements`).
+- `operation_count` and `kinds` only when they duplicate a non-empty
+  `ops` verdict array; both stay emitted for element and delegated
+  batches whose `ops` is empty.
+- `warnings` when empty, and `warnings[].path` for a warning on the
+  edited target itself (a warning on another file stays vault-relative).
+  `warnings_truncated` when false; `warnings_count` only when the list
+  was truncated (absent means equal to `warnings.len()`).
+- `verify`, `elements`, and `advisories` when empty; `similarity` and
+  `verify_hint` when absent; `did_heal` when false.
+
+On the CLI, `--json` omits the resulting document text by default and
+reports `text_omitted: true`; pass `--include-text` to include it. The
+human rendering always prints the resulting text. Under `--dry-run
+--json`, the candidate text is opt-in through `--include-text`;
+without it the result carries the verdicts, warnings, and version. The
+`search_replace` path follows the same `--json` / `--include-text`
+policy.
 
 ## See also
 

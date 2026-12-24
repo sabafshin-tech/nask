@@ -527,7 +527,6 @@ impl Snapshot {
             // call is one avoidable round-trip.
             status: frontmatter_str(&self.text, "status"),
             version: self.version.clone(),
-            mode: "lines".to_string(),
             total_lines: total,
             lines_shown: lines.len(),
             truncated,
@@ -541,8 +540,7 @@ impl Snapshot {
     }
 }
 
-/// Default cap for a numbered read without an explicit range
-/// (`mode:lines` caps at 2,048 lines).
+/// Default cap for a numbered read without an explicit range.
 pub const NUMBERED_READ_MAX_LINES: usize = 2_048;
 
 /// Per-line character cap on the numbered read (the VS Code
@@ -829,8 +827,6 @@ pub struct NumberedRead {
     /// SHA-256 version token of the frozen bytes; bind an edit batch
     /// with it.
     pub version: String,
-    /// The read mode; always `lines` for the numbered surface.
-    pub mode: String,
     /// Total lines in the snapshot (full-document coordinates).
     pub total_lines: usize,
     /// Number of lines in `lines` (after hidden filtering and cap).
@@ -838,7 +834,9 @@ pub struct NumberedRead {
     /// True when the default [`NUMBERED_READ_MAX_LINES`] cap cut the
     /// result (no `range` was given).
     pub truncated: bool,
-    /// The requested 1-based inclusive range, as given.
+    /// The requested 1-based inclusive range, as given; omitted when
+    /// absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range: Option<(usize, usize)>,
     /// The managed surface hidden from `lines`, named per range —
     /// empty (omitted from the wire shape) whenever nothing is hidden

@@ -8336,7 +8336,10 @@ fn validate_json_scopes_paths_and_prunes_clean_files() {
     let parsed: serde_json::Value =
         serde_json::from_slice(&out.stdout).expect("validate --json emits JSON");
     assert_eq!(parsed["validated"], 1, "{parsed}");
-    assert_eq!(parsed["violations"], serde_json::json!([]), "{parsed}");
+    assert!(
+        parsed.get("violations").is_none(),
+        "an empty violations list is omitted: {parsed}"
+    );
     let reports = parsed["findings"].as_array().expect("findings array");
     assert_eq!(reports.len(), 1, "{parsed}");
     assert!(
@@ -8383,7 +8386,10 @@ fn validate_json_scopes_paths_and_prunes_clean_files() {
     let parsed: serde_json::Value =
         serde_json::from_slice(&out.stdout).expect("validate --json emits JSON");
     assert_eq!(parsed["validated"], 1, "{parsed}");
-    assert_eq!(parsed["findings"], serde_json::json!([]), "{parsed}");
+    assert!(
+        parsed.get("findings").is_none(),
+        "an empty findings list is omitted: {parsed}"
+    );
 
     // A schema violation still exits 1 and rides the violations channel.
     fs::write(
@@ -9773,11 +9779,14 @@ fn doc_line_exact_replace_prints_no_confidence_fields_in_json() {
         String::from_utf8_lossy(&out.stderr)
     );
     let value = parse_json(&out);
-    assert_eq!(value["match_kind"], "exact");
-    assert!(value["similarity"].is_null(), "{value}");
-    assert!(value["verify_hint"].is_null(), "{value}");
     assert!(
-        value["verify"].is_null(),
+        value.get("match_kind").is_none(),
+        "exact is the default match class and is omitted: {value}"
+    );
+    assert!(value.get("similarity").is_none(), "{value}");
+    assert!(value.get("verify_hint").is_none(), "{value}");
+    assert!(
+        value.get("verify").is_none(),
         "exact apply serializes no findings (skip-if-empty): {value}"
     );
     fs::remove_dir_all(&dir).ok();
@@ -9880,7 +9889,14 @@ fn doc_read_numbered_prints_lines_with_version_and_json() {
         String::from_utf8_lossy(&json.stderr)
     );
     let parsed: serde_json::Value = serde_json::from_slice(&json.stdout).expect("json output");
-    assert_eq!(parsed["mode"], "lines");
+    assert!(
+        parsed.get("mode").is_none(),
+        "the constant mode is omitted: {parsed}"
+    );
+    assert!(
+        parsed.get("metrics").is_none(),
+        "read metrics are omitted: {parsed}"
+    );
     assert_eq!(parsed["title"], "Numbered read");
     assert!(
         parsed["version"].as_str().unwrap().starts_with("sha256:"),
@@ -10101,18 +10117,20 @@ fn unified_read_edit_roundtrip_with_batch_json() {
     );
     let parsed: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
     assert_eq!(parsed["target"], "doc");
-    assert_eq!(parsed["mode"], "lines");
+    assert!(
+        parsed.get("mode").is_none(),
+        "the constant mode is omitted: {parsed}"
+    );
+    assert!(
+        parsed.get("metrics").is_none(),
+        "the duplicate read metrics are omitted: {parsed}"
+    );
+    assert!(
+        parsed.get("range").is_none(),
+        "absent range is omitted: {parsed}"
+    );
     assert_eq!(parsed["title"], "Unified Doc");
     assert!(parsed["version"].as_str().unwrap().starts_with("sha256:"));
-    // The bounded read telemetry rides the CLI JSON read.
-    assert_eq!(
-        parsed["metrics"]["lines_read"], parsed["lines_shown"],
-        "metrics lines_read matches the served count"
-    );
-    assert_eq!(parsed["metrics"]["lines_total"], parsed["total_lines"]);
-    assert_eq!(parsed["metrics"]["truncated"], false);
-    assert_eq!(parsed["metrics"]["cache_hit"], false);
-    assert_eq!(parsed["metrics"]["outcome"], "ok");
     let lines = parsed["lines"].as_array().unwrap();
     assert_ne!(lines.as_slice(), [] as [serde_json::Value; 0]);
 
@@ -10163,8 +10181,13 @@ fn unified_read_edit_roundtrip_with_batch_json() {
     let dry_json: serde_json::Value = serde_json::from_slice(&dry.stdout).unwrap();
     assert_eq!(dry_json["dry_run"], true);
     assert_eq!(dry_json["changed"], true);
-    assert_eq!(dry_json["operation_count"], 2);
-    assert_eq!(dry_json["kinds"], serde_json::json!(["Update", "Insert"]));
+    assert!(dry_json.get("operation_count").is_none(), "{dry_json}");
+    assert!(dry_json.get("kinds").is_none(), "{dry_json}");
+    assert!(
+        dry_json.get("text").is_none(),
+        "dry-run text is opt-in: {dry_json}"
+    );
+    assert_eq!(dry_json["text_omitted"], true);
     let file = fs::read_to_string(&doc_path).unwrap();
     assert!(
         file.contains("target line"),
@@ -10202,13 +10225,24 @@ fn unified_read_edit_roundtrip_with_batch_json() {
         String::from_utf8_lossy(&applied.stderr)
     );
     let applied_json: serde_json::Value = serde_json::from_slice(&applied.stdout).unwrap();
-    assert_eq!(applied_json["dry_run"], false);
+    assert!(
+        applied_json.get("dry_run").is_none(),
+        "false dry_run omitted"
+    );
     assert_eq!(applied_json["changed"], true);
     assert_eq!(applied_json["target"], "doc");
-    // The applied result carries the verification report.
-    assert_eq!(applied_json["reparse_ok"], true);
-    assert_eq!(applied_json["new_lint_findings"], 0);
-    assert_eq!(applied_json["links_broken"], 0);
+    assert!(
+        applied_json.get("text").is_none(),
+        "json text is opt-in: {applied_json}"
+    );
+    assert_eq!(applied_json["text_omitted"], true);
+    // Default-valued verification fields are omitted.
+    assert!(applied_json.get("reparse_ok").is_none(), "{applied_json}");
+    assert!(
+        applied_json.get("new_lint_findings").is_none(),
+        "{applied_json}"
+    );
+    assert!(applied_json.get("links_broken").is_none(), "{applied_json}");
     assert!(
         applied_json["version"]
             .as_str()
@@ -10950,7 +10984,11 @@ fn unified_edit_minimizes_update_deltas_and_reports_no_op_writes() {
     );
     let applied_json: serde_json::Value = serde_json::from_slice(&applied.stdout).unwrap();
     assert_eq!(applied_json["changed"], true);
-    assert_eq!(applied_json["operation_count"], 2);
+    assert!(
+        applied_json.get("operation_count").is_none(),
+        "{applied_json}"
+    );
+    assert!(applied_json.get("kinds").is_none(), "{applied_json}");
     let file = fs::read_to_string(&doc_path).unwrap();
     assert!(file.contains("alpha line"), "{file}");
     assert!(file.contains("BETA line"), "{file}");
@@ -10981,7 +11019,10 @@ fn unified_edit_minimizes_update_deltas_and_reports_no_op_writes() {
     let noop_json: serde_json::Value = serde_json::from_slice(&noop.stdout).unwrap();
     assert_eq!(noop_json["changed"], false);
     assert_eq!(noop_json["version"], serde_json::json!(v2));
-    assert_eq!(noop_json["history_entry"], serde_json::Value::Null);
+    assert!(
+        noop_json.get("history_entry").is_none(),
+        "absent history_entry omitted: {noop_json}"
+    );
     assert_eq!(
         fs::read_to_string(&doc_path).unwrap(),
         file,
@@ -11053,7 +11094,10 @@ fn issue_read_alias_reads_an_issue_numbered() {
     let parsed: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
     assert_eq!(parsed["target"], "issue");
     assert_eq!(parsed["id"], id);
-    assert_eq!(parsed["mode"], "lines");
+    assert!(
+        parsed.get("mode").is_none(),
+        "the constant mode is omitted: {parsed}"
+    );
     assert!(parsed["version"].as_str().unwrap().starts_with("sha256:"));
 
     // Text mode prints the numbered lines plus the target kind.
@@ -11276,11 +11320,8 @@ fn vault_doctor_json_reports_checks_and_repairs() {
         "the index check is a fixable finding: {parsed}"
     );
     assert!(
-        parsed["repairs"]
-            .as_array()
-            .expect("repairs array")
-            .is_empty(),
-        "diagnose writes nothing: {parsed}"
+        parsed.get("repairs").is_none(),
+        "diagnose writes nothing and omits empty repairs: {parsed}"
     );
 
     let fix = nask()
@@ -11559,9 +11600,9 @@ fn vault_doctor_layout_fixable_agrees_across_every_mode() {
         serde_json::from_slice(&diagnose.stdout).expect("doctor --json emits JSON");
     let layout = layout_check(&parsed);
     assert_eq!(layout["status"], "finding", "{parsed}");
-    assert_eq!(
-        layout["fixable"], false,
-        "diagnose must not claim the fix repairs an occupied destination: {parsed}"
+    assert!(
+        layout.get("fixable").is_none(),
+        "diagnose must not claim the fix repairs an occupied destination (false fixable omitted): {parsed}"
     );
 
     let dry = nask()
@@ -11582,9 +11623,9 @@ fn vault_doctor_layout_fixable_agrees_across_every_mode() {
         serde_json::from_slice(&dry.stdout).expect("doctor fix --dry-run --json emits JSON");
     let layout = layout_check(&parsed);
     assert_eq!(layout["status"], "finding", "{parsed}");
-    assert_eq!(
-        layout["fixable"], false,
-        "the dry run agrees with diagnose: {parsed}"
+    assert!(
+        layout.get("fixable").is_none(),
+        "the dry run agrees with diagnose (false fixable omitted): {parsed}"
     );
 
     let fixed = nask()
@@ -11597,9 +11638,9 @@ fn vault_doctor_layout_fixable_agrees_across_every_mode() {
         serde_json::from_slice(&fixed.stdout).expect("doctor fix --json emits JSON");
     let layout = layout_check(&parsed);
     assert_eq!(layout["status"], "finding", "{parsed}");
-    assert_eq!(
-        layout["fixable"], false,
-        "the fix agrees with the two planning faces: {parsed}"
+    assert!(
+        layout.get("fixable").is_none(),
+        "the fix agrees with the two planning faces (false fixable omitted): {parsed}"
     );
     fs::remove_dir_all(&dir).ok();
 }
@@ -11657,7 +11698,10 @@ fn vault_doctor_layout_refusal_for_a_misplaced_register_document_exits_1() {
         serde_json::from_slice(&dry.stdout).expect("doctor fix --dry-run --json emits JSON");
     let layout = layout_check(&parsed);
     assert_eq!(layout["status"], "finding", "{parsed}");
-    assert_eq!(layout["fixable"], false, "{parsed}");
+    assert!(
+        layout.get("fixable").is_none(),
+        "false fixable omitted: {parsed}"
+    );
     let detail = layout["detail"].as_str().expect("detail");
     assert!(
         detail.contains("[LAYOUT] docs/notes/CONTRIBUTING.md:")
@@ -11682,7 +11726,10 @@ fn vault_doctor_layout_refusal_for_a_misplaced_register_document_exits_1() {
         serde_json::from_slice(&fixed.stdout).expect("doctor fix --json emits JSON");
     let layout = layout_check(&parsed);
     assert_eq!(layout["status"], "finding", "{parsed}");
-    assert_eq!(layout["fixable"], false, "{parsed}");
+    assert!(
+        layout.get("fixable").is_none(),
+        "false fixable omitted: {parsed}"
+    );
     assert!(
         misplaced.is_file(),
         "the refusal never moves the register-type document"
@@ -15616,20 +15663,14 @@ fn issue_list_create_show_json_match_mcp_field_names() {
         String::from_utf8_lossy(&create.stderr)
     );
     let created = parse_json(&create);
-    // Field names must match the MCP IssueSummary structuredContent exactly.
-    for field in [
-        "id",
-        "title",
-        "status",
-        "priority",
-        "labels",
-        "created_at",
-        "updated_at",
-    ] {
+    // Field names must match the MCP IssueSummary structuredContent exactly;
+    // default-valued fields (unassigned priority, empty labels) are omitted.
+    for field in ["id", "title", "status", "created_at", "updated_at"] {
         assert!(created.get(field).is_some(), "missing {field} in {created}");
     }
     assert_eq!(created["status"], "open");
-    assert_eq!(created["labels"].as_array().map(Vec::len), Some(0));
+    assert!(created.get("priority").is_none(), "{created}");
+    assert!(created.get("labels").is_none(), "{created}");
 
     let list = nask()
         .current_dir(&dir)
@@ -15647,17 +15688,11 @@ fn issue_list_create_show_json_match_mcp_field_names() {
         .and_then(serde_json::Value::as_array)
         .unwrap_or_else(|| panic!("issues array expected in {issues}"));
     assert_eq!(arr.len(), 2, "{arr:?}");
-    for field in [
-        "id",
-        "title",
-        "status",
-        "priority",
-        "labels",
-        "created_at",
-        "updated_at",
-    ] {
+    for field in ["id", "title", "status", "created_at", "updated_at"] {
         assert!(arr[0].get(field).is_some(), "missing {field} in {arr:?}");
     }
+    assert!(arr[0].get("priority").is_none(), "{arr:?}");
+    assert!(arr[0].get("labels").is_none(), "{arr:?}");
 
     let show = nask()
         .current_dir(&dir)
@@ -15676,8 +15711,6 @@ fn issue_list_create_show_json_match_mcp_field_names() {
         "id",
         "title",
         "status",
-        "priority",
-        "labels",
         "created_at",
         "updated_at",
         "body",
@@ -15685,6 +15718,8 @@ fn issue_list_create_show_json_match_mcp_field_names() {
     ] {
         assert!(shown.get(field).is_some(), "missing {field} in {shown}");
     }
+    assert!(shown.get("priority").is_none(), "{shown}");
+    assert!(shown.get("labels").is_none(), "{shown}");
     assert_eq!(shown["id"], id);
     // comments is pinned as an array: empty for a fresh issue, then
     // populated (id + body) after a comment add.
@@ -26460,17 +26495,14 @@ fn vault_resources_list_json_matches_the_listing_assembly() {
 }
 
 // ---------------------------------------------------------------------------
-// CLI parity of the unified edit contract — the
-// porcelain keeps the full text (include_text: true is the CLI default)
-// and --json errors emit the SAME {applied, error, ops?, version?}
+// CLI parity of the unified edit contract — `--json` omits the resulting
+// text by default and `--include-text` opts in, while the human rendering
+// prints it; --json errors emit the SAME {applied, error, ops?, version?}
 // envelope the MCP family emits.
 // ---------------------------------------------------------------------------
 
 #[test]
-fn edit_cli_json_keeps_the_full_text() {
-    // The CLI porcelain is the text-primary transport: its --json result
-    // still carries the resulting document (include_text defaults true
-    // on the CLI), unlike the MCP default.
+fn edit_cli_json_text_is_opt_in() {
     let dir = temp_dir("edit-cli-text");
     init_ok(&dir);
     let doc_path = create_doc_via_stdin(
@@ -26498,47 +26530,194 @@ fn edit_cli_json_keeps_the_full_text() {
         .expect("old body line")["number"]
         .as_u64()
         .unwrap();
-    let batch = serde_json::json!([
-        {"kind": "update", "range": [line_no, line_no], "text": "new body"}
-    ]);
-    let applied = nask()
-        .current_dir(&dir)
-        .args([
-            "edit",
-            "text-doc",
-            "--expect-version",
-            &version,
-            "--batch",
-            "-",
-            "--json",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .and_then(|mut child| {
-            child
-                .stdin
-                .as_mut()
-                .ok_or_else(|| std::io::Error::other("no stdin"))?
-                .write_all(batch.to_string().as_bytes())?;
-            child.wait_with_output()
-        })
-        .unwrap();
+    let run_batch = |version: &str, text: &str, extra: &[&str]| -> std::process::Output {
+        let batch = serde_json::json!([
+            {"kind": "update", "range": [line_no, line_no], "text": text}
+        ]);
+        let mut args = vec![
+            "edit".to_string(),
+            "text-doc".to_string(),
+            "--expect-version".to_string(),
+            version.to_string(),
+            "--batch".to_string(),
+            "-".to_string(),
+            "--json".to_string(),
+        ];
+        args.extend(extra.iter().map(|flag| (*flag).to_string()));
+        nask()
+            .current_dir(&dir)
+            .args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .and_then(|mut child| {
+                child
+                    .stdin
+                    .as_mut()
+                    .ok_or_else(|| std::io::Error::other("no stdin"))?
+                    .write_all(batch.to_string().as_bytes())?;
+                child.wait_with_output()
+            })
+            .unwrap()
+    };
+
+    let applied = run_batch(&version, "new body", &[]);
     assert!(
         applied.status.success(),
         "edit: {}",
         String::from_utf8_lossy(&applied.stderr)
     );
     let result: serde_json::Value = serde_json::from_slice(&applied.stdout).unwrap();
-    assert_eq!(result["text_omitted"], serde_json::json!(false));
-    let text = result["text"].as_str().expect("CLI keeps the full text");
-    assert!(text.contains("new body"), "{text}");
+    assert!(
+        result.get("text").is_none(),
+        "text omitted by default: {result}"
+    );
+    assert_eq!(result["text_omitted"], serde_json::json!(true));
+    assert!(result.get("dry_run").is_none(), "{result}");
+    assert!(result.get("reparse_ok").is_none(), "{result}");
+    assert!(result.get("operation_count").is_none(), "{result}");
+    assert!(result.get("kinds").is_none(), "{result}");
+    assert_eq!(
+        result["ops"],
+        serde_json::json!([{ "op": 0, "kind": "Update", "ok": true }])
+    );
+    let version2 = result["version"].as_str().unwrap().to_string();
+
+    let echoed = run_batch(&version2, "newest body", &["--include-text"]);
+    assert!(
+        echoed.status.success(),
+        "edit --include-text: {}",
+        String::from_utf8_lossy(&echoed.stderr)
+    );
+    let echoed_json: serde_json::Value = serde_json::from_slice(&echoed.stdout).unwrap();
+    assert!(
+        echoed_json.get("text_omitted").is_none(),
+        "false text_omitted is omitted: {echoed_json}"
+    );
+    let text = echoed_json["text"]
+        .as_str()
+        .expect("--include-text keeps the full text");
+    assert!(text.contains("newest body"), "{text}");
     assert_eq!(
         text,
         fs::read_to_string(&doc_path).unwrap(),
         "the echoed text is the persisted document"
     );
+    let version3 = echoed_json["version"].as_str().unwrap().to_string();
+
+    let dry = run_batch(&version3, "dry candidate", &["--dry-run"]);
+    assert!(
+        dry.status.success(),
+        "edit --dry-run --json: {}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    let dry_json: serde_json::Value = serde_json::from_slice(&dry.stdout).unwrap();
+    assert_eq!(dry_json["dry_run"], true, "{dry_json}");
+    assert!(dry_json.get("text").is_none(), "{dry_json}");
+    assert_eq!(dry_json["text_omitted"], true);
+    let dry_text = run_batch(&version3, "dry candidate", &["--dry-run", "--include-text"]);
+    assert!(
+        dry_text.status.success(),
+        "edit --dry-run --include-text: {}",
+        String::from_utf8_lossy(&dry_text.stderr)
+    );
+    let dry_text_json: serde_json::Value = serde_json::from_slice(&dry_text.stdout).unwrap();
+    assert!(
+        dry_text_json["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("dry candidate")),
+        "{dry_text_json}"
+    );
+    assert!(
+        dry_text_json.get("text_omitted").is_none(),
+        "{dry_text_json}"
+    );
+
+    let replace = |extra: &[&str]| -> std::process::Output {
+        let mut args = vec![
+            "edit".to_string(),
+            "text-doc".to_string(),
+            "--expect-version".to_string(),
+            version3.clone(),
+            "--kind".to_string(),
+            "search_replace".to_string(),
+            "--anchor".to_string(),
+            "ctx".to_string(),
+            "--content".to_string(),
+            "ctx updated".to_string(),
+            "--json".to_string(),
+        ];
+        args.extend(extra.iter().map(|flag| (*flag).to_string()));
+        nask().current_dir(&dir).args(&args).output().unwrap()
+    };
+    let replaced = replace(&[]);
+    assert!(
+        replaced.status.success(),
+        "search_replace --json: {}",
+        String::from_utf8_lossy(&replaced.stderr)
+    );
+    let replaced_json: serde_json::Value = serde_json::from_slice(&replaced.stdout).unwrap();
+    assert!(replaced_json.get("text").is_none(), "{replaced_json}");
+    assert_eq!(replaced_json["text_omitted"], true);
+    let version4 = replaced_json["version"].as_str().unwrap().to_string();
+    let replaced_text = nask()
+        .current_dir(&dir)
+        .args([
+            "edit",
+            "text-doc",
+            "--expect-version",
+            &version4,
+            "--kind",
+            "search_replace",
+            "--anchor",
+            "ctx updated",
+            "--content",
+            "ctx final",
+            "--include-text",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        replaced_text.status.success(),
+        "search_replace --include-text: {}",
+        String::from_utf8_lossy(&replaced_text.stderr)
+    );
+    let replaced_text_json: serde_json::Value =
+        serde_json::from_slice(&replaced_text.stdout).unwrap();
+    assert!(
+        replaced_text_json["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("ctx final")),
+        "{replaced_text_json}"
+    );
+    assert!(replaced_text_json.get("text_omitted").is_none());
+
+    let version5 = replaced_text_json["version"].as_str().unwrap().to_string();
+    let human = nask()
+        .current_dir(&dir)
+        .args([
+            "edit",
+            "text-doc",
+            "--expect-version",
+            &version5,
+            "--range",
+            &line_no.to_string(),
+            &line_no.to_string(),
+            "--content",
+            "human body",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        human.status.success(),
+        "human edit: {}",
+        String::from_utf8_lossy(&human.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&human.stdout);
+    assert!(stdout.contains("text:\n"), "{stdout}");
+    assert!(stdout.contains("human body"), "{stdout}");
     fs::remove_dir_all(&dir).ok();
 }
 
@@ -30571,8 +30750,8 @@ fn doc_list_table_and_doc_show_report_the_register_identity() {
     assert_eq!(entry["id"], "", "{payload}");
     assert_eq!(entry["doc_type"], "raw", "{payload}");
     assert!(
-        entry["status"].is_null(),
-        "the JSON row carries no status: {payload}"
+        entry.get("status").is_none(),
+        "the JSON row omits an absent status: {payload}"
     );
 
     // `doc show` answers the same way the meta view does.
@@ -30593,8 +30772,8 @@ fn doc_list_table_and_doc_show_report_the_register_identity() {
     );
     assert_eq!(detail["doc_type"], "raw", "{detail}");
     assert!(
-        detail["status"].is_null(),
-        "doc show reports no status: {detail}"
+        detail.get("status").is_none(),
+        "doc show omits an absent status: {detail}"
     );
     assert_eq!(detail["source"], "register", "{detail}");
     fs::remove_dir_all(&dir).ok();
@@ -32521,8 +32700,8 @@ fn vault_doctor_fix_dry_run_index_claim_follows_a_slugs_move() {
     );
     assert_eq!(again_index["detail"].as_str(), Some("index: built"));
     assert!(
-        again["repairs"].as_array().unwrap().is_empty(),
-        "nothing is left to plan: {again}"
+        again.get("repairs").is_none(),
+        "nothing is left to plan (empty repairs omitted): {again}"
     );
     fs::remove_dir_all(&dir).ok();
 }
@@ -33417,9 +33596,15 @@ fn vault_doctor_fix_dry_run_and_fix_agree_on_the_composed_managed_defect() {
     let planned_managed = managed_check(&planned_refusal);
     let actual_managed = managed_check(&actual_refusal);
     assert_eq!(planned_managed["status"], "finding", "{planned_managed}");
-    assert_eq!(planned_managed["fixable"], false, "{planned_managed}");
+    assert!(
+        planned_managed.get("fixable").is_none(),
+        "false fixable omitted: {planned_managed}"
+    );
     assert_eq!(actual_managed["status"], "finding", "{actual_managed}");
-    assert_eq!(actual_managed["fixable"], false, "{actual_managed}");
+    assert!(
+        actual_managed.get("fixable").is_none(),
+        "false fixable omitted: {actual_managed}"
+    );
     assert_eq!(
         planned_managed["detail"], actual_managed["detail"],
         "the report-only refusal row is identical across modes"

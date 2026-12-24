@@ -1076,7 +1076,14 @@ async fn read_tool_returns_numbered_surface_for_edit_loop() -> anyhow::Result<()
     assert_eq!(read["id"], "TEST-000100");
     assert_eq!(read["doc_type"], "doc");
     assert_eq!(read["title"], "Numbered");
-    assert_eq!(read["mode"], "lines");
+    assert!(
+        read.get("mode").is_none(),
+        "the constant mode is omitted: {read}"
+    );
+    assert!(
+        read.get("metrics").is_none(),
+        "read metrics are omitted: {read}"
+    );
     assert!(
         read["version"].as_str().unwrap().starts_with("sha256:"),
         "SHA-256 version token: {read}"
@@ -1287,7 +1294,14 @@ async fn read_tool_accepts_issue_plain_and_archived_targets() -> anyhow::Result<
     let doc_json = doc_read.structured_content.expect("doc read");
     assert_eq!(doc_json["target"], "doc");
     assert_eq!(doc_json["id"], doc_id);
-    assert_eq!(doc_json["mode"], "lines");
+    assert!(
+        doc_json.get("mode").is_none(),
+        "the constant mode is omitted: {doc_json}"
+    );
+    assert!(
+        doc_json.get("metrics").is_none(),
+        "read metrics are omitted: {doc_json}"
+    );
 
     // A plain Markdown file under docs/, read by path.
     fs::create_dir_all(vault.docs_dir())?;
@@ -1508,21 +1522,30 @@ async fn edit_tool_applies_versioned_batch_with_dry_run() -> anyhow::Result<()> 
         first_text(&applied)
     );
     let applied_json = applied.structured_content.expect("applied");
-    assert_eq!(applied_json["dry_run"], false);
+    assert!(
+        applied_json.get("dry_run").is_none(),
+        "false dry_run omitted: {applied_json}"
+    );
     assert_eq!(applied_json["changed"], true);
     assert_eq!(applied_json["target"], "doc");
-    assert_eq!(applied_json["operation_count"], 1);
-    assert_eq!(applied_json["kinds"], json!(["Update"]));
+    assert!(
+        applied_json.get("operation_count").is_none(),
+        "{applied_json}"
+    );
+    assert!(applied_json.get("kinds").is_none(), "{applied_json}");
+    assert!(applied_json.get("text").is_none(), "{applied_json}");
+    assert_eq!(applied_json["text_omitted"], true);
     // Per-operation pass verdicts ride the success result.
     assert_eq!(
         applied_json["ops"],
         json!([{ "op": 0, "kind": "Update", "ok": true }])
     );
-    // The success result carries the verification report — reparse,
-    // post-edit lint count, link resolution, and the new version.
-    assert_eq!(applied_json["reparse_ok"], true);
-    assert_eq!(applied_json["new_lint_findings"], 0);
-    assert_eq!(applied_json["links_broken"], 0);
+    assert!(applied_json.get("reparse_ok").is_none(), "{applied_json}");
+    assert!(
+        applied_json.get("new_lint_findings").is_none(),
+        "{applied_json}"
+    );
+    assert!(applied_json.get("links_broken").is_none(), "{applied_json}");
     assert!(
         applied_json["version"]
             .as_str()
@@ -1838,7 +1861,16 @@ async fn edit_tool_minimizes_update_deltas_and_reports_no_op_writes() -> anyhow:
     );
     let applied_json = minimized.structured_content.expect("applied");
     assert_eq!(applied_json["changed"], true);
-    assert_eq!(applied_json["operation_count"], 2);
+    assert!(
+        applied_json.get("operation_count").is_none(),
+        "{applied_json}"
+    );
+    assert!(applied_json.get("kinds").is_none(), "{applied_json}");
+    assert_eq!(
+        applied_json["ops"].as_array().map(Vec::len),
+        Some(2),
+        "{applied_json}"
+    );
     let file = fs::read_to_string(doc_path(&root, "delta-doc"))?;
     assert!(file.contains("alpha line"), "{file}");
     assert!(file.contains("BETA line"), "{file}");
@@ -1880,10 +1912,9 @@ async fn edit_tool_minimizes_update_deltas_and_reports_no_op_writes() -> anyhow:
     let noop_json = noop.structured_content.expect("noop");
     assert_eq!(noop_json["changed"], false, "unchanged input is a no-op");
     assert_eq!(noop_json["version"], json!(v2), "no-op keeps the version");
-    assert_eq!(
-        noop_json["history_entry"],
-        serde_json::Value::Null,
-        "a no-op write adds no history entry"
+    assert!(
+        noop_json.get("history_entry").is_none(),
+        "a no-op write omits history_entry: {noop_json}"
     );
 
     teardown(server_handle, client).await;
@@ -3017,10 +3048,9 @@ async fn doc_import_converts_with_optional_section_backfill() -> anyhow::Result<
             .as_array()
             .is_some_and(|added| !added.is_empty())
     );
-    assert_eq!(
-        files[0]["sections_added"].as_array().map(Vec::len),
-        Some(0),
-        "no backfill by default: {files:?}"
+    assert!(
+        files[0].get("sections_added").is_none(),
+        "no backfill by default (empty sections_added omitted): {files:?}"
     );
     let legacy_text = fs::read_to_string(doc_path(&vault.root, "legacy"))?;
     assert!(
@@ -6464,7 +6494,14 @@ async fn edit_line_ops_roundtrip_with_loud_errors() -> anyhow::Result<()> {
     );
     let ins = inserted.structured_content.expect("insert");
     assert_eq!(ins["changed"], true);
-    assert_eq!(ins["operation_count"], 1);
+    assert!(
+        ins.get("operation_count").is_none(),
+        "line edits carry per-op verdicts, so operation_count is omitted: {ins}"
+    );
+    assert!(
+        ins["ops"].as_array().is_some_and(|ops| !ops.is_empty()),
+        "line edits carry per-op verdicts: {ins}"
+    );
     version = ins["version"].as_str().expect("new version").to_string();
     let file = fs::read_to_string(&doc_path)?;
     assert!(file.contains("first\nmid"), "{file}");
@@ -6792,11 +6829,14 @@ async fn edit_line_op_exact_match_carries_no_confidence_fields() -> anyhow::Resu
         first_text(&replaced)
     );
     let content = replaced.structured_content.expect("replace");
-    assert_eq!(content["match_kind"], "exact");
-    assert!(content["similarity"].is_null(), "{content}");
-    assert!(content["verify_hint"].is_null(), "{content}");
     assert!(
-        content["verify"].is_null(),
+        content.get("match_kind").is_none(),
+        "exact is the default match class and is omitted: {content}"
+    );
+    assert!(content.get("similarity").is_none(), "{content}");
+    assert!(content.get("verify_hint").is_none(), "{content}");
+    assert!(
+        content.get("verify").is_none(),
         "exact apply serializes no findings (skip-if-empty): {content}"
     );
 
@@ -9164,7 +9204,8 @@ async fn issue_create_and_list_kind_issue_roundtrip() -> anyhow::Result<()> {
     );
     assert_eq!(created_json["title"], "NFS hangs");
     assert_eq!(created_json["status"], "open");
-    assert_eq!(created_json["priority"], "PriorityUnassigned");
+    assert!(created_json.get("priority").is_none(), "{created_json}");
+    assert!(created_json.get("labels").is_none(), "{created_json}");
 
     let listed = client
         .call_tool(
@@ -11628,8 +11669,8 @@ async fn doctor_fix_runs_the_shared_catalogue() -> anyhow::Result<()> {
     let second = second.structured_content.expect("second doctor_fix result");
     assert_eq!(second["healthy"], true, "{second}");
     assert!(
-        second["repairs"].as_array().expect("repairs").is_empty(),
-        "a second run repairs nothing: {second}"
+        second.get("repairs").is_none(),
+        "a second run repairs nothing (empty repairs omitted): {second}"
     );
 
     // `only` scoping stays intact: the focused run reports no other areas.
@@ -11728,7 +11769,10 @@ async fn validate_reports_clean_vault() -> anyhow::Result<()> {
     assert!(!result.is_error.unwrap_or(false), "{}", first_text(&result));
     let report = result.structured_content.expect("structured content");
     assert_eq!(report["validated"], 0);
-    assert_eq!(report["violations"].as_array().map(Vec::len), Some(0));
+    assert!(
+        report.get("violations").is_none(),
+        "empty violations are omitted: {report}"
+    );
     teardown(server_handle, client).await;
     Ok(())
 }
@@ -11792,7 +11836,10 @@ async fn validate_scopes_paths_and_prunes_clean_files() -> anyhow::Result<()> {
     assert!(!result.is_error.unwrap_or(false), "{}", first_text(&result));
     let report = result.structured_content.expect("structured content");
     assert_eq!(report["validated"], 1, "{report:?}");
-    assert_eq!(report["violations"].as_array().map(Vec::len), Some(0));
+    assert!(
+        report.get("violations").is_none(),
+        "empty violations are omitted: {report}"
+    );
     let findings = report["findings"].as_array().expect("findings array");
     assert_eq!(findings.len(), 1, "{report:?}");
     assert!(findings[0]["path"].as_str().unwrap().contains("linty.md"));
@@ -11806,7 +11853,10 @@ async fn validate_scopes_paths_and_prunes_clean_files() -> anyhow::Result<()> {
         .await?;
     let report = result.structured_content.expect("structured content");
     assert_eq!(report["validated"], 1, "{report:?}");
-    assert_eq!(report["findings"], json!([]), "{report:?}");
+    assert!(
+        report.get("findings").is_none(),
+        "empty findings are omitted: {report:?}"
+    );
 
     // A missing path is a loud domain rejection (isError + envelope).
     let result = client
@@ -13161,15 +13211,17 @@ async fn validate_after_external_edit_reports_no_hash_finding() -> anyhow::Resul
         .await?;
     assert!(!result.is_error.unwrap_or(false), "{}", first_text(&result));
     let report = result.structured_content.expect("structured content");
-    let violations = report["violations"].as_array().expect("violations array");
-    assert!(
-        violations.iter().all(|violation| {
-            !violation
-                .as_str()
-                .is_some_and(|message| message.contains("[HASH]"))
-        }),
-        "no [HASH] violation may fire after an external edit: {violations:?}"
-    );
+    if let Some(violations) = report.get("violations") {
+        let violations = violations.as_array().expect("violations array");
+        assert!(
+            violations.iter().all(|violation| {
+                !violation
+                    .as_str()
+                    .is_some_and(|message| message.contains("[HASH]"))
+            }),
+            "no [HASH] violation may fire after an external edit: {violations:?}"
+        );
+    }
 
     teardown(server_handle, client).await;
     Ok(())
@@ -13201,9 +13253,11 @@ async fn validate_includes_lint_findings_and_block_validation() -> anyhow::Resul
         .await?;
     assert!(!result.is_error.unwrap_or(false), "{}", first_text(&result));
     let report = result.structured_content.expect("structured content");
-    // Backward-compatible fields keep their meaning...
     assert!(report["validated"].as_u64().is_some());
-    assert!(report["violations"].is_array());
+    assert!(
+        report.get("violations").is_none(),
+        "empty violations are omitted: {report}"
+    );
     // ...and the new `findings` field carries the lint reports.
     let findings = report["findings"].as_array().expect("findings array");
     assert_eq!(findings.len(), 1, "{report:?}");
@@ -15420,7 +15474,18 @@ async fn read_view_matrix_serves_doc_and_issue_targets() -> anyhow::Result<()> {
         let version = json["version"].as_str().unwrap_or_default().to_string();
         if index == 0 {
             assert_eq!(json["view"], "full", "{json}");
-            assert_eq!(json["mode"], "lines");
+            assert!(
+                json.get("mode").is_none(),
+                "the constant mode is omitted: {json}"
+            );
+            assert!(
+                json.get("metrics").is_none(),
+                "read metrics are omitted: {json}"
+            );
+            assert!(
+                json.get("range").is_none(),
+                "an absent range is omitted: {json}"
+            );
             first_version = version.clone();
         } else {
             assert_eq!(json["view"], "file_unchanged", "{json}");
@@ -15710,7 +15775,7 @@ async fn read_view_matrix_serves_doc_and_issue_targets() -> anyhow::Result<()> {
 /// deterministic whole-vault summary and every `full` read carries
 /// bounded telemetry (`metrics`) — both across the MCP wire.
 #[tokio::test]
-async fn read_overview_view_reports_whole_vault_and_full_read_carries_metrics() -> anyhow::Result<()>
+async fn read_overview_view_reports_whole_vault_and_full_read_omits_metrics() -> anyhow::Result<()>
 {
     let (server_handle, client) =
         spawn_server(Vault::init(&temp_vault("read-overview-metrics"), "TEST")?).await;
@@ -15770,7 +15835,6 @@ async fn read_overview_view_reports_whole_vault_and_full_read_carries_metrics() 
         first_text(&misuse)
     );
 
-    // A full read carries the bounded telemetry block.
     let read = client
         .call_tool(
             CallToolRequestParams::new("read").with_arguments(args(&json!({"target": doc_id}))),
@@ -15779,19 +15843,15 @@ async fn read_overview_view_reports_whole_vault_and_full_read_carries_metrics() 
     assert!(!read.is_error.unwrap_or(false), "{}", first_text(&read));
     let read_json = read.structured_content.expect("full view");
     assert_eq!(read_json["view"], "full");
-    assert!(read_json["metrics"].is_object(), "{read_json}");
+    assert!(read_json.get("metrics").is_none(), "{read_json}");
+    assert!(read_json.get("mode").is_none(), "{read_json}");
+    assert!(read_json.get("range").is_none(), "{read_json}");
     assert!(
-        read_json["metrics"]["lines_read"].is_number(),
-        "{read_json}"
-    );
-    assert!(
-        read_json["metrics"]["version"]
+        read_json["version"]
             .as_str()
-            .unwrap_or_default()
-            .starts_with("sha256:"),
+            .is_some_and(|version| version.starts_with("sha256:")),
         "{read_json}"
     );
-    assert_eq!(read_json["metrics"]["truncated"], false);
 
     teardown(server_handle, client).await;
     Ok(())
@@ -20484,7 +20544,10 @@ async fn edit_tool_text_policy_omits_by_default_and_restores_on_opt_in() -> anyh
     .await?;
     assert!(!echoed.is_error.unwrap_or(false), "{}", first_text(&echoed));
     let echoed_json = echoed.structured_content.expect("echoed result");
-    assert_eq!(echoed_json["text_omitted"], json!(false));
+    assert!(
+        echoed_json.get("text_omitted").is_none(),
+        "false text_omitted is omitted: {echoed_json}"
+    );
     let text = echoed_json["text"].as_str().expect("full document");
     assert!(text.contains("newest body"), "{text}");
 
@@ -21413,8 +21476,10 @@ async fn edit_search_replace_op_replaces_unique_anchor() -> anyhow::Result<()> {
     );
     let json = replaced.structured_content.expect("result");
     assert_eq!(json["changed"], true);
-    assert_eq!(json["reparse_ok"], true);
-    assert_eq!(json["new_lint_findings"], 0);
+    assert!(json.get("reparse_ok").is_none(), "{json}");
+    assert!(json.get("new_lint_findings").is_none(), "{json}");
+    assert!(json.get("text").is_none(), "{json}");
+    assert_eq!(json["text_omitted"], true);
     let on_disk = fs::read_to_string(doc_path(&vault.root, "prose"))?;
     assert!(on_disk.contains("replacement line"), "{on_disk}");
     assert!(!on_disk.contains("unique prose line"), "{on_disk}");
@@ -21835,10 +21900,17 @@ fn assert_delegated_dry_run_payload(
     assert_eq!(payload["dry_run"], true, "{payload}");
     assert_eq!(payload["changed"], false, "{payload}");
     assert_eq!(payload["version"], json!(version), "{payload}");
-    assert_eq!(
-        payload["ops"],
-        json!([]),
+    assert_eq!(payload["text_omitted"], true, "{payload}");
+    assert!(payload.get("text").is_none(), "{payload}");
+    assert!(
+        payload.get("ops").is_none(),
         "no ops verdict is synthesised for a delegated op: {payload}"
+    );
+    assert_eq!(payload["operation_count"], 1, "{payload}");
+    assert_eq!(
+        payload["kinds"].as_array().map(Vec::len),
+        Some(1),
+        "delegated batches keep kinds while ops is empty: {payload}"
     );
     assert!(
         payload.get("verification").is_none(),
@@ -21849,15 +21921,21 @@ fn assert_delegated_dry_run_payload(
         json!([{
             "rule": "NOT-SIMULATED",
             "severity": "warning",
-            "path": display_path,
             "line": 0,
             "column": 0,
             "message": message,
             "fix": "manual",
         }]),
-        "one structured not-simulated warning: {payload}"
+        "one structured not-simulated warning (target-self path omitted): {payload}"
     );
-    assert_eq!(payload["warnings_count"], 1, "{payload}");
+    assert!(
+        payload["warnings"][0].get("path").is_none(),
+        "a target-self warning omits path (target {display_path}): {payload}"
+    );
+    assert!(
+        payload.get("warnings_count").is_none(),
+        "an untruncated warnings list omits warnings_count: {payload}"
+    );
     assert!(
         payload.get("warnings_truncated").is_none(),
         "the single warning is not truncated: {payload}"
@@ -22699,7 +22777,10 @@ async fn archive_hydrate_materializes_the_fold_and_refuses_collisions() -> anyho
         first_text(&hydrate)
     );
     let hydrated = hydrate.structured_content.expect("hydrate");
-    assert_eq!(hydrated["dry_run"], false, "{hydrated}");
+    assert!(
+        hydrated.get("dry_run").is_none(),
+        "false dry_run is omitted: {hydrated}"
+    );
     assert_eq!(hydrated["hydrated"][0]["id"], json!(id), "{hydrated}");
     assert_eq!(hydrated["hydrated"][0]["status"], "closed", "{hydrated}");
     assert!(
@@ -23066,7 +23147,10 @@ async fn config_tools_read_and_write_with_the_shared_core_seam() -> anyhow::Resu
     )
     .await?;
     let noop_json = noop.structured_content.expect("noop");
-    assert_eq!(noop_json["changed"], false);
+    assert!(
+        noop_json.get("changed").is_none(),
+        "false changed is omitted: {noop_json}"
+    );
     assert_eq!(noop_json["version"], serde_json::json!(after));
 
     // A stale token rejects loudly with the current one.
@@ -23438,7 +23522,10 @@ async fn vault_fmt_writes_only_on_the_explicit_opt_in() -> anyhow::Result<()> {
         .await?;
     assert!(!result.is_error.unwrap_or(false), "{}", first_text(&result));
     let report = result.structured_content.expect("vault_fmt result");
-    assert_eq!(report["check"], serde_json::Value::Bool(false), "{report}");
+    assert!(
+        report.get("check").is_none(),
+        "false check is omitted: {report}"
+    );
     assert_eq!(report["changed"], 1, "{report}");
     assert_eq!(report["written"], 1, "{report}");
     let file = &report["files"][0];
@@ -25040,11 +25127,9 @@ async fn doctor_fix_managed_dry_run_and_fix_agree() -> anyhow::Result<()> {
     let refusal_dry = refusal_dry.structured_content.expect("dry refusal result");
     assert_eq!(refusal_dry["healthy"], false, "{refusal_dry}");
     assert!(
-        refusal_dry["repairs"]
+        refusal_dry.get("repairs").is_none_or(|repairs| repairs
             .as_array()
-            .expect("repairs")
-            .iter()
-            .all(|repair| repair["area"] != "managed"),
+            .is_some_and(|rows| rows.iter().all(|repair| repair["area"] != "managed"))),
         "no managed repair is planned for a report-only finding: {refusal_dry}"
     );
     let refusal_fix = client
@@ -25061,11 +25146,9 @@ async fn doctor_fix_managed_dry_run_and_fix_agree() -> anyhow::Result<()> {
     let refusal_fix = refusal_fix.structured_content.expect("fix refusal result");
     assert_eq!(refusal_fix["healthy"], false, "{refusal_fix}");
     assert!(
-        refusal_fix["repairs"]
+        refusal_fix.get("repairs").is_none_or(|repairs| repairs
             .as_array()
-            .expect("repairs")
-            .iter()
-            .all(|repair| repair["area"] != "managed"),
+            .is_some_and(|rows| rows.iter().all(|repair| repair["area"] != "managed"))),
         "no managed repair runs for a report-only finding: {refusal_fix}"
     );
     let check_detail = |report: &serde_json::Value| -> serde_json::Value {
@@ -25080,9 +25163,15 @@ async fn doctor_fix_managed_dry_run_and_fix_agree() -> anyhow::Result<()> {
     let planned_managed = check_detail(&refusal_dry);
     let fixed_managed = check_detail(&refusal_fix);
     assert_eq!(planned_managed["status"], "finding", "{planned_managed}");
-    assert_eq!(planned_managed["fixable"], false, "{planned_managed}");
+    assert!(
+        planned_managed.get("fixable").is_none(),
+        "false fixable is omitted: {planned_managed}"
+    );
     assert_eq!(fixed_managed["status"], "finding", "{fixed_managed}");
-    assert_eq!(fixed_managed["fixable"], false, "{fixed_managed}");
+    assert!(
+        fixed_managed.get("fixable").is_none(),
+        "false fixable is omitted: {fixed_managed}"
+    );
     assert_eq!(
         planned_managed["detail"], fixed_managed["detail"],
         "the residual row is identical across modes"

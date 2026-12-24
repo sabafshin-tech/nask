@@ -13,7 +13,7 @@ contract. Every command's full grammar, flags, and defaults are one
 | `nask init` | initialise a vault in the current repository |
 | `nask config` | inspect and change `.nask/nask.yaml` |
 | `nask read` | the unified numbered read (`--mode map` for the cheap path) |
-| `nask edit` | the unified versioned edit — coordinate splices plus the `search_replace` prose op (element ops ride the doc/issue porcelain or MCP `edit`) |
+| `nask edit` | the unified versioned edit — coordinate splices plus the `search_replace` prose op (element ops ride the doc/issue porcelain or MCP `edit`); `--json` omits the resulting text unless `--include-text` is passed |
 | `nask delete` / `nask restore` | soft-delete into trash and undo it |
 | `nask doc` | document operations (create, show, read, list, query, toc, import, rename, and the doc-scoped edit families) |
 | `nask issue` | issue operations (create, show, read, list, ready, update, archive, links, and the issue-scoped edit families) |
@@ -53,6 +53,60 @@ The rg-style contract, documented per command where it differs:
 
 `--json` prints the full serialized result on the shared typed DTOs —
 the same field names the MCP tools return.
+
+## Result fields: absent means default
+
+Result DTOs omit fields that equal their documented default on the
+JSON surfaces (CLI `--json` and MCP `structuredContent`). Absent means
+default: an omitted boolean is false, an omitted list or map is empty,
+and an omitted optional field carries no value. The edit and read
+result omissions are documented in [the element-op reference](./op.md)
+and [the read surface](./read.md); the remaining result shapes omit:
+
+- **List rows.** `IssueSummary` omits `parent`, `progress`, and
+  `subtasks` when absent, `labels` when empty, and `priority` when it
+  is `PriorityUnassigned`; `DocSummary` omits `status` when absent.
+  `version` always rides on a row.
+- **Doc import and listing.** `DocImportFileResult` omits `added` and
+  `sections_added` when empty (and its optional fields — `relocated_from`,
+  `expected_base`, `route`, `doc_type`, `error`, `collision`,
+  `collision_error` — when absent); `DocListResult` omits `unimported`
+  and `errors` when empty; `DocDetail` omits `status` when absent.
+- **Issue archive.** `IssueArchiveResult` omits `dry_run` when false and
+  `already_archived` when empty.
+- **Archive hydrate.** `ArchiveHydrateResult` omits `dry_run` when false
+  and `already_live` when empty; `ArchiveHydratedIssue` omits `version`
+  when empty (a dry run).
+- **Archive reports.** `ArchiveListRow` omits `project` when absent,
+  `snapshots`/`deltas` when zero, and `shadowed` when false;
+  `ArchiveLogStatsResult` omits `v2_snapshots`, `deltas`, `invalid`,
+  `shadowed`, and `dirty_ratio` when zero; `ArchiveInspectResult` omits
+  `shadowed` when false, `live_path` when absent, and `linked_commits`
+  when empty; `ArchiveVerifyResult` omits `findings`, `duplicate_ids`,
+  and `cross_log_ids` when empty.
+- **Configuration.** `ConfigEntryDto` omits `default`, `env`, `value`,
+  and `raw` when absent, and `present`/`dynamic` when false;
+  `ConfigListResult` omits `unrecognized` when empty;
+  `ConfigWhereResult` omits `env` when empty; `ConfigCheckResult` omits
+  `findings` when empty; `ConfigArchiveDto` omits `compact_dirty_ratio`
+  when absent; `ConfigToolsDto` omits `preset` when absent;
+  `ConfigSetResult` omits `dry_run` and `changed` when false and `old`
+  and `new` when absent.
+- **Formatting and index.** `FmtResult` omits `check` when false and
+  `conflicts` when empty; `FmtFileResult` omits `fixed_rules` when
+  empty and `version` when absent; `ReindexResult` omits `skipped` when
+  empty.
+- **Validation and vault facts.** `ValidateResult` omits `violations`
+  and `findings` when empty (a clean vault) while keeping `violations`
+  populated when non-empty, and omits `findings_count` when zero and
+  `findings_truncated` when false; `VaultInfoResult` omits `index_hint`
+  when fresh and keeps the full effective `workflow` and the absolute
+  `root`.
+- **Doctor.** `DoctorResult` omits `repairs` when empty; `DoctorCheckDto`
+  omits `fixable` when false.
+- **Protocol nulls stay null.** `ResourceGetResult.ttl_ms` and
+  `cache_scope` remain `null` (never omitted) below a 2026-07-28
+  protocol negotiation; they are protocol values, not defaults.
 
 ## See also
 

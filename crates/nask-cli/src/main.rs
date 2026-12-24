@@ -252,6 +252,7 @@ fn real_main() -> anyhow::Result<()> {
             batch,
             dry_run,
             json,
+            include_text,
         } => {
             let expect_version = expect_version.unwrap_or_default();
             cmd_unified_edit(&UnifiedEditArgs {
@@ -266,6 +267,7 @@ fn real_main() -> anyhow::Result<()> {
                 batch: batch.as_deref(),
                 dry_run,
                 json,
+                include_text,
             })
         }
         // The unified soft-delete/restore surface. The porcelain
@@ -1390,6 +1392,10 @@ fn emit_line_truncation_note(capped: usize) {
 }
 
 /// The unified edit surface arguments (single operation or JSON batch).
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is an independent CLI flag on the shared edit grammar"
+)]
 struct UnifiedEditArgs<'a> {
     /// Target reference (doc id/stem/path, issue id, or plain path).
     target: &'a str,
@@ -1417,6 +1423,9 @@ struct UnifiedEditArgs<'a> {
     dry_run: bool,
     /// Emit typed JSON.
     json: bool,
+    /// Include the resulting document text in `--json` output; the human
+    /// rendering always prints the resulting text.
+    include_text: bool,
 }
 
 /// `edit` (top-level): the unified versioned edit over any target.
@@ -1425,7 +1434,9 @@ struct UnifiedEditArgs<'a> {
 /// content) or a JSON batch (`--batch -`/`--batch @path`) bound to the
 /// target's current `expect_version` token. `--dry-run` validates
 /// without writing; `--json` emits the `UnifiedEditResult` shape (the
-/// MCP `edit` tool's struct). Every operation is classified before any
+/// MCP `edit` tool's struct) and omits the resulting document text
+/// unless `--include-text` is passed, while the human rendering prints
+/// the resulting text. Every operation is classified before any
 /// write: both outcomes print a per-op verdict table, and a
 /// rejected batch exits nonzero with one structured verdict per input
 /// operation while the target stays byte-identical.
@@ -1463,10 +1474,9 @@ fn cmd_unified_edit(args: &UnifiedEditArgs<'_>) -> anyhow::Result<()> {
         version: args.expect_version.to_string(),
         operations,
         dry_run: args.dry_run,
-        // The CLI porcelain is the text-primary transport: the resulting
-        // document IS the primary stdout
-        // output, so the CLI passes `include_text: true` by default.
-        include_text: true,
+        // The human rendering prints the resulting text; `--json` omits
+        // it unless `--include-text` opts in.
+        include_text: args.include_text || !args.json,
     };
     match nask_core::unified::edit(&vault, &request) {
         Ok(result) => {
@@ -1540,8 +1550,10 @@ fn cmd_unified_edit(args: &UnifiedEditArgs<'_>) -> anyhow::Result<()> {
 
 /// The `search_replace` routing tail of [`cmd_unified_edit`]: the prose
 /// fast-follow applies through the single-op line seam, under the
-/// token-bound default or the `--anchor-only` opt-out. `--dry-run` is
-/// rejected loudly there with the op-0 rejection envelope.
+/// token-bound default or the `--anchor-only` opt-out. The same text
+/// policy applies: `--json` omits the resulting text unless
+/// `--include-text` is passed, while the human rendering prints it.
+/// `--dry-run` is rejected loudly there with the op-0 rejection envelope.
 fn cmd_search_replace(vault: &crate::Vault, args: &UnifiedEditArgs<'_>) -> anyhow::Result<()> {
     // `search_replace` is anchor-only by construction: a selector would be
     // silently ignored, so it is argv over-acceptance — reject it loudly
@@ -1607,11 +1619,13 @@ fn residual_rejection(
 
 /// Render the `--kind search_replace` outcome: the same
 /// report shape as any edit — verdicts, applied/changed/`expect_version`, the
-/// verification fields, and the resulting text (text-primary transport).
-/// With the `--anchor-only` opt-out the call routes to the anchor-only
-/// seam: no token means the live unique anchor is the freshness carrier;
-/// a supplied token is still enforced. Under `--dry-run` the core seam
-/// rejects loudly with the op-0 envelope carrying the current version.
+/// verification fields, and the resulting text under the caller's text
+/// policy (`--json` omits it unless `--include-text` is passed; the
+/// human rendering prints it). With the `--anchor-only` opt-out the call
+/// routes to the anchor-only seam: no token means the live unique anchor
+/// is the freshness carrier; a supplied token is still enforced. Under
+/// `--dry-run` the core seam rejects loudly with the op-0 envelope
+/// carrying the current version.
 fn render_search_replace(
     vault: &crate::Vault,
     args: &UnifiedEditArgs<'_>,
@@ -1623,17 +1637,27 @@ fn render_search_replace(
     let anchor_only = args.anchor_only;
     let dry_run = args.dry_run;
     let json = args.json;
+    let include_text = args.include_text || !json;
     let outcome = if anchor_only {
-        nask_core::unified::search_replace_anchor_only(
+        nask_core::unified::search_replace_anchor_only_with_text_policy(
             vault,
             target,
             expect_version,
             anchor,
             content,
             dry_run,
+            include_text,
         )
     } else {
-        nask_core::unified::search_replace(vault, target, expect_version, anchor, content, dry_run)
+        nask_core::unified::search_replace_with_text_policy(
+            vault,
+            target,
+            expect_version,
+            anchor,
+            content,
+            dry_run,
+            include_text,
+        )
     };
     match outcome {
         Ok(result) => {

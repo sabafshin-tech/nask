@@ -188,8 +188,14 @@ fn json_mode_carries_the_run_envelope() {
     assert_eq!(value["checked"], 1, "{value}");
     assert_eq!(value["changed"], 1, "{value}");
     assert_eq!(value["written"], 1, "{value}");
-    assert_eq!(value["check"], false, "{value}");
-    assert!(value["conflicts"].as_array().unwrap().is_empty(), "{value}");
+    assert!(
+        value.get("check").is_none(),
+        "false check is omitted: {value}"
+    );
+    assert!(
+        value.get("conflicts").is_none(),
+        "empty conflicts are omitted: {value}"
+    );
     let file = &value["files"][0];
     assert_eq!(file["path"], "docs/plain.md", "{file}");
     assert_eq!(file["changed"], true, "{file}");

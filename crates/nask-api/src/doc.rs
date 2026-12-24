@@ -34,7 +34,8 @@ pub struct DocSummary {
     /// back to the first body H1, then the file stem.
     pub title: String,
     /// The doc's status: frontmatter `status`, absent for a register
-    /// entry, whose entry carries none.
+    /// entry, whose entry carries none; omitted when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     /// The artifact findings of the created doc, as bounded structured
     /// warnings (the cheap set: schema, conformance, and markdown
@@ -79,7 +80,8 @@ pub struct DocDetail {
     /// back to the first body H1, then the file stem.
     pub title: String,
     /// The doc's status: frontmatter `status`, absent for a register
-    /// entry, whose entry carries none.
+    /// entry, whose entry carries none; omitted when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     /// The markdown body (everything after the frontmatter block).
     pub body: String,
@@ -130,12 +132,12 @@ pub struct DocListResult {
     /// Nask docs sorted by path.
     pub docs: Vec<DocSummary>,
     /// Parsed docs that are not nask docs (ephemeral index-only ids);
-    /// empty when a `doc_type` filter was requested.
-    #[serde(default)]
+    /// empty when a `doc_type` filter was requested; omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unimported: Vec<UnimportedDocSummary>,
     /// Files that did not parse (or could not be read), with the error —
-    /// one bad file never fails the listing.
-    #[serde(default)]
+    /// one bad file never fails the listing; omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<DocListError>,
 }
 
@@ -203,12 +205,13 @@ pub struct DocImportFileResult {
     /// empty for `already_doc`/`already_managed`/`error`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub doc_type: String,
-    /// Frontmatter keys added or recomputed by the import.
-    #[serde(default)]
+    /// Frontmatter keys added or recomputed by the import; omitted when
+    /// empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub added: Vec<String>,
     /// Required section headings backfilled by the skeleton-only
-    /// backfill (`skeleton_only`); empty when none were added.
-    #[serde(default)]
+    /// backfill (`skeleton_only`); omitted when none were added.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sections_added: Vec<String>,
     /// The per-file error when `outcome` is `error`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

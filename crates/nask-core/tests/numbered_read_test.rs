@@ -108,7 +108,6 @@ fn numbered_read_returns_numbered_lines_with_sections_protection_and_version() {
     assert_eq!(read.version, snapshot.version());
     assert_eq!(read.version, version_for(&text));
     assert!(read.version.starts_with("sha256:"));
-    assert_eq!(read.mode, "lines");
     assert_eq!(read.id.as_deref(), Some("NASK-aaaaaa"));
     assert_eq!(read.doc_type.as_deref(), Some("doc"));
     assert_eq!(read.title, "Example");

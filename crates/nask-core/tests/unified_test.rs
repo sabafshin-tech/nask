@@ -922,9 +922,13 @@ fn unified_read_and_edit_json_shapes_are_stable() {
     write_doc(&vault, "example", &doc_text());
     let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
     let json = serde_json::to_value(&read).expect("read serializes");
-    // The flattened shape: target kind + the numbered-read fields.
+    // The flattened shape: target kind + the numbered-read fields; the
+    // constant mode and duplicate metrics are omitted, as is an absent
+    // range.
     assert_eq!(json["target"], "doc");
-    assert_eq!(json["mode"], "lines");
+    assert!(json.get("mode").is_none());
+    assert!(json.get("metrics").is_none());
+    assert!(json.get("range").is_none());
     assert_eq!(json["id"], "NASK-aaaaaa");
     assert!(json["version"].is_string());
     assert!(json["lines"].is_array());
@@ -942,14 +946,522 @@ fn unified_read_and_edit_json_shapes_are_stable() {
     .expect("edit");
     let result_json = serde_json::to_value(&applied).expect("result serializes");
     assert_eq!(result_json["target"], "doc");
-    assert_eq!(result_json["kinds"], serde_json::json!(["Update"]));
-    assert_eq!(result_json["operation_count"], 1);
-    assert_eq!(result_json["dry_run"], false);
+    // `operation_count`/`kinds` duplicate the non-empty ops array and are
+    // omitted; default-valued flags are omitted as well.
+    assert!(result_json.get("kinds").is_none());
+    assert!(result_json.get("operation_count").is_none());
+    assert!(result_json.get("dry_run").is_none());
+    assert!(result_json["text"].as_str().is_some());
     // The success shape carries per-operation pass verdicts.
     assert_eq!(
         result_json["ops"],
         serde_json::json!([{ "op": 0, "kind": "Update", "ok": true }])
     );
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one read-edit flow exercises the full payload shape; splitting would duplicate the setup"
+)]
+#[test]
+fn read_and_edit_payloads_prune_default_fields() {
+    let vault = temp_vault("pruned-shape");
+    write_doc(&vault, "example", &doc_text());
+    let read = unified::read(&vault, "example", UnifiedReadOptions::default()).expect("read");
+    let read_json = serde_json::to_value(&read).expect("read serializes");
+    assert!(
+        read_json.get("metrics").is_none(),
+        "full read drops metrics"
+    );
+    assert!(
+        read_json.get("mode").is_none(),
+        "full read drops the constant mode"
+    );
+    assert!(
+        read_json.get("range").is_none(),
+        "absent range is omitted: {read_json}"
+    );
+    let map = read_json["map"].as_array().expect("map array");
+    let history = map
+        .iter()
+        .find(|entry| entry["path"] == serde_json::json!(["Example", "History"]))
+        .expect("History section entry");
+    assert_eq!(history["protected"], true);
+    assert!(history.get("links").is_none(), "empty links are omitted");
+    let details = map
+        .iter()
+        .find(|entry| entry["path"] == serde_json::json!(["Example", "Details"]))
+        .expect("Details section entry");
+    assert!(
+        details.get("protected").is_none(),
+        "false protected is omitted"
+    );
+    assert!(details.get("links").is_none(), "empty links are omitted");
+
+    let ranged = unified::read(
+        &vault,
+        "example",
+        UnifiedReadOptions {
+            range: Some((1, 5)),
+            ..UnifiedReadOptions::default()
+        },
+    )
+    .expect("ranged read");
+    let ranged_json = serde_json::to_value(&ranged).expect("ranged serializes");
+    assert_eq!(ranged_json["range"], serde_json::json!([1, 5]));
+
+    let applied = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "example".to_string(),
+            version: read.version.clone(),
+            operations: vec![UnifiedEditOp::update_lines(14, 14, "changed body")],
+            dry_run: false,
+            include_text: false,
+        },
+    )
+    .expect("edit");
+    let result_json = serde_json::to_value(&applied).expect("result serializes");
+    assert_eq!(result_json["target"], "doc");
+    assert_eq!(result_json["changed"], true);
+    assert_eq!(result_json["text_omitted"], true);
+    assert!(result_json.get("text").is_none());
+    assert!(
+        result_json.get("dry_run").is_none(),
+        "false dry_run omitted"
+    );
+    assert!(
+        result_json.get("reparse_ok").is_none(),
+        "true reparse_ok omitted"
+    );
+    assert!(
+        result_json.get("match_kind").is_none(),
+        "exact match_kind omitted"
+    );
+    assert!(result_json.get("new_lint_findings").is_none());
+    assert!(result_json.get("links_resolved").is_none());
+    assert!(result_json.get("links_broken").is_none());
+    assert!(result_json.get("links_verified").is_none());
+    assert!(result_json.get("operation_count").is_none());
+    assert!(result_json.get("kinds").is_none());
+    assert!(result_json.get("elements").is_none());
+    assert_eq!(
+        result_json["ops"],
+        serde_json::json!([{ "op": 0, "kind": "Update", "ok": true }])
+    );
+
+    let echoed = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "example".to_string(),
+            version: applied.version,
+            operations: vec![UnifiedEditOp::update_lines(14, 14, "changed again")],
+            dry_run: false,
+            include_text: true,
+        },
+    )
+    .expect("echo edit");
+    let echoed_json = serde_json::to_value(&echoed).expect("echo serializes");
+    assert!(
+        echoed_json["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("changed again"))
+    );
+    assert!(
+        echoed_json.get("text_omitted").is_none(),
+        "false text_omitted omitted"
+    );
+
+    let dry = unified::edit(
+        &vault,
+        &unified::UnifiedEditRequest {
+            target: "example".to_string(),
+            version: echoed.version,
+            operations: vec![UnifiedEditOp::update_lines(14, 14, "dry candidate")],
+            dry_run: true,
+            include_text: false,
+        },
+    )
+    .expect("dry run");
+    let dry_json = serde_json::to_value(&dry).expect("dry serializes");
+    assert_eq!(dry_json["dry_run"], true);
+    assert!(dry_json.get("text").is_none());
+    assert_eq!(dry_json["text_omitted"], true);
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one audit covers every shared result DTO's default omissions"
+)]
+#[test]
+fn result_dto_defaults_are_omitted_and_non_defaults_stay() {
+    use nask_api::{
+        ArchiveHydrateResult, ArchiveHydratedIssue, ArchiveInspectResult, ArchiveListRow,
+        ArchiveLogStatsResult, ArchiveVerifyResult, ConfigCheckResult, ConfigEntryDto,
+        ConfigListResult, ConfigSetResult, ConfigWhereResult, DocImportFileResult, DocListResult,
+        DocSummary, DoctorCheckDto, DoctorResult, FmtConflictResult, FmtFileResult, FmtResult,
+        IssueArchiveResult, IssueSummary, ReindexResult, ValidateResult, VaultInfoResult,
+    };
+    use nask_core::issue::Priority;
+    use nask_core::workflow::{EffectiveWorkflow, StatusMachine, TypeMachine};
+
+    let doc = DocSummary {
+        id: "NASK-a".to_string(),
+        path: "docs/a.md".to_string(),
+        doc_type: "doc".to_string(),
+        title: "A".to_string(),
+        status: None,
+        warnings: Vec::new(),
+        warnings_count: 0,
+        warnings_truncated: false,
+    };
+    let json = serde_json::to_value(&doc).expect("doc summary");
+    assert!(json.get("status").is_none(), "null status omitted: {json}");
+    assert_eq!(json["path"], "docs/a.md");
+
+    let mut issue = IssueSummary {
+        id: "NASK-a".to_string(),
+        title: "A".to_string(),
+        r#type: "task".to_string(),
+        parent: None,
+        child_count: 0,
+        progress: None,
+        status: "open".to_string(),
+        priority: Priority::PriorityUnassigned,
+        labels: Vec::new(),
+        created_at: "t".to_string(),
+        updated_at: "t".to_string(),
+        subtasks: None,
+        version: "sha256:x".to_string(),
+        warnings: Vec::new(),
+        warnings_count: 0,
+        warnings_truncated: false,
+    };
+    let json = serde_json::to_value(&issue).expect("issue summary");
+    for key in ["parent", "progress", "subtasks", "labels", "priority"] {
+        assert!(json.get(key).is_none(), "default {key} omitted: {json}");
+    }
+    assert_eq!(json["version"], "sha256:x");
+    issue.parent = Some("NASK-p".to_string());
+    issue.labels = vec!["x".to_string()];
+    issue.priority = Priority::High;
+    let json = serde_json::to_value(&issue).expect("issue summary non-default");
+    assert_eq!(json["parent"], "NASK-p");
+    assert_eq!(json["labels"], serde_json::json!(["x"]));
+    assert_eq!(json["priority"], "High");
+
+    let mut import = DocImportFileResult::empty();
+    import.path = "docs/a.md".to_string();
+    import.outcome = "converted".to_string();
+    let json = serde_json::to_value(&import).expect("import row");
+    assert!(json.get("added").is_none());
+    assert!(json.get("sections_added").is_none());
+
+    let list = DocListResult {
+        docs: Vec::new(),
+        unimported: Vec::new(),
+        errors: Vec::new(),
+    };
+    let json = serde_json::to_value(&list).expect("doc list");
+    assert!(json.get("unimported").is_none());
+    assert!(json.get("errors").is_none());
+    assert!(json.get("docs").is_some());
+
+    let archive = IssueArchiveResult {
+        archived: vec!["NASK-a".to_string()],
+        already_archived: Vec::new(),
+        dry_run: false,
+    };
+    let json = serde_json::to_value(&archive).expect("issue archive");
+    assert!(json.get("already_archived").is_none());
+    assert!(json.get("dry_run").is_none());
+    assert_eq!(json["archived"], serde_json::json!(["NASK-a"]));
+
+    let hydrate = ArchiveHydrateResult {
+        hydrated: vec![ArchiveHydratedIssue {
+            id: "NASK-a".to_string(),
+            path: "issues/closed/NASK-a.md".to_string(),
+            status: "closed".to_string(),
+            version: String::new(),
+        }],
+        already_live: Vec::new(),
+        dry_run: false,
+    };
+    let json = serde_json::to_value(&hydrate).expect("hydrate");
+    assert!(json.get("already_live").is_none());
+    assert!(json.get("dry_run").is_none());
+    assert!(json["hydrated"][0].get("version").is_none());
+
+    let row = ArchiveListRow {
+        id: "NASK-a".to_string(),
+        title: "A".to_string(),
+        status: "closed".to_string(),
+        project: None,
+        updated_at: "t".to_string(),
+        log: "closed.jsonl".to_string(),
+        snapshots: 0,
+        deltas: 0,
+        shadowed: false,
+    };
+    let json = serde_json::to_value(&row).expect("archive row");
+    for key in ["project", "snapshots", "deltas", "shadowed"] {
+        assert!(json.get(key).is_none(), "default {key} omitted: {json}");
+    }
+
+    let stats = ArchiveLogStatsResult {
+        path: "closed.jsonl".to_string(),
+        lines: 1,
+        bytes: 2,
+        ids: 1,
+        v2_snapshots: 0,
+        snapshots: 1,
+        deltas: 0,
+        invalid: 0,
+        shadowed: 0,
+        dirty_ratio: 0.0,
+    };
+    let json = serde_json::to_value(&stats).expect("stats");
+    for key in [
+        "v2_snapshots",
+        "deltas",
+        "invalid",
+        "shadowed",
+        "dirty_ratio",
+    ] {
+        assert!(json.get(key).is_none(), "default {key} omitted: {json}");
+    }
+    assert_eq!(json["snapshots"], 1);
+
+    let inspect = ArchiveInspectResult {
+        id: "NASK-a".to_string(),
+        lines: Vec::new(),
+        digest: "sha256:x".to_string(),
+        shadowed: false,
+        live_path: None,
+        linked_commits: Vec::new(),
+    };
+    let json = serde_json::to_value(&inspect).expect("inspect");
+    assert!(json.get("shadowed").is_none());
+    assert!(json.get("linked_commits").is_none());
+    assert!(json.get("live_path").is_none());
+
+    let verify = ArchiveVerifyResult {
+        logs: Vec::new(),
+        findings: Vec::new(),
+        duplicate_ids: Vec::new(),
+        cross_log_ids: Vec::new(),
+    };
+    let json = serde_json::to_value(&verify).expect("verify");
+    for key in ["findings", "duplicate_ids", "cross_log_ids"] {
+        assert!(json.get(key).is_none(), "default {key} omitted: {json}");
+    }
+
+    let entry = ConfigEntryDto {
+        key: "index.auto".to_string(),
+        domain: "index".to_string(),
+        kind: "bool".to_string(),
+        strictness: "fatal".to_string(),
+        set_ability: "set".to_string(),
+        default: None,
+        effect: "e".to_string(),
+        env: None,
+        present: false,
+        source: "default".to_string(),
+        value: None,
+        raw: None,
+        dynamic: false,
+    };
+    let json = serde_json::to_value(&entry).expect("config entry");
+    for key in ["default", "env", "value", "raw", "present", "dynamic"] {
+        assert!(json.get(key).is_none(), "default {key} omitted: {json}");
+    }
+
+    let list = ConfigListResult {
+        root: "/abs".to_string(),
+        file: ".nask/nask.yaml".to_string(),
+        version: "sha256:x".to_string(),
+        entries: Vec::new(),
+        unrecognized: Vec::new(),
+    };
+    let json = serde_json::to_value(&list).expect("config list");
+    assert!(json.get("unrecognized").is_none());
+
+    let where_is = ConfigWhereResult {
+        root: "/abs".to_string(),
+        file: ".nask/nask.yaml".to_string(),
+        exists: true,
+        env: Vec::new(),
+        version: "sha256:x".to_string(),
+    };
+    let json = serde_json::to_value(&where_is).expect("config where");
+    assert!(json.get("env").is_none());
+
+    let check = ConfigCheckResult {
+        file: ".nask/nask.yaml".to_string(),
+        ok: true,
+        findings: Vec::new(),
+    };
+    let json = serde_json::to_value(&check).expect("config check");
+    assert!(json.get("findings").is_none());
+    assert_eq!(json["ok"], true);
+
+    let set = ConfigSetResult {
+        key: "index.auto".to_string(),
+        op: "set".to_string(),
+        changed: false,
+        dry_run: false,
+        old: None,
+        new: None,
+        version: "sha256:x".to_string(),
+        path: ".nask/nask.yaml".to_string(),
+    };
+    let json = serde_json::to_value(&set).expect("config set");
+    for key in ["changed", "dry_run", "old", "new"] {
+        assert!(json.get(key).is_none(), "default {key} omitted: {json}");
+    }
+
+    let fmt = FmtResult {
+        checked: 1,
+        changed: 0,
+        unchanged: 1,
+        written: 0,
+        check: false,
+        conflicts: Vec::new(),
+        files: vec![FmtFileResult {
+            path: "docs/a.md".to_string(),
+            changed: false,
+            fixed_rules: Vec::new(),
+            iterations: 0,
+            converged: true,
+            wrote: false,
+            version: None,
+        }],
+    };
+    let json = serde_json::to_value(&fmt).expect("fmt");
+    assert!(json.get("check").is_none());
+    assert!(json.get("conflicts").is_none());
+    assert!(json["files"][0].get("fixed_rules").is_none());
+    assert!(json["files"][0].get("version").is_none());
+    let mut conflicted = fmt;
+    conflicted.conflicts.push(FmtConflictResult {
+        path: "docs/b.md".to_string(),
+        reason: "unsafe".to_string(),
+    });
+    let json = serde_json::to_value(&conflicted).expect("fmt conflict");
+    assert_eq!(json["conflicts"][0]["path"], "docs/b.md");
+
+    let reindex = ReindexResult {
+        documents: 1,
+        duration_ms: 5,
+        skipped: Vec::new(),
+    };
+    let json = serde_json::to_value(&reindex).expect("reindex");
+    assert!(json.get("skipped").is_none());
+
+    let validate = ValidateResult {
+        validated: 1,
+        violations: Vec::new(),
+        findings: Vec::new(),
+        findings_count: 0,
+        findings_truncated: false,
+    };
+    let json = serde_json::to_value(&validate).expect("validate");
+    for key in [
+        "violations",
+        "findings",
+        "findings_count",
+        "findings_truncated",
+    ] {
+        assert!(json.get(key).is_none(), "default {key} omitted: {json}");
+    }
+    assert_eq!(json["validated"], 1);
+    let populated = ValidateResult {
+        validated: 1,
+        violations: vec!["bad".to_string()],
+        findings: Vec::new(),
+        findings_count: 0,
+        findings_truncated: false,
+    };
+    let json = serde_json::to_value(&populated).expect("validate violations");
+    assert_eq!(json["violations"], serde_json::json!(["bad"]));
+
+    let info = VaultInfoResult {
+        root: "/abs".to_string(),
+        doc_count: 0,
+        managed_doc_count: 0,
+        issue_count: 0,
+        blocks_mode: "heuristic".to_string(),
+        index_auto: true,
+        index_stale: false,
+        index_hint: None,
+        workflow: EffectiveWorkflow::derive(&StatusMachine::default(), &TypeMachine::default()),
+    };
+    let json = serde_json::to_value(&info).expect("vault info");
+    assert!(json.get("index_hint").is_none());
+    assert_eq!(json["root"], "/abs");
+    assert!(json["workflow"]["status_machine"].is_object());
+
+    let doctor = DoctorResult {
+        healthy: true,
+        checks: vec![DoctorCheckDto {
+            id: "layout".to_string(),
+            status: "ok".to_string(),
+            detail: "ok".to_string(),
+            fixable: false,
+        }],
+        repairs: Vec::new(),
+    };
+    let json = serde_json::to_value(&doctor).expect("doctor");
+    assert!(json.get("repairs").is_none());
+    assert!(json["checks"][0].get("fixable").is_none());
+    assert_eq!(json["healthy"], true);
+}
+
+#[test]
+fn edit_result_keeps_non_defaults_and_truncated_warning_count() {
+    use nask_core::line_edit::MatchKind;
+    use nask_core::unified::UnifiedEditResult;
+    use nask_core::warning::{Warning, WarningSeverity};
+
+    let mut result = UnifiedEditResult::default_fixture();
+    result.text_omitted = true;
+    result.reparse_ok = false;
+    result.match_kind = MatchKind::Whitespace;
+    result.verify_hint = Some("verify the edit");
+    result.new_lint_findings = 2;
+    result.links_resolved = 1;
+    result.links_broken = 3;
+    result.links_verified = false;
+    result.history_entry = Some("updated".to_string());
+    result.dry_run = true;
+    result.verify = vec![nask_core::unified::VerifyFinding {
+        rule: "MD022".to_string(),
+        severity: "warning",
+        line: 1,
+        column: 1,
+        message: "m".to_string(),
+    }];
+    result.warnings = (0..21)
+        .map(|_| Warning::new("MD022", WarningSeverity::Warning, "docs/a.md", 1, 1, "m"))
+        .collect();
+    result.warnings_count = 25;
+    result.warnings_truncated = true;
+    let json = serde_json::to_value(&result).expect("non-default edit result");
+    assert_eq!(json["text_omitted"], true);
+    assert_eq!(json["dry_run"], true);
+    assert_eq!(json["reparse_ok"], false);
+    assert_eq!(json["match_kind"], "whitespace");
+    assert_eq!(json["verify_hint"], "verify the edit");
+    assert_eq!(json["new_lint_findings"], 2);
+    assert_eq!(json["links_resolved"], 1);
+    assert_eq!(json["links_broken"], 3);
+    assert_eq!(json["links_verified"], false);
+    assert_eq!(json["history_entry"], "updated");
+    assert_eq!(json["verify"].as_array().map(Vec::len), Some(1));
+    assert_eq!(json["warnings_count"], 25);
+    assert_eq!(json["warnings_truncated"], true);
+    assert_eq!(json["warnings"].as_array().map(Vec::len), Some(21));
+    assert_eq!(json["warnings"][0]["path"], "docs/a.md");
 }
 
 // ---------------------------------------------------------------------------
@@ -975,6 +1487,40 @@ fn line_insert(anchor: &str, content: &str) -> ElementOp {
         content: content.to_string(),
         before: false,
     })
+}
+
+#[test]
+fn delegated_dry_run_keeps_operation_count_and_kinds_when_ops_is_empty() {
+    let vault = temp_vault("delegated-dry-shape");
+    write_doc(&vault, "example", &doc_text());
+    let version = read_doc_version(&vault, "example");
+    let outcome = unified::edit_elements(
+        &vault,
+        "example",
+        &version,
+        &[line_insert("body", "dry line")],
+        true,
+        false,
+    )
+    .expect("delegated dry run");
+    let json = serde_json::to_value(&outcome.result).expect("result serializes");
+    assert_eq!(json["dry_run"], true);
+    assert!(json.get("ops").is_none(), "empty ops omitted: {json}");
+    assert_eq!(json["operation_count"], 1);
+    assert_eq!(json["kinds"], serde_json::json!(["Insert"]));
+    assert_eq!(json["elements"].as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        json["warnings"][0]["rule"], "NOT-SIMULATED",
+        "the delegated warning rides: {json}"
+    );
+    assert!(
+        json["warnings"][0].get("path").is_none(),
+        "target-self warning omits path: {json}"
+    );
+    assert!(
+        json.get("warnings_count").is_none(),
+        "untruncated warnings_count omitted: {json}"
+    );
 }
 
 #[test]
