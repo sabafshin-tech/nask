@@ -282,8 +282,8 @@ impl StatusMachine {
                 {
                     return Err(IssueError::Parse(format!(
                         "config error: {key} is set but status_fsm is missing (add \
-                         `status_fsm: true` to activate the configured machine, or \
-                         `status_fsm: false` for free-form transitions)"
+                         status_fsm: true to activate the configured machine, or \
+                         status_fsm: false for free-form transitions)"
                     )));
                 }
                 return Ok(default_simple());

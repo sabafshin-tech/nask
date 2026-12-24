@@ -362,7 +362,7 @@ impl std::fmt::Display for LineEditError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::MissingTarget => f.write_str(
-                "no edit target: give a unique `anchor` substring or a 1-based `line` number",
+                "no edit target: give a unique anchor substring or a 1-based line number",
             ),
             Self::AnchorNotFound {
                 anchor,

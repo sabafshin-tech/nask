@@ -20926,7 +20926,7 @@ async fn search_open_error_rides_the_refresh_shaped_mapper() -> anyhow::Result<(
          chain stays in-text inside the mapped message), got: {text}"
     );
     assert!(
-        text.contains("(retry, or run `nask vault index rebuild` to rebuild the index)"),
+        text.contains("(retry, or run nask vault index rebuild to rebuild the index)"),
         "the mapped message carries the repair path: {text}"
     );
 
@@ -22802,7 +22802,7 @@ async fn reindex_rebuilds_and_vault_info_surfaces_staleness() -> anyhow::Result<
     let info = info.structured_content.expect("vault info");
     assert_eq!(info["index_stale"], true, "{info}");
     assert_eq!(
-        info["index_hint"], "index: stale (run `nask vault index rebuild` to rebuild)",
+        info["index_hint"], "index: stale (run nask vault index rebuild to rebuild)",
         "{info}"
     );
 
@@ -22881,7 +22881,7 @@ async fn vault_info_stays_available_when_the_index_is_corrupt() -> anyhow::Resul
     let info = info.structured_content.expect("vault info");
     assert_eq!(info["index_stale"], true, "{info}");
     assert_eq!(
-        info["index_hint"], "index: unreadable (run `nask vault index rebuild` to rebuild)",
+        info["index_hint"], "index: unreadable (run nask vault index rebuild to rebuild)",
         "{info}"
     );
 
@@ -24511,7 +24511,7 @@ async fn register_identity_and_declared_type_ride_the_read_and_edit_surfaces() -
             assert!(
                 payload["note"]
                     .as_str()
-                    .is_some_and(|note| note.contains("doc type `raw`")),
+                    .is_some_and(|note| note.contains("doc type raw")),
                 "the note names the declared type: {payload}"
             );
         }
@@ -24599,7 +24599,7 @@ async fn register_identity_and_declared_type_ride_the_read_and_edit_surfaces() -
         "a `raw` override bounds the entry"
     );
     assert!(
-        first_text(&refused).contains("`related` section is disabled for doc type `raw`"),
+        first_text(&refused).contains("related section is disabled for doc type raw"),
         "the gate names the declared type: {}",
         first_text(&refused)
     );
@@ -24755,7 +24755,7 @@ async fn doc_create_body_with_a_frontmatter_block_is_refused_on_the_wire() -> an
     );
     let message = first_text(&refused);
     assert!(
-        message.contains("frontmatter") && message.contains("`title`"),
+        message.contains("frontmatter") && message.contains("title"),
         "the refusal names the block's first key: {message}"
     );
     assert!(!root.join("SMUGGLE.md").exists());
@@ -24873,7 +24873,7 @@ async fn doc_create_path_refusals_reach_the_wire() -> anyhow::Result<()> {
         ),
         (
             json!({"doc_type": "raw", "title": "Plan", "path": "notes/PLAN"}),
-            "`.md`",
+            ".md",
         ),
         (
             json!({"doc_type": "research-note", "title": "Note", "path": "GUIDE.md"}),

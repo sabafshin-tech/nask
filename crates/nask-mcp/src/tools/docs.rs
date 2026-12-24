@@ -861,13 +861,13 @@ where
         serde_json::Value::String(encoded) => {
             let decoded = serde_json::from_str::<serde_json::Value>(&encoded).map_err(|error| {
                 serde::de::Error::custom(format!(
-                    "`operations` is a JSON-encoded string that does not decode: {error}; \
+                    "operations is a JSON-encoded string that does not decode: {error}; \
                      send a JSON array of operations"
                 ))
             })?;
             serde_json::from_value::<Vec<serde_json::Value>>(decoded).map_err(|error| {
                 serde::de::Error::custom(format!(
-                    "`operations` is a JSON-encoded string that decodes to a non-array value: \
+                    "operations is a JSON-encoded string that decodes to a non-array value: \
                      {error}; send a JSON array of operations"
                 ))
             })
@@ -983,7 +983,7 @@ fn convert_raw_op(
                     nask_core::edit_batch::EditKind::Update,
                     format!(
                         "{retired} retired from the edit tool — comment content is written \
-                         through the `comments` tool alone"
+                         through the comments tool alone"
                     ),
                     retired_comment_suggestion(retired),
                 ));
@@ -1012,7 +1012,7 @@ fn convert_raw_op(
         None => Err(nask_core::edit_batch::OpVerdict::fail(
             index,
             nask_core::edit_batch::EditKind::Update,
-            "an operation needs an `op` key (typed element op) or a `kind` key (coordinate \
+            "an operation needs an op key (typed element op) or a kind key (coordinate \
              splice)"
                 .to_string(),
             "see both vocabularies at nask://reference/op; send ONE vocabulary per batch"
@@ -1435,7 +1435,7 @@ mod edit_operations_tests {
         let error =
             parse_operations(&json!("not json")).expect_err("a malformed encoded string rejects");
         assert!(
-            error.contains("`operations` is a JSON-encoded string that does not decode")
+            error.contains("operations is a JSON-encoded string that does not decode")
                 && error.contains("send a JSON array of operations"),
             "the decode failure must be named: {error}"
         );

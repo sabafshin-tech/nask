@@ -333,11 +333,11 @@ fn tail_clamped_end(body: &str, end: usize, span: SpanOwnership) -> usize {
 /// it.
 fn span_door_message(path: &[&str]) -> String {
     format!(
-        "cannot write into the managed `## Comments` span: {path:?} is inside it.\n\
+        "cannot write into the managed ## Comments span: {path:?} is inside it. \
          The span is a tool-owned comment thread — element ids, attribution lines, \
          reply tree, verbatim bodies — and is not part of the document section model; \
-         comment content is written through the `comments` tool alone: op `update` \
-         replaces a comment body (fetch it first with op `show`)."
+         comment content is written through the comments tool alone: op update \
+         replaces a comment body (fetch it first with op show)."
     )
 }
 
@@ -346,10 +346,10 @@ fn span_door_message(path: &[&str]) -> String {
 /// with the read form of its channel — op `show` fetches a comment.
 fn span_address_message(path: &[&str]) -> String {
     format!(
-        "cannot address the managed `## Comments` span: {path:?} is inside it.\n\
+        "cannot address the managed ## Comments span: {path:?} is inside it. \
          The span is a tool-owned comment thread — element ids, attribution lines, \
          reply tree, verbatim bodies — and is not part of the document section model; \
-         read a comment through the `comments` tool: op `show` with comment_id."
+         read a comment through the comments tool: op show with comment_id."
     )
 }
 
@@ -642,7 +642,7 @@ pub fn section_add(
                 return Err(ParseError::EditFailed {
                     op,
                     message: format!(
-                        "cannot insert after `{title}`: History and Comments must stay \
+                        "cannot insert after {title}: History and Comments must stay \
                          the last section"
                     ),
                 });
@@ -771,7 +771,7 @@ pub fn section_move(
         return Err(ParseError::EditFailed {
             op,
             message: format!(
-                "cannot move section `{title}`: History and Comments must stay \
+                "cannot move section {title}: History and Comments must stay \
                  the last section"
             ),
         });
@@ -782,7 +782,7 @@ pub fn section_move(
         return Err(ParseError::EditFailed {
             op,
             message: format!(
-                "cannot move a section after `{title}`: History and Comments must stay \
+                "cannot move a section after {title}: History and Comments must stay \
                  the last section"
             ),
         });
@@ -892,7 +892,7 @@ pub fn section_delete(
         return Err(ParseError::EditFailed {
             op,
             message: format!(
-                "cannot delete section `{title}`: History and Comments must stay \
+                "cannot delete section {title}: History and Comments must stay \
                  the last section (the history log and comment thread are tool-managed)"
             ),
         });
@@ -1539,7 +1539,7 @@ pub fn code_block_add(
             op,
             message: format!(
                 "language must not be empty: MD040 requires a fence language \
-                 (valid: {}) — use `text` for plain text",
+                 (valid: {}) — use text for plain text",
                 CODEBLOCK_LANGS.join(", ")
             ),
         });
@@ -1711,7 +1711,7 @@ fn validate_markdown_label(op: &'static str, label: &str) -> Result<(), ParseErr
         return Err(fail("label must be a single line".to_string()));
     }
     if label.contains(['[', ']']) {
-        return Err(fail("label must not contain `[` or `]`".to_string()));
+        return Err(fail("label must not contain [ or ]".to_string()));
     }
     Ok(())
 }
@@ -1739,7 +1739,7 @@ fn validate_markdown_uri(
         return Err(fail("uri must not contain whitespace".to_string()));
     }
     if uri.contains(['[', ']']) {
-        return Err(fail("uri must not contain `[` or `]`".to_string()));
+        return Err(fail("uri must not contain [ or ]".to_string()));
     }
     let mut depth = 0i32;
     for c in uri.chars() {
@@ -1748,14 +1748,14 @@ fn validate_markdown_uri(
             ')' => {
                 depth -= 1;
                 if depth < 0 {
-                    return Err(fail("uri has an unbalanced `)`".to_string()));
+                    return Err(fail("uri has an unbalanced )".to_string()));
                 }
             }
             _ => {}
         }
     }
     if depth != 0 {
-        return Err(fail("uri has an unbalanced `(`".to_string()));
+        return Err(fail("uri has an unbalanced (".to_string()));
     }
     if let Some(idx) = uri.find("://") {
         let scheme = &uri[..idx];
@@ -1842,7 +1842,7 @@ fn validate_markdown_uri(
     if !targets.paths.iter().any(|path| path == &candidate) {
         return Err(fail(format!(
             "uri {uri:?} does not resolve: no doc at that path (refs resolve by frontmatter id \
-             `PREFIX-xxxxxx`, vault-root-relative path, or source-relative path; expected a \
+             PREFIX-xxxxxx, vault-root-relative path, or source-relative path; expected a \
              path like ./foo.md or docs/foo.md, or an http(s):// URL)"
         )));
     }
@@ -1879,7 +1879,7 @@ fn validate_wikilink_alias<'a>(
         (!alias.is_empty()).then_some(alias)
     }) {
         Some(alias) if !alias.contains("]]") => Ok(Some(alias)),
-        Some(_) => Err(fail("alias must not contain `]]`")),
+        Some(_) => Err(fail("alias must not contain ]]")),
         None => Ok(None),
     }
 }
@@ -1906,10 +1906,10 @@ fn validate_wikilink_args<'a>(
         return Err(fail("target must not be empty"));
     }
     if target.contains('|') {
-        return Err(fail("target must not contain `|` (use the alias argument)"));
+        return Err(fail("target must not contain | (use the alias argument)"));
     }
     if target.contains("]]") {
-        return Err(fail("target must not contain `]]`"));
+        return Err(fail("target must not contain ]]"));
     }
     let alias = validate_wikilink_alias(op, alias)?;
     Ok((target, alias))
@@ -1950,7 +1950,7 @@ fn validate_wikilink_target(
     {
         return Err(fail(format!(
             "target {target:?} does not resolve to any doc or issue in the vault (refs resolve \
-             by frontmatter id `PREFIX-xxxxxx`, vault-relative path, or file stem; issue refs \
+             by frontmatter id PREFIX-xxxxxx, vault-relative path, or file stem; issue refs \
              use [[PREFIX-xxxx]])"
         )));
     }

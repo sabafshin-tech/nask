@@ -300,7 +300,7 @@ fn codeblock_add_to_section_refuses_the_comments_section() {
     );
     let message = err.to_string();
     assert!(
-        message.contains("cannot write into the managed `## Comments` span")
+        message.contains("cannot write into the managed ## Comments span")
             && message.contains(r#"["Comments"]"#),
         "{message}"
     );

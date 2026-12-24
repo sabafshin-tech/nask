@@ -331,7 +331,7 @@ impl Vault {
             Some(Value::String(value)) => crate::conformance::ConformanceWrites::parse(value)
                 .ok_or_else(|| {
                     VaultError::Config(format!(
-                        "conformance.writes must be `report` or `block`, found: {value}"
+                        "conformance.writes must be report or block, found: {value}"
                     ))
                 }),
             Some(other) => Err(VaultError::Config(format!(
@@ -398,7 +398,7 @@ impl Vault {
             Some(Value::String(value)) => {
                 crate::close_guard::CloseGating::parse(value).ok_or_else(|| {
                     VaultError::Config(format!(
-                        "deps.close_gating must be `off`, `report`, or `block`, found: {value}"
+                        "deps.close_gating must be off, report, or block, found: {value}"
                     ))
                 })
             }
@@ -872,7 +872,7 @@ fn init_inner(
                 let tree = note.path.parent().unwrap_or_else(|| Path::new(""));
                 eprintln!(
                     "nask: tree missing ({}) — skipped writing {}; create the tree and run \
-                     `nask vault doctor fix`",
+                     nask vault doctor fix",
                     tree.display(),
                     note.path.display()
                 );
@@ -925,13 +925,13 @@ pub(crate) fn content_roots_error(root: &Path, docs: &Path, issues: &Path) -> Op
     let issues_form = comparison_form(issues);
     if docs_form == root_form {
         return Some(format!(
-            "paths.docs resolves to the vault root ({}): docs must be a dedicated directory — remove the key or point it at a subdirectory (e.g. `docs`)",
+            "paths.docs resolves to the vault root ({}): docs must be a dedicated directory — remove the key or point it at a subdirectory (e.g. docs)",
             docs.display()
         ));
     }
     if issues_form == root_form {
         return Some(format!(
-            "paths.issues resolves to the vault root ({}): issues must be a dedicated directory — remove the key or point it at a subdirectory (e.g. `issues`)",
+            "paths.issues resolves to the vault root ({}): issues must be a dedicated directory — remove the key or point it at a subdirectory (e.g. issues)",
             issues.display()
         ));
     }
@@ -1242,7 +1242,7 @@ pub fn portability_findings(
                 path: path.clone(),
                 detail: "mutation target is read-only — a write fails mid-operation with an "
                     .to_string()
-                    + "OS error; restore the file's write permission (for example `chmod +w`) "
+                    + "OS error; restore the file's write permission (for example chmod +w) "
                     + "before editing",
             });
         }

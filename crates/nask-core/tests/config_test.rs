@@ -2052,11 +2052,11 @@ fn placement_declarations_refuse_register_research_and_unknown_names() {
         ),
         (
             "doc_types:\n  research-note:\n    dir: notes\n",
-            "must be `research`",
+            "must be research",
         ),
         (
             "doc_types:\n  research-note:\n    dir: research/notes\n",
-            "must be `research`",
+            "must be research",
         ),
         (
             "doc_types:\n  desicion-brief:\n    dir: knowledge\n",
@@ -2131,7 +2131,7 @@ fn the_placement_table_never_honours_a_refused_declaration() {
     assert!(
         table
             .refusal("research-note")
-            .is_some_and(|reason| reason.contains("must be `research`"))
+            .is_some_and(|reason| reason.contains("must be research"))
     );
     assert!(
         table

@@ -11661,8 +11661,7 @@ fn vault_doctor_layout_refusal_for_a_misplaced_register_document_exits_1() {
     let detail = layout["detail"].as_str().expect("detail");
     assert!(
         detail.contains("[LAYOUT] docs/notes/CONTRIBUTING.md:")
-            && detail
-                .contains("`.github/CONTRIBUTING.md`, `CONTRIBUTING.md` or `docs/CONTRIBUTING.md`")
+            && detail.contains(".github/CONTRIBUTING.md, CONTRIBUTING.md or docs/CONTRIBUTING.md")
             && detail.contains("no repair"),
         "the refusal row names the document and the legal set: {detail}"
     );
@@ -13166,7 +13165,7 @@ fn vault_info_reports_root_and_counts() {
     // never-built index is stale and carries the shared reindex hint.
     assert!(text.contains("index_stale: true"), "{text}");
     assert!(
-        text.contains("index_hint: index: not built (run `nask vault index rebuild` to rebuild)"),
+        text.contains("index_hint: index: not built (run nask vault index rebuild to rebuild)"),
         "{text}"
     );
     // The effective workflow half mirrors the MCP payload — the status
@@ -14642,11 +14641,11 @@ fn doctor_fix_keeps_empty_section_finding_when_backfill_succeeds() {
         "doctor must fail before --fix: {before_report}"
     );
     assert!(
-        before_report.contains("required section `Unreleased` is empty"),
+        before_report.contains("required section Unreleased is empty"),
         "before: empty-section finding: {before_report}"
     );
     assert!(
-        before_report.contains("missing required section: `Related`"),
+        before_report.contains("missing required section: Related"),
         "before: missing-section finding: {before_report}"
     );
 
@@ -14675,7 +14674,7 @@ fn doctor_fix_keeps_empty_section_finding_when_backfill_succeeds() {
         "no false conformance success: {fix_report}"
     );
     assert!(
-        fix_report.contains("required section `Unreleased` is empty"),
+        fix_report.contains("required section Unreleased is empty"),
         "--fix must keep the empty-section finding: {fix_report}"
     );
     assert!(
@@ -14702,7 +14701,7 @@ fn doctor_fix_keeps_empty_section_finding_when_backfill_succeeds() {
         "doctor must still fail after --fix: {after_report}"
     );
     assert!(
-        after_report.contains("required section `Unreleased` is empty"),
+        after_report.contains("required section Unreleased is empty"),
         "finding must survive on doctor: {after_report}"
     );
     let lint = nask()
@@ -14792,7 +14791,7 @@ fn doctor_fix_keeps_frontmatter_finding_when_backfill_succeeds() {
         "no false conformance success: {fix_report}"
     );
     assert!(
-        fix_report.contains("frontmatter field `severity` must be a int"),
+        fix_report.contains("frontmatter field severity must be a int"),
         "--fix must keep the FRONTMATTER finding: {fix_report}"
     );
 
@@ -19782,7 +19781,7 @@ fn doctor_reports_foreign_docs_and_import_converts_them() {
         "no schema findings after import: {err2}"
     );
     assert!(
-        err2.contains("required section `Summary` is empty"),
+        err2.contains("required section Summary is empty"),
         "backfilled headings are empty-section warnings: {err2}"
     );
     let text = fs::read_to_string(docs_file(&dir, "legacy")).unwrap();
@@ -19845,7 +19844,7 @@ fn doctor_advises_repair_for_schema_drift_and_import_for_foreign_docs() {
         .find(|line| line.contains("foreign.md"))
         .unwrap_or_else(|| panic!("foreign doc reported: {err}"));
     assert!(
-        foreign.contains("run `nask doc import` to convert"),
+        foreign.contains("run nask doc import to convert"),
         "foreign docs keep the import hint: {foreign}"
     );
     fs::remove_dir_all(&dir).ok();
@@ -21597,7 +21596,7 @@ fn doc_repair_links_refuses_invalid_inputs_before_any_write() {
                 "--moved-to",
                 "docs/knowledge/other.md",
             ],
-            "`..`",
+            "..",
         ),
         (
             &[
@@ -28283,7 +28282,7 @@ fn vault_index_status_reports_the_derived_index_state() {
     );
     let text = String::from_utf8_lossy(&missing.stdout);
     assert!(
-        text.contains("index: not built (run `nask vault index rebuild` to rebuild)"),
+        text.contains("index: not built (run nask vault index rebuild to rebuild)"),
         "{text}"
     );
 
@@ -28346,7 +28345,7 @@ fn reindex_rebuilds_a_stale_index_and_staleness_hints_name_the_verb() {
         .unwrap();
     let doctor_out = String::from_utf8_lossy(&doctor.stdout);
     assert!(
-        doctor_out.contains("index: stale (run `nask vault index rebuild` to rebuild)"),
+        doctor_out.contains("index: stale (run nask vault index rebuild to rebuild)"),
         "{doctor_out}"
     );
 
@@ -28359,7 +28358,7 @@ fn reindex_rebuilds_a_stale_index_and_staleness_hints_name_the_verb() {
     let info_out = String::from_utf8_lossy(&info.stdout);
     assert!(info_out.contains("index_stale: true"), "{info_out}");
     assert!(
-        info_out.contains("index_hint: index: stale (run `nask vault index rebuild` to rebuild)"),
+        info_out.contains("index_hint: index: stale (run nask vault index rebuild to rebuild)"),
         "{info_out}"
     );
 
@@ -30672,7 +30671,7 @@ fn doc_toc_and_links_json_serve_a_registered_doc_without_an_id() {
     assert!(
         payload["note"]
             .as_str()
-            .is_some_and(|note| note.contains("doc type `raw`")),
+            .is_some_and(|note| note.contains("doc type raw")),
         "the note names the entry's declared type: {payload}"
     );
 
@@ -31003,7 +31002,7 @@ fn doc_show_toc_and_links_serve_the_register_identity_over_a_stale_block() {
     assert!(
         payload["note"]
             .as_str()
-            .is_some_and(|note| note.contains("doc type `raw`")),
+            .is_some_and(|note| note.contains("doc type raw")),
         "the note names the declared type: {payload}"
     );
 
@@ -31143,7 +31142,7 @@ fn doc_related_add_gates_a_register_entry_by_its_declared_type_on_the_cli() {
     );
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(
-        stderr.contains("`related` section is disabled for doc type `raw`"),
+        stderr.contains("related section is disabled for doc type raw"),
         "the gate names the declared type: {stderr}"
     );
     assert!(
@@ -31544,7 +31543,7 @@ fn doc_unmanage_names_the_input_once_on_a_miss() {
     let (ok, _, stderr) = run_in(&dir, &["doc", "unmanage", "./README.md"]);
     assert!(!ok, "the register declares no entry");
     assert!(
-        stderr.contains("declares no entry for `README.md`"),
+        stderr.contains("declares no entry for README.md"),
         "the miss names the key: {stderr}"
     );
     assert_eq!(
@@ -31736,7 +31735,7 @@ fn doc_create_path_refuses_a_value_that_names_neither_a_file_nor_a_directory() {
     assert_eq!(out.status.code(), Some(2), "a grammar error is exit 2");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("`.md`") && stderr.contains("`/`"),
+        stderr.contains(".md") && stderr.contains('/'),
         "the grammar refusal names both spellings: {stderr}"
     );
     assert!(

@@ -1216,7 +1216,7 @@ pub fn apply_issue_fields(
             && !crate::conformance::value_matches_enum(value, allowed)
         {
             let found = match value.as_str() {
-                Some(text) => format!("`{text}`"),
+                Some(text) => text.to_string(),
                 None => crate::conformance::scalar_kind(value).to_string(),
             };
             return Err(IssueError::Parse(format!(
@@ -4932,7 +4932,7 @@ fn check_comments_section(
             }
             _ => {
                 violation = Some(IssueError::Parse(format!(
-                    "{path}: '## Comments' accepts only its comment elements — `### comment-<id>` headings, attribution lines, and bodies — or its legacy yaml block; move other content into '## Description'"
+                    "{path}: '## Comments' accepts only its comment elements — ### comment-<id> headings, attribution lines, and bodies — or its legacy yaml block; move other content into '## Description'"
                 )));
                 break;
             }

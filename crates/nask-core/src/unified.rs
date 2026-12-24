@@ -1967,8 +1967,8 @@ fn read_view_inner(
     // The map-first family needs no kind gate: the numbered read serves
     // every target kind, unchanged.
     if view == ReadView::Full {
-        ensure_absent(view, options.section.is_empty(), "`section`")?;
-        ensure_absent(view, options.rows.is_none(), "`rows`")?;
+        ensure_absent(view, options.section.is_empty(), "section")?;
+        ensure_absent(view, options.rows.is_none(), "rows")?;
         ensure_traversal_absent(view, options)?;
         let mut payload = read(
             vault,
@@ -2004,17 +2004,17 @@ fn read_view_inner(
         return Ok(result);
     }
     if view == ReadView::Map {
-        ensure_absent(view, options.range.is_none(), "`range`")?;
-        ensure_absent(view, !options.all, "`all`")?;
-        ensure_absent(view, options.section.is_empty(), "`section`")?;
-        ensure_absent(view, options.rows.is_none(), "`rows`")?;
+        ensure_absent(view, options.range.is_none(), "range")?;
+        ensure_absent(view, !options.all, "all")?;
+        ensure_absent(view, options.section.is_empty(), "section")?;
+        ensure_absent(view, options.rows.is_none(), "rows")?;
         ensure_traversal_absent(view, options)?;
-        ensure_absent(view, !options.refresh, "`refresh`")?;
+        ensure_absent(view, !options.refresh, "refresh")?;
         if options.map_free {
             return Err(ReadViewError::Invalid {
                 view,
                 message: "the map view serves the canonical section map by definition — \
-                          drop `map_free` (it applies to `full` and `slice`)"
+                          drop map_free (it applies to full and slice)"
                     .to_string(),
             });
         }
@@ -2022,21 +2022,21 @@ fn read_view_inner(
         return Ok(ReadViewResult::Map(map));
     }
     if view == ReadView::Slice {
-        ensure_absent(view, options.rows.is_none(), "`rows`")?;
+        ensure_absent(view, options.rows.is_none(), "rows")?;
         ensure_traversal_absent(view, options)?;
         if options.section.is_empty() && options.range.is_none() {
             return Err(ReadViewError::Invalid {
                 view,
-                message: "the slice view needs exactly one target: `section` (a heading \
-                          path) or `range` (a 1-based inclusive line range)"
+                message: "the slice view needs exactly one target: section (a heading \
+                          path) or range (a 1-based inclusive line range)"
                     .to_string(),
             });
         }
         if !options.section.is_empty() && options.range.is_some() {
             return Err(ReadViewError::Invalid {
                 view,
-                message: "the slice view takes exactly one target — `section` and \
-                          `range` are mutually exclusive"
+                message: "the slice view takes exactly one target — section and \
+                          range are mutually exclusive"
                     .to_string(),
             });
         }
@@ -2066,13 +2066,13 @@ fn read_view_inner(
     // kind. Stub-exempt by construction — it neither consults nor
     // stores read-cache state (only `full`/`slice` participate).
     if view == ReadView::Markdown {
-        ensure_absent(view, options.range.is_none(), "`range`")?;
-        ensure_absent(view, !options.all, "`all`")?;
-        ensure_absent(view, options.section.is_empty(), "`section`")?;
-        ensure_absent(view, options.rows.is_none(), "`rows`")?;
+        ensure_absent(view, options.range.is_none(), "range")?;
+        ensure_absent(view, !options.all, "all")?;
+        ensure_absent(view, options.section.is_empty(), "section")?;
+        ensure_absent(view, options.rows.is_none(), "rows")?;
         ensure_traversal_absent(view, options)?;
-        ensure_absent(view, !options.refresh, "`refresh`")?;
-        ensure_absent(view, !options.map_free, "`map_free`")?;
+        ensure_absent(view, !options.refresh, "refresh")?;
+        ensure_absent(view, !options.map_free, "map_free")?;
         let target = crate::target::resolve(vault, reference)?;
         return markdown_view(vault, &target).map(ReadViewResult::Markdown);
     }
@@ -2080,13 +2080,13 @@ fn read_view_inner(
     // The bare version-token fetch: constant cost, no body, for every
     // target kind. Metadata-class — never a stub.
     if view == ReadView::Version {
-        ensure_absent(view, options.range.is_none(), "`range`")?;
-        ensure_absent(view, !options.all, "`all`")?;
-        ensure_absent(view, options.section.is_empty(), "`section`")?;
-        ensure_absent(view, options.rows.is_none(), "`rows`")?;
+        ensure_absent(view, options.range.is_none(), "range")?;
+        ensure_absent(view, !options.all, "all")?;
+        ensure_absent(view, options.section.is_empty(), "section")?;
+        ensure_absent(view, options.rows.is_none(), "rows")?;
         ensure_traversal_absent(view, options)?;
-        ensure_absent(view, !options.refresh, "`refresh`")?;
-        ensure_absent(view, !options.map_free, "`map_free`")?;
+        ensure_absent(view, !options.refresh, "refresh")?;
+        ensure_absent(view, !options.map_free, "map_free")?;
         let target = crate::target::resolve(vault, reference)?;
         return version_view(vault, &target).map(ReadViewResult::Version);
     }
@@ -2097,13 +2097,13 @@ fn read_view_inner(
     // FILE-scoped (docs, issues, plain Markdown) — it resolves its own
     // target before the gate.
     if view == ReadView::Integrity {
-        ensure_absent(view, options.range.is_none(), "`range`")?;
-        ensure_absent(view, !options.all, "`all`")?;
-        ensure_absent(view, options.section.is_empty(), "`section`")?;
-        ensure_absent(view, options.rows.is_none(), "`rows`")?;
+        ensure_absent(view, options.range.is_none(), "range")?;
+        ensure_absent(view, !options.all, "all")?;
+        ensure_absent(view, options.section.is_empty(), "section")?;
+        ensure_absent(view, options.rows.is_none(), "rows")?;
         ensure_traversal_absent(view, options)?;
-        ensure_absent(view, !options.refresh, "`refresh`")?;
-        ensure_absent(view, !options.map_free, "`map_free`")?;
+        ensure_absent(view, !options.refresh, "refresh")?;
+        ensure_absent(view, !options.map_free, "map_free")?;
         return Ok(ReadViewResult::Integrity(integrity_view(vault, reference)?));
     }
     if view == ReadView::Neighbors {
@@ -2122,13 +2122,13 @@ fn read_view_inner(
     // serves the vault summary), and the payload is the deterministic
     // `vault_overview` report.
     if view == ReadView::Overview {
-        ensure_absent(view, options.range.is_none(), "`range`")?;
-        ensure_absent(view, !options.all, "`all`")?;
-        ensure_absent(view, options.section.is_empty(), "`section`")?;
-        ensure_absent(view, options.rows.is_none(), "`rows`")?;
+        ensure_absent(view, options.range.is_none(), "range")?;
+        ensure_absent(view, !options.all, "all")?;
+        ensure_absent(view, options.section.is_empty(), "section")?;
+        ensure_absent(view, options.rows.is_none(), "rows")?;
         ensure_traversal_absent(view, options)?;
-        ensure_absent(view, !options.refresh, "`refresh`")?;
-        ensure_absent(view, !options.map_free, "`map_free`")?;
+        ensure_absent(view, !options.refresh, "refresh")?;
+        ensure_absent(view, !options.map_free, "map_free")?;
         return crate::graph::vault_overview(vault)
             .map(ReadViewResult::Overview)
             .map_err(ReadViewError::from);
@@ -2136,13 +2136,13 @@ fn read_view_inner(
     // The commits view is ISSUE-scoped (its own kind gate inside the
     // resolver), so it lands before the doc-only gate below.
     if view == ReadView::Commits {
-        ensure_absent(view, options.range.is_none(), "`range`")?;
-        ensure_absent(view, !options.all, "`all`")?;
-        ensure_absent(view, options.section.is_empty(), "`section`")?;
-        ensure_absent(view, options.rows.is_none(), "`rows`")?;
+        ensure_absent(view, options.range.is_none(), "range")?;
+        ensure_absent(view, !options.all, "all")?;
+        ensure_absent(view, options.section.is_empty(), "section")?;
+        ensure_absent(view, options.rows.is_none(), "rows")?;
         ensure_traversal_absent(view, options)?;
-        ensure_absent(view, !options.refresh, "`refresh`")?;
-        ensure_absent(view, !options.map_free, "`map_free`")?;
+        ensure_absent(view, !options.refresh, "refresh")?;
+        ensure_absent(view, !options.map_free, "map_free")?;
         return commits_view(vault, reference, linked_cache).map(ReadViewResult::Commits);
     }
     let target = crate::target::resolve(vault, reference)?;
@@ -2173,50 +2173,50 @@ fn read_view_inner(
             unreachable!("handled before the doc-only kind gate")
         }
         ReadView::Meta => {
-            ensure_absent(view, options.range.is_none(), "`range`")?;
-            ensure_absent(view, !options.all, "`all`")?;
-            ensure_absent(view, options.section.is_empty(), "`section`")?;
-            ensure_absent(view, options.rows.is_none(), "`rows`")?;
+            ensure_absent(view, options.range.is_none(), "range")?;
+            ensure_absent(view, !options.all, "all")?;
+            ensure_absent(view, options.section.is_empty(), "section")?;
+            ensure_absent(view, options.rows.is_none(), "rows")?;
             ensure_traversal_absent(view, options)?;
-            ensure_absent(view, !options.refresh, "`refresh`")?;
-            ensure_absent(view, !options.map_free, "`map_free`")?;
+            ensure_absent(view, !options.refresh, "refresh")?;
+            ensure_absent(view, !options.map_free, "map_free")?;
             meta_view(vault, &target).map(ReadViewResult::Meta)
         }
         ReadView::Section => {
-            ensure_absent(view, options.range.is_none(), "`range`")?;
-            ensure_absent(view, !options.all, "`all`")?;
-            ensure_absent(view, options.rows.is_none(), "`rows`")?;
+            ensure_absent(view, options.range.is_none(), "range")?;
+            ensure_absent(view, !options.all, "all")?;
+            ensure_absent(view, options.rows.is_none(), "rows")?;
             ensure_traversal_absent(view, options)?;
-            ensure_absent(view, !options.refresh, "`refresh`")?;
-            ensure_absent(view, !options.map_free, "`map_free`")?;
+            ensure_absent(view, !options.refresh, "refresh")?;
+            ensure_absent(view, !options.map_free, "map_free")?;
             section_view(vault, &target, &options.section).map(ReadViewResult::Section)
         }
         ReadView::Table => {
-            ensure_absent(view, options.range.is_none(), "`range`")?;
-            ensure_absent(view, !options.all, "`all`")?;
+            ensure_absent(view, options.range.is_none(), "range")?;
+            ensure_absent(view, !options.all, "all")?;
             ensure_traversal_absent(view, options)?;
-            ensure_absent(view, !options.refresh, "`refresh`")?;
-            ensure_absent(view, !options.map_free, "`map_free`")?;
+            ensure_absent(view, !options.refresh, "refresh")?;
+            ensure_absent(view, !options.map_free, "map_free")?;
             table_view(vault, &target, &options.section, options.rows).map(ReadViewResult::Table)
         }
         ReadView::Toc => {
-            ensure_absent(view, options.range.is_none(), "`range`")?;
-            ensure_absent(view, !options.all, "`all`")?;
-            ensure_absent(view, options.section.is_empty(), "`section`")?;
-            ensure_absent(view, options.rows.is_none(), "`rows`")?;
+            ensure_absent(view, options.range.is_none(), "range")?;
+            ensure_absent(view, !options.all, "all")?;
+            ensure_absent(view, options.section.is_empty(), "section")?;
+            ensure_absent(view, options.rows.is_none(), "rows")?;
             ensure_traversal_absent(view, options)?;
-            ensure_absent(view, !options.refresh, "`refresh`")?;
-            ensure_absent(view, !options.map_free, "`map_free`")?;
+            ensure_absent(view, !options.refresh, "refresh")?;
+            ensure_absent(view, !options.map_free, "map_free")?;
             toc_view(vault, &target).map(ReadViewResult::Toc)
         }
         ReadView::Links => {
-            ensure_absent(view, options.range.is_none(), "`range`")?;
-            ensure_absent(view, !options.all, "`all`")?;
-            ensure_absent(view, options.section.is_empty(), "`section`")?;
-            ensure_absent(view, options.rows.is_none(), "`rows`")?;
+            ensure_absent(view, options.range.is_none(), "range")?;
+            ensure_absent(view, !options.all, "all")?;
+            ensure_absent(view, options.section.is_empty(), "section")?;
+            ensure_absent(view, options.rows.is_none(), "rows")?;
             ensure_traversal_absent(view, options)?;
-            ensure_absent(view, !options.refresh, "`refresh`")?;
-            ensure_absent(view, !options.map_free, "`map_free`")?;
+            ensure_absent(view, !options.refresh, "refresh")?;
+            ensure_absent(view, !options.map_free, "map_free")?;
             links_view(vault, &target).map(ReadViewResult::Links)
         }
     }
@@ -2227,10 +2227,10 @@ fn read_view_inner(
 /// `neighbors`/`path`, and every other view rejects them loudly like any
 /// other wrong-view parameter — never a silent ignore.
 fn ensure_traversal_absent(view: ReadView, options: &ReadViewOptions) -> Result<(), ReadViewError> {
-    ensure_absent(view, options.depth.is_none(), "`depth`")?;
-    ensure_absent(view, options.edge.is_none(), "`edge`")?;
-    ensure_absent(view, options.direction.is_none(), "`direction`")?;
-    ensure_absent(view, options.to.is_none(), "`to`")
+    ensure_absent(view, options.depth.is_none(), "depth")?;
+    ensure_absent(view, options.edge.is_none(), "edge")?;
+    ensure_absent(view, options.direction.is_none(), "direction")?;
+    ensure_absent(view, options.to.is_none(), "to")
 }
 
 /// Reject a parameter that does not belong to the view (`present` must
@@ -2271,7 +2271,7 @@ fn commits_view(
         return Err(ReadViewError::Invalid {
             view: ReadView::Commits,
             message: format!(
-                "the commits view reads an issue's linked git commits; `{reference}` resolves \
+                "the commits view reads an issue's linked git commits; {reference} resolves \
                  to {kind:?} — pass an issue id"
             ),
         });
@@ -2302,11 +2302,11 @@ fn doc_scope_rejection(view: ReadView, kind: TargetKind, reference: &str) -> Str
         ReadView::Meta => {
             let alternatives = match kind {
                 TargetKind::LiveIssue => {
-                    "for issue targets use a `list` query, `read` with `all: true`, or the CLI \
-                     `issue show`"
+                    "for issue targets use a list query, read with all: true, or the CLI \
+                     issue show"
                 }
                 TargetKind::ArchivedIssue => {
-                    "for archived issues use `read` with `all: true` or the CLI `issue show`"
+                    "for archived issues use read with all: true or the CLI issue show"
                 }
                 _ => "the full view reads any target",
             };
@@ -2322,8 +2322,8 @@ fn doc_scope_rejection(view: ReadView, kind: TargetKind, reference: &str) -> Str
              and archived issues, so {reference}, plain Markdown, is outside the served node \
              kinds and has no link neighborhood"
         ),
-        _ => "the toc view serves doc targets only — the auto `## Table of Contents` facility \
-              is doc-type machinery (per-type `doc_sections:` toggles), and a non-doc target \
+        _ => "the toc view serves doc targets only — the auto ## Table of Contents facility \
+              is doc-type machinery (per-type doc_sections: toggles), and a non-doc target \
               has no auto-TOC subject"
             .to_string(),
     }
@@ -2543,7 +2543,7 @@ fn table_view(
                     view: ReadView::Table,
                     message: format!(
                         "invalid data-row range [{lo}, {hi}] — expected 1-based inclusive \
-                         `[lo, hi]` with lo <= hi"
+                         [lo, hi] with lo <= hi"
                     ),
                 });
             }
@@ -2703,7 +2703,7 @@ fn parse_traversal_edge(
             crate::graph::TraversalEdge::parse(name).ok_or_else(|| ReadViewError::Invalid {
                 view,
                 message: format!(
-                    "unknown edge filter `{name}` — valid: all, wikilink, related, supersedes, \
+                    "unknown edge filter {name} — valid: all, wikilink, related, supersedes, \
                      blocked_by, blocks"
                 ),
             })
@@ -2721,7 +2721,7 @@ fn parse_traversal_direction(
         Some(name) => {
             crate::graph::TraversalDirection::parse(name).ok_or_else(|| ReadViewError::Invalid {
                 view,
-                message: format!("unknown direction `{name}` — valid: both, in, out"),
+                message: format!("unknown direction {name} — valid: both, in, out"),
             })
         }
     }
@@ -2736,13 +2736,13 @@ fn traversal_neighbors_view(
     reference: &str,
     options: &ReadViewOptions,
 ) -> Result<NeighborsViewResult, ReadViewError> {
-    ensure_absent(ReadView::Neighbors, options.range.is_none(), "`range`")?;
-    ensure_absent(ReadView::Neighbors, !options.all, "`all`")?;
-    ensure_absent(ReadView::Neighbors, options.section.is_empty(), "`section`")?;
-    ensure_absent(ReadView::Neighbors, options.rows.is_none(), "`rows`")?;
-    ensure_absent(ReadView::Neighbors, options.to.is_none(), "`to`")?;
-    ensure_absent(ReadView::Neighbors, !options.refresh, "`refresh`")?;
-    ensure_absent(ReadView::Neighbors, !options.map_free, "`map_free`")?;
+    ensure_absent(ReadView::Neighbors, options.range.is_none(), "range")?;
+    ensure_absent(ReadView::Neighbors, !options.all, "all")?;
+    ensure_absent(ReadView::Neighbors, options.section.is_empty(), "section")?;
+    ensure_absent(ReadView::Neighbors, options.rows.is_none(), "rows")?;
+    ensure_absent(ReadView::Neighbors, options.to.is_none(), "to")?;
+    ensure_absent(ReadView::Neighbors, !options.refresh, "refresh")?;
+    ensure_absent(ReadView::Neighbors, !options.map_free, "map_free")?;
     let depth = options.depth.unwrap_or(1);
     let edge = parse_traversal_edge(ReadView::Neighbors, options.edge.as_deref())?;
     let direction = parse_traversal_direction(ReadView::Neighbors, options.direction.as_deref())?;
@@ -2774,18 +2774,18 @@ fn traversal_path_view(
     reference: &str,
     options: &ReadViewOptions,
 ) -> Result<PathViewResult, ReadViewError> {
-    ensure_absent(ReadView::Path, options.range.is_none(), "`range`")?;
-    ensure_absent(ReadView::Path, !options.all, "`all`")?;
-    ensure_absent(ReadView::Path, options.section.is_empty(), "`section`")?;
-    ensure_absent(ReadView::Path, options.rows.is_none(), "`rows`")?;
-    ensure_absent(ReadView::Path, options.depth.is_none(), "`depth`")?;
-    ensure_absent(ReadView::Path, options.direction.is_none(), "`direction`")?;
-    ensure_absent(ReadView::Path, !options.refresh, "`refresh`")?;
-    ensure_absent(ReadView::Path, !options.map_free, "`map_free`")?;
+    ensure_absent(ReadView::Path, options.range.is_none(), "range")?;
+    ensure_absent(ReadView::Path, !options.all, "all")?;
+    ensure_absent(ReadView::Path, options.section.is_empty(), "section")?;
+    ensure_absent(ReadView::Path, options.rows.is_none(), "rows")?;
+    ensure_absent(ReadView::Path, options.depth.is_none(), "depth")?;
+    ensure_absent(ReadView::Path, options.direction.is_none(), "direction")?;
+    ensure_absent(ReadView::Path, !options.refresh, "refresh")?;
+    ensure_absent(ReadView::Path, !options.map_free, "map_free")?;
     let Some(to) = options.to.as_deref().map(str::to_string) else {
         return Err(ReadViewError::Invalid {
             view: ReadView::Path,
-            message: "the path view needs the other endpoint: `to` (any resolvable target                       reference)"
+            message: "the path view needs the other endpoint: to (any resolvable target reference)"
                 .to_string(),
         });
     };
@@ -4063,7 +4063,7 @@ fn edit_elements_issue(
                                  cover links, wikilinks, body content (sections, tables, \
                                  items, callouts, code blocks, details), lines, related, \
                                  supersedes, and deps; comment writes stay with the \
-                                 `comments` tool; frontmatter and category stay doc-only",
+                                 comments tool; frontmatter and category stay doc-only",
                                 op.tag()
                             ),
                             "edit a doc target with this op, or use issue_update for \
@@ -5652,24 +5652,24 @@ impl<'de> serde::Deserialize<'de> for ElementView {
             "related" => Ok(Self::Related),
             "subtask" => Ok(Self::Subtask),
             "comment" => Err(serde::de::Error::custom(
-                "the element view `comment` retired — comments are served by the `comments` \
-                 tool (`comments {op: list|show}`); the element views are map, codeblock, \
+                "the element view comment retired — comments are served by the comments \
+                 tool (comments {op: list|show}); the element views are map, codeblock, \
                  details, link, wikilink, related, subtask",
             )),
             "supersedes" => Err(serde::de::Error::custom(
-                "the element view `supersedes` retired — supersede edges are served by the \
-                 `read` tool (`read view=meta` for the frontmatter inventory; \
-                 `read view=neighbors` or `read view=path` for typed edges); the element \
+                "the element view supersedes retired — supersede edges are served by the \
+                 read tool (read view=meta for the frontmatter inventory; \
+                 read view=neighbors or read view=path for typed edges); the element \
                  views are map, codeblock, details, link, wikilink, related, subtask",
             )),
             "deps" => Err(serde::de::Error::custom(
-                "the element view `deps` retired — dependency edges are served by the `read` \
-                 tool (`read view=meta` for the frontmatter inventory; `read view=neighbors` \
-                 or `read view=path` for typed edges); the element views are map, codeblock, \
+                "the element view deps retired — dependency edges are served by the read \
+                 tool (read view=meta for the frontmatter inventory; read view=neighbors \
+                 or read view=path for typed edges); the element views are map, codeblock, \
                  details, link, wikilink, related, subtask",
             )),
             other => Err(serde::de::Error::custom(format!(
-                "unknown element view `{other}`; the element views are map, codeblock, \
+                "unknown element view {other}; the element views are map, codeblock, \
                  details, link, wikilink, related, subtask"
             ))),
         }
@@ -6316,7 +6316,7 @@ pub fn comments(
             let Some(comment_id) = comment_id else {
                 return Err(CommentsError::Missing {
                     op: op.wire_name(),
-                    message: "pass `comment_id` naming the comment to fetch".to_string(),
+                    message: "pass comment_id naming the comment to fetch".to_string(),
                 });
             };
             let thread = read_comment_thread(vault, reference)?;
@@ -6339,7 +6339,7 @@ pub fn comments(
             let Some(body) = body else {
                 return Err(CommentsError::Missing {
                     op: op.wire_name(),
-                    message: "pass `body` with the comment text".to_string(),
+                    message: "pass body with the comment text".to_string(),
                 });
             };
             let before = comment_ids(&read_comment_thread(vault, reference)?.comments);
@@ -6374,13 +6374,13 @@ pub fn comments(
             let Some(comment_id) = comment_id else {
                 return Err(CommentsError::Missing {
                     op: op.wire_name(),
-                    message: "pass `comment_id` naming the comment to update".to_string(),
+                    message: "pass comment_id naming the comment to update".to_string(),
                 });
             };
             let Some(body) = body else {
                 return Err(CommentsError::Missing {
                     op: op.wire_name(),
-                    message: "pass `body` with the replacement text".to_string(),
+                    message: "pass body with the replacement text".to_string(),
                 });
             };
             let op_arg = ElementOp::CommentUpdate(crate::element_ops::CommentUpdateOp {

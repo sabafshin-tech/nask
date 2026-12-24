@@ -99,7 +99,7 @@ pub enum ConfigError {
 /// and the close matches (or the discovery command when none are close).
 fn unknown_key_message(key: &str, suggestions: &[String]) -> String {
     if suggestions.is_empty() {
-        format!("unknown config key {key:?} (run `nask config list` for every known key)")
+        format!("unknown config key {key:?} (run nask config list for every known key)")
     } else {
         format!(
             "unknown config key {key:?} (close matches: {})",
@@ -1420,19 +1420,13 @@ fn is_close_gating_name(name: &str) -> bool {
 /// The stray-guard finding: the `close_gating` key present anywhere but the
 /// one valid path (`deps.close_gating`).
 fn stray_guard_key_finding(path: &str) -> String {
-    format!(
-        "{path}: unknown key (the `{CLOSE_GATING_KEY}` guard key belongs under the `deps` block)"
-    )
+    format!("{path}: unknown key (the {CLOSE_GATING_KEY} guard key belongs under the deps block)")
 }
 
 /// The "belongs to" clause naming the block(s) a misplaced child's
 /// declared home belongs to.
 fn owner_clause(owners: &[&str]) -> String {
-    let blocks = owners
-        .iter()
-        .map(|owner| format!("`{owner}`"))
-        .collect::<Vec<_>>()
-        .join(" / ");
+    let blocks = owners.join(" / ");
     let plural = if owners.len() == 1 { "" } else { "s" };
     format!("the {blocks} block{plural}")
 }
@@ -1441,7 +1435,7 @@ fn owner_clause(owners: &[&str]) -> String {
 /// at a path that is not its declared home.
 fn misplaced_child_finding(path: &str, child: &str, owners: &[&str]) -> String {
     format!(
-        "{path}: unknown key (the `{child}` key belongs under {})",
+        "{path}: unknown key (the {child} key belongs under {})",
         owner_clause(owners)
     )
 }
@@ -2324,14 +2318,10 @@ pub(crate) fn register_doc_type_legal_locations(
 pub(crate) fn register_legal_locations_phrase(legal: &[String]) -> String {
     match legal {
         [] => String::new(),
-        [single] => format!("`{single}` at the repository root"),
+        [single] => format!("{single} at the repository root"),
         [head @ .., last] => {
-            let listed = head
-                .iter()
-                .map(|location| format!("`{location}`"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("{listed} or `{last}`")
+            let listed = head.join(", ");
+            format!("{listed} or {last}")
         }
     }
 }
@@ -2423,23 +2413,23 @@ fn is_reserved_device_name(segment: &str) -> bool {
 fn declaration_refusal(name: &str, value: &str) -> Option<String> {
     if is_register_doc_type(name) {
         return Some(format!(
-            "doc_types.{name}.dir must not be declared: `{name}` is a register type whose \
+            "doc_types.{name}.dir must not be declared: {name} is a register type whose \
              location is fixed by the tool that reads it — remove the key and create the file \
              where that tool looks"
         ));
     }
     if name == "research-note" && value != "research" {
         return Some(format!(
-            "doc_types.{name}.dir must be `research`: a research-note's category is the \
-             subdirectory of `docs/research/` it sits in, so no other base can hold one — \
-             remove the key or set it to `research`"
+            "doc_types.{name}.dir must be research: a research-note's category is the \
+             subdirectory of docs/research/ it sits in, so no other base can hold one — \
+             remove the key or set it to research"
         ));
     }
     if !is_portable_placement_dir(value) {
         return Some(format!(
-            "doc_types.{name}.dir `{value}` is not a portable relative directory under the \
-             docs root: use one or more `/`-separated names with no absolute or drive form, \
-             no `.`/`..`/leading-dot segment, no colon, no Windows-reserved character, no \
+            "doc_types.{name}.dir {value} is not a portable relative directory under the \
+             docs root: use one or more /-separated names with no absolute or drive form, \
+             no ./../leading-dot segment, no colon, no Windows-reserved character, no \
              control character, no whitespace, no trailing dot and no reserved device name"
         ));
     }
@@ -2694,7 +2684,7 @@ pub(crate) fn managed_paths_fatals(vault: &Vault, text: &str) -> Vec<String> {
     if let Some(value) = raw.malformed {
         return vec![format!(
             "expected a mapping of vault-root-relative Markdown paths to a declared doc \
-             type, found: {} (an empty register is `{{}}` or an absent key)",
+             type, found: {} (an empty register is {{}} or an absent key)",
             render_value(&value)
         )];
     }
@@ -2703,7 +2693,7 @@ pub(crate) fn managed_paths_fatals(vault: &Vault, text: &str) -> Vec<String> {
     for (key, value) in &raw.pairs {
         let Some(key) = key.as_str() else {
             fatals.push(format!(
-                "key {} is not a vault-root-relative, `/`-separated `.md` path (a key must be a \
+                "key {} is not a vault-root-relative, /-separated .md path (a key must be a \
                  string)",
                 render_value(key)
             ));
@@ -2711,14 +2701,14 @@ pub(crate) fn managed_paths_fatals(vault: &Vault, text: &str) -> Vec<String> {
         };
         if !is_register_key(key) {
             fatals.push(format!(
-                "key `{key}` is not a vault-root-relative, `/`-separated `.md` path (no `./` \
-                 prefix, no `..`, no absolute form)"
+                "key {key} is not a vault-root-relative, /-separated .md path (no ./ \
+                 prefix, no .., no absolute form)"
             ));
             continue;
         }
         if shaped.contains(&key) {
             fatals.push(format!(
-                "key `{key}` is declared more than once (a duplicate key is a config error, not \
+                "key {key} is declared more than once (a duplicate key is a config error, not \
                  last-wins)"
             ));
             continue;
@@ -2728,7 +2718,7 @@ pub(crate) fn managed_paths_fatals(vault: &Vault, text: &str) -> Vec<String> {
             .find(|other| other.eq_ignore_ascii_case(key) && **other != key)
         {
             fatals.push(format!(
-                "keys `{other}` and `{key}` differ only by ASCII case (the register is committed \
+                "keys {other} and {key} differ only by ASCII case (the register is committed \
                  and a clone must resolve the same files on every machine)"
             ));
             continue;
@@ -2736,7 +2726,7 @@ pub(crate) fn managed_paths_fatals(vault: &Vault, text: &str) -> Vec<String> {
         shaped.push(key);
         if let Some((label, root)) = content_root_hit(vault, &vault.root.join(key)) {
             fatals.push(format!(
-                "key `{key}` sits inside the `{label}` content root ({}): one file must not have \
+                "key {key} sits inside the {label} content root ({}): one file must not have \
                  two identities",
                 root.display()
             ));
@@ -2744,11 +2734,11 @@ pub(crate) fn managed_paths_fatals(vault: &Vault, text: &str) -> Vec<String> {
         }
         match value.as_str() {
             None => fatals.push(format!(
-                "key `{key}` must name one declared doc type, found: {}",
+                "key {key} must name one declared doc type, found: {}",
                 render_value(value)
             )),
             Some(declared_type) if declared_type.trim().is_empty() => fatals.push(format!(
-                "key `{key}` must name one declared doc type, found: {}",
+                "key {key} must name one declared doc type, found: {}",
                 render_value(value)
             )),
             Some(_) => {}
@@ -2882,7 +2872,7 @@ fn entry_findings(
                 "MANAGED-SYMLINK",
                 false,
                 format!(
-                    "the path has a symlinked component `{relative}` (resolving to `{}`); \
+                    "the path has a symlinked component {relative} (resolving to {}); \
                      a registered file and every directory between it and the vault root \
                      must be real, or one file would hold two keys through a linked parent",
                     fs::canonicalize(&candidate).map_or_else(
@@ -2896,7 +2886,7 @@ fn entry_findings(
         if last && metadata.is_dir() {
             let message = if is_variant {
                 format!(
-                    "the key's last component is a directory on disk (`{used}`), not a \
+                    "the key's last component is a directory on disk ({used}), not a \
                      Markdown file"
                 )
             } else {
@@ -2909,7 +2899,7 @@ fn entry_findings(
             findings.push(entry.finding(
                 "MANAGED-ANCESTOR",
                 false,
-                format!("the key's ancestor `{relative}` is not a directory"),
+                format!("the key's ancestor {relative} is not a directory"),
             ));
             return findings;
         }
@@ -2917,7 +2907,7 @@ fn entry_findings(
             findings.push(entry.finding(
                 "MANAGED-INSPECT",
                 false,
-                format!("the case-variant last component `{used}` is not a regular Markdown file"),
+                format!("the case-variant last component {used} is not a regular Markdown file"),
             ));
             return findings;
         }
@@ -2961,9 +2951,9 @@ fn entry_findings(
             "MANAGED-UNKNOWN-TYPE",
             false,
             format!(
-                "declares type `{}`, which is not a declared doc type: the file keeps rendering, \
-                 and validation reports the unknown type — re-import the path with `--type \
-                 <type>` naming an existing type, or remove the entry",
+                "declares type {}, which is not a declared doc type: the file keeps rendering, \
+                 and validation reports the unknown type — re-import the path with --type \
+                 <type> naming an existing type, or remove the entry",
                 entry.declared_type
             ),
         ));
@@ -2979,9 +2969,9 @@ impl ManagedPathEntry {
             "MANAGED-STALE",
             false,
             format!(
-                "registered document is missing (declared type `{0}`); restore the file at this \
-                 path or remove the entry — if the file was moved, run `nask doc import \
-                 <new-path> --type {0}` at its new path",
+                "registered document is missing (declared type {0}); restore the file at this \
+                 path or remove the entry — if the file was moved, run nask doc import \
+                 <new-path> --type {0} at its new path",
                 self.declared_type
             ),
             ManagedPathRepair::RemoveEntry,
@@ -3019,8 +3009,8 @@ impl ManagedPathEntry {
         let (message, repair) = if stale {
             (
                 format!(
-                    "the on-disk spelling `{on_disk_key}` differs only by ASCII case from the \
-                     key (declared type `{}`); the two names are different files here, so the \
+                    "the on-disk spelling {on_disk_key} differs only by ASCII case from the \
+                     key (declared type {}); the two names are different files here, so the \
                      entry is stale — the key is not rewritten, and the variant is offered",
                     self.declared_type
                 ),
@@ -3029,9 +3019,9 @@ impl ManagedPathEntry {
         } else if is_register_key(on_disk_key) {
             (
                 format!(
-                    "the on-disk spelling `{on_disk_key}` differs only by ASCII case from the \
-                     key (declared type `{}`); the names are one file here, so the spelling is \
-                     repairable and `doctor fix` rewrites the key",
+                    "the on-disk spelling {on_disk_key} differs only by ASCII case from the \
+                     key (declared type {}); the names are one file here, so the spelling is \
+                     repairable and doctor fix rewrites the key",
                     self.declared_type
                 ),
                 ManagedPathRepair::Rekey {
@@ -3041,9 +3031,9 @@ impl ManagedPathEntry {
         } else {
             (
                 format!(
-                    "the on-disk spelling `{on_disk_key}` differs only by ASCII case from the \
-                     key (declared type `{}`); the names are one file here, but the on-disk \
-                     spelling is not a valid register key (a register key must end in `.md`), \
+                    "the on-disk spelling {on_disk_key} differs only by ASCII case from the \
+                     key (declared type {}); the names are one file here, but the on-disk \
+                     spelling is not a valid register key (a register key must end in .md), \
                      so the key is not rewritten and the spelling is reported only",
                     self.declared_type
                 ),
@@ -3364,9 +3354,9 @@ fn loader_doc_type_dirs(
             && !declared.contains(name)
         {
             findings.push(format!(
-                "doc_types.{name}.dir names no doc type: `dir` places a type that exists, and \
+                "doc_types.{name}.dir names no doc type: dir places a type that exists, and \
                  this name declares none — check the spelling, declare the type's shape under \
-                 `doc_types.{name}`, or remove the key"
+                 doc_types.{name}, or remove the key"
             ));
         }
     }
@@ -3447,9 +3437,7 @@ fn loader_deps(_vault: &Vault, text: &str, _annotations: &[ToolAnnotation]) -> V
     };
     match value.as_str() {
         Some(mode) if crate::close_guard::CloseGating::parse(mode).is_some() => Vec::new(),
-        Some(mode) => vec![format!(
-            "must be `off`, `report`, or `block`, found: {mode}"
-        )],
+        Some(mode) => vec![format!("must be off, report, or block, found: {mode}")],
         None => vec![format!("must be a string, found: {}", render_value(&value))],
     }
 }

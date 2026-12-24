@@ -129,10 +129,10 @@ pub fn render_toc(body: &str) -> String {
 #[must_use]
 pub fn toc_missing_note(doc_type: &str) -> String {
     format!(
-        "this doc has no `## Table of Contents` (present: false): the auto-TOC \
-         toggle (`doc_sections.toc`) is off for doc type `{doc_type}`. Insert the \
-         computed `block` above into the body via the `edit` tool (round-trip \
-         stable), or enable `toc: true` for the type in nask.yaml to auto-TOC \
+        "this doc has no ## Table of Contents (present: false): the auto-TOC \
+         toggle (doc_sections.toc) is off for doc type {doc_type}. Insert the \
+         computed block above into the body via the edit tool (round-trip \
+         stable), or enable toc: true for the type in nask.yaml to auto-TOC \
          every write."
     )
 }

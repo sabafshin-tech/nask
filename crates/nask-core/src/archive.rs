@@ -268,16 +268,16 @@ pub(crate) fn retired_key_message(retired: &RetiredArchiveKey) -> String {
     let path = format!("archive.{}", retired.key);
     let recovery = if retired.key == "retention" {
         " Records already removed by an earlier retention run are recoverable from version \
-         control: `git log -p -- issues/.archive/closed.jsonl`."
+         control: git log -p -- issues/.archive/closed.jsonl."
     } else {
         ""
     };
     format!(
         "{path} is retired — {why}. Nothing was deleted by this upgrade, and no record is \
          ever evicted for its size or age: the archive's on-disk size is bounded per file by \
-         `archive.segment.max_bytes` (default {default} bytes; set it to 0 to keep one \
-         unbounded log).{recovery} Remove the key with `nask vault doctor fix --only \
-         archive`.",
+         archive.segment.max_bytes (default {default} bytes; set it to 0 to keep one \
+         unbounded log).{recovery} Remove the key with nask vault doctor fix --only \
+         archive.",
         why = retired.why,
         default = DEFAULT_SEGMENT_MAX_BYTES,
     )
@@ -1305,7 +1305,7 @@ pub fn parse_archive_record(
         None => Err(ArchiveError::InvalidRecord {
             path: path.to_string(),
             line,
-            message: "the `kind` field must be \"snapshot\", \"delta\", or absent".to_string(),
+            message: "the kind field must be \"snapshot\", \"delta\", or absent".to_string(),
         }),
     }
 }
@@ -2720,7 +2720,7 @@ pub fn seal_log(
 ) -> Result<SealReport, ArchiveError> {
     if !is_closed_current(path) {
         return Err(ArchiveError::Usage(format!(
-            "a seal addresses the logical log's current file (`{CLOSED_LOG_NAME}`), not {}",
+            "a seal addresses the logical log's current file ({CLOSED_LOG_NAME}), not {}",
             path.display()
         )));
     }
@@ -2854,7 +2854,7 @@ pub fn plan_seal(
 ) -> Result<SealPlan, ArchiveError> {
     if !is_closed_current(path) {
         return Err(ArchiveError::Usage(format!(
-            "a seal addresses the logical log's current file (`{CLOSED_LOG_NAME}`), not {}",
+            "a seal addresses the logical log's current file ({CLOSED_LOG_NAME}), not {}",
             path.display()
         )));
     }
@@ -2888,7 +2888,7 @@ pub(crate) fn plan_seal_text(
 ) -> Result<SealPlan, ArchiveError> {
     if !is_closed_current(path) {
         return Err(ArchiveError::Usage(format!(
-            "a seal addresses the logical log's current file (`{CLOSED_LOG_NAME}`), not {}",
+            "a seal addresses the logical log's current file ({CLOSED_LOG_NAME}), not {}",
             path.display()
         )));
     }
@@ -3006,7 +3006,7 @@ fn append_line(
 /// remedy.
 fn over_bound_warning(path: &Path, bytes: u64, bound: u64) -> String {
     format!(
-        "nask: {} is {bytes} bytes, over the {bound}-byte archive.segment.max_bytes bound; the record was kept whole (nothing was split or dropped). Raise `archive.segment.max_bytes` (or set it to 0), or seal the log once an ordinal is free",
+        "nask: {} is {bytes} bytes, over the {bound}-byte archive.segment.max_bytes bound; the record was kept whole (nothing was split or dropped). Raise archive.segment.max_bytes (or set it to 0), or seal the log once an ordinal is free",
         path.display()
     )
 }
@@ -4342,8 +4342,8 @@ pub fn verify_archives(
             return Err(ArchiveError::Usage(if is_closed_log_name(name) {
                 format!(
                     "unexpected archive file: {} is not read (UnexpectedArchiveFile); \
-                     the closed log is `{CLOSED_LOG_NAME}` plus \
-                     `closed-<YYYY>-<MM>-<NNN>.jsonl` segments",
+                     the closed log is {CLOSED_LOG_NAME} plus \
+                     closed-<YYYY>-<MM>-<NNN>.jsonl segments",
                     path.display()
                 )
             } else {
@@ -4493,7 +4493,7 @@ fn verify_log_lines(
                 line: line_no,
                 kind: ArchiveVerifyFindingKind::BadKind,
                 id: None,
-                detail: "the `kind` field must be \"snapshot\", \"delta\", or absent".to_string(),
+                detail: "the kind field must be \"snapshot\", \"delta\", or absent".to_string(),
             }),
         }
     }
@@ -4535,8 +4535,8 @@ pub fn archive_findings(vault: &Vault) -> Result<Vec<ArchiveFinding>, ArchiveErr
             kind: ArchiveFindingKind::UnexpectedArchiveFile,
             id: None,
             detail: format!(
-                "unexpected archive file: the closed log is `{CLOSED_LOG_NAME}` plus \
-                 `closed-<YYYY>-<MM>-<NNN>.jsonl` segments; this file is not read"
+                "unexpected archive file: the closed log is {CLOSED_LOG_NAME} plus \
+                 closed-<YYYY>-<MM>-<NNN>.jsonl segments; this file is not read"
             ),
         });
     }
@@ -4615,7 +4615,7 @@ fn push_over_bound_file_finding(
         kind: ArchiveFindingKind::SegmentOverflow,
         id: None,
         detail: format!(
-            "archive file is {bytes} bytes, over the {bound}-byte archive.segment.max_bytes bound and holding {records} records: sealing it needs a free ordinal (a seal degrades at the month's 999-segment ceiling) or a larger bound. Raise `archive.segment.max_bytes` (or set it to 0) to stop breaching the bound"
+            "archive file is {bytes} bytes, over the {bound}-byte archive.segment.max_bytes bound and holding {records} records: sealing it needs a free ordinal (a seal degrades at the month's 999-segment ceiling) or a larger bound. Raise archive.segment.max_bytes (or set it to 0) to stop breaching the bound"
         ),
     });
     Ok(())
@@ -4649,7 +4649,7 @@ fn archive_findings_for_file(
                 kind: ArchiveFindingKind::SegmentOverflow,
                 id: Some(overflow_id),
                 detail: format!(
-                    "record is {bytes} bytes, over the {bound}-byte archive.segment.max_bytes bound: a JSONL record cannot be split, so it is kept whole and never truncated; any file holding it may exceed the bound. Raise `archive.segment.max_bytes` (or set it to 0) to hold this record under a bound",
+                    "record is {bytes} bytes, over the {bound}-byte archive.segment.max_bytes bound: a JSONL record cannot be split, so it is kept whole and never truncated; any file holding it may exceed the bound. Raise archive.segment.max_bytes (or set it to 0) to hold this record under a bound",
                     bytes = u64::try_from(line.len()).unwrap_or(u64::MAX) + 1
                 ),
             });
@@ -4697,7 +4697,7 @@ fn archive_findings_for_file(
                 line: line_no,
                 kind: ArchiveFindingKind::BadKind,
                 id: None,
-                detail: "the `kind` field must be \"snapshot\", \"delta\", or absent".to_string(),
+                detail: "the kind field must be \"snapshot\", \"delta\", or absent".to_string(),
             }),
         }
     }

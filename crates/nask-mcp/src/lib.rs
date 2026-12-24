@@ -240,7 +240,7 @@ fn map_index_refresh_error(error: impl std::fmt::Display) -> String {
     } else {
         format!(
             "search must work — index refresh failed: {text} \
-             (retry, or run `nask vault index rebuild` to rebuild the index)"
+             (retry, or run nask vault index rebuild to rebuild the index)"
         )
     }
 }
@@ -456,7 +456,7 @@ impl NaskServer {
                     && index::Index::open(&vault).is_ok_and(|index| index.is_some())
                 {
                     eprintln!(
-                        "index: stale (auto-indexing is off; run `nask vault index rebuild` \
+                        "index: stale (auto-indexing is off; run nask vault index rebuild \
                          to rebuild)"
                     );
                 }
@@ -672,7 +672,7 @@ mod refresh_error_mapping_tests {
             "raw chain retained in-text: {rendered}"
         );
         assert!(
-            rendered.contains("(retry, or run `nask vault index rebuild` to rebuild the index)"),
+            rendered.contains("(retry, or run nask vault index rebuild to rebuild the index)"),
             "{rendered}"
         );
     }

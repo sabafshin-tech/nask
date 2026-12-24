@@ -171,15 +171,15 @@ fn a_case_variant_of_an_existing_directory_is_refused() {
 // The leaf case alias.
 // ---------------------------------------------------------------------------
 
-/// A refusal reads `destination `<path>` <predicate>`: the reason is a
-/// clause after the quoted destination, never a noun phrase.
+/// A refusal reads `destination <path> <predicate>`: the reason is a
+/// clause after the destination, never a noun phrase.
 fn assert_refusal_reads_as_a_predicate(message: &str) {
     let rest = message
-        .strip_prefix("destination `")
-        .unwrap_or_else(|| panic!("the message opens with the quoted destination: {message}"));
+        .strip_prefix("destination ")
+        .unwrap_or_else(|| panic!("the message opens with the destination: {message}"));
     let (path, clause) = rest
-        .split_once("` ")
-        .unwrap_or_else(|| panic!("the destination is quoted then the clause: {message}"));
+        .split_once(' ')
+        .unwrap_or_else(|| panic!("the destination is named then the clause: {message}"));
     assert!(!path.is_empty(), "{message}");
     let first = clause.split_whitespace().next().unwrap_or_default();
     assert!(
@@ -286,7 +286,7 @@ fn a_body_file_carrying_a_frontmatter_block_is_refused_on_the_register_route() {
 
     let message = error.to_string();
     assert!(
-        message.contains("frontmatter") && message.contains("`title`"),
+        message.contains("frontmatter") && message.contains("title"),
         "the refusal names the block's first key and the remedies: {message}"
     );
     assert!(!vault.root.join("SMUGGLE.md").exists());
@@ -307,7 +307,7 @@ fn a_custom_template_whose_body_carries_a_frontmatter_block_is_refused() {
         .expect_err("a template body beginning with frontmatter is a second identity");
 
     assert!(
-        error.to_string().contains("`smuggled`"),
+        error.to_string().contains("smuggled"),
         "the refusal names the block's first key: {error}"
     );
     assert!(!vault.root.join("TPLSMUG.md").exists());
@@ -352,7 +352,7 @@ fn a_raw_override_with_a_mandatory_field_is_refused_before_any_write() {
 
     let message = error.to_string();
     assert!(
-        message.contains("`owner`") && message.contains("docs tree"),
+        message.contains("owner") && message.contains("docs tree"),
         "the refusal names the field and both remedies: {message}"
     );
     assert!(!vault.root.join("AGENTS.md").exists());
@@ -372,7 +372,7 @@ fn a_raw_override_with_a_required_section_the_template_lacks_is_refused() {
 
     let message = error.to_string();
     assert!(
-        message.contains("`Ownership`")
+        message.contains("Ownership")
             && message.contains("the rendered template does not carry them")
             && message.contains("render the section(s) from the type's template"),
         "the template route names the template and its remedy: {message}"
@@ -654,8 +654,8 @@ fn an_adr_file_name_without_a_number_is_refused() {
 
     assert_eq!(
         error.to_string(),
-        "destination `docs/adr/plain-name.md` carries no ADR number in its file name: name it \
-         `ADR-NNNN-<slug>.md`, or name a directory destination and the number is derived",
+        "destination docs/adr/plain-name.md carries no ADR number in its file name: name it \
+         ADR-NNNN-<slug>.md, or name a directory destination and the number is derived",
         "the reason is a predicate after the quoted destination"
     );
     assert!(!vault.root.join("docs/adr/plain-name.md").exists());
@@ -952,7 +952,7 @@ fn the_manifest_preflight_refuses_unrepresentable_fields_with_both_remedies() {
     let error = create_at(&vault, "research-note", "R", Some("R.md"))
         .expect_err("a mandatory field outside {type, title} is refused");
     let message = error.to_string();
-    assert!(message.contains("`category`"), "{message}");
+    assert!(message.contains("category"), "{message}");
     assert!(
         message.contains("create the document in the docs tree"),
         "the first remedy is named: {message}"
@@ -970,7 +970,7 @@ fn the_manifest_preflight_refuses_unrepresentable_fields_with_both_remedies() {
     // A second built-in witness: adr's mandatory `status`.
     let error = create_at(&vault, "adr", "Decision", Some("DECISION.md"))
         .expect_err("adr's mandatory status is unrepresentable in place");
-    assert!(error.to_string().contains("`status`"), "{error}");
+    assert!(error.to_string().contains("status"), "{error}");
     assert!(!vault.root.join("DECISION.md").exists());
 
     // A custom mandatory field is refused the same way.
@@ -982,7 +982,7 @@ fn the_manifest_preflight_refuses_unrepresentable_fields_with_both_remedies() {
     let error = create_at(&vault, "article", "Note", Some("ARTICLE.md"))
         .expect_err("a mandatory custom field is refused");
     let message = error.to_string();
-    assert!(message.contains("`owner`"), "{message}");
+    assert!(message.contains("owner"), "{message}");
     assert!(message.contains("docs tree"), "{message}");
     assert!(
         message.contains("choose a type without that field"),
@@ -1162,7 +1162,7 @@ fn a_refused_declaration_blocks_a_derived_create_but_not_a_named_destination() {
     let error = create_at(&vault, "research-note", "Refused Note", None)
         .expect_err("a research-note may not declare a base other than research");
     assert!(
-        error.to_string().contains("must be `research`"),
+        error.to_string().contains("must be research"),
         "the refusal names the rule: {error}"
     );
     assert!(

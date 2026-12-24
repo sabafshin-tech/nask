@@ -806,7 +806,7 @@ fn verify_related_added(
     Err(LinksError::Edit(parse::ParseError::EditFailed {
         op: "related_add",
         message: format!(
-            "success reported but the `## Related` entry for {target:?} is not present \
+            "success reported but the ## Related entry for {target:?} is not present \
              in the doc after the write — the section could not be addressed; \
              re-read the doc and retry"
         ),
@@ -971,7 +971,7 @@ fn verify_issue_related_added(
     Err(LinksError::Edit(parse::ParseError::EditFailed {
         op: "issue_related_add",
         message: format!(
-            "success reported but the `## Related` entry for {target:?} is not present \
+            "success reported but the ## Related entry for {target:?} is not present \
              in the issue after the write — the section could not be addressed; \
              re-read the issue and retry"
         ),

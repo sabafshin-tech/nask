@@ -428,9 +428,9 @@ fn section_matches(section: &SectionSpec, heading: &Heading, title: TitleContext
 /// and the concrete rendered heading.
 fn section_label(section: &SectionSpec, resolved: &str) -> String {
     if section.is_templated() {
-        format!("`{}` (renders to `{}`)", section.name, resolved)
+        format!("{} (renders to {})", section.name, resolved)
     } else {
-        format!("`{}`", section.name)
+        section.name.clone()
     }
 }
 
@@ -462,14 +462,14 @@ pub fn frontmatter_finding(
     let (severity, message) = match lint.kind {
         crate::parse::FrontmatterLintKind::DuplicateKey => (
             config.frontmatter_duplicate.as_lint_severity()?,
-            format!("duplicate frontmatter key `{}`", lint.text),
+            format!("duplicate frontmatter key {}", lint.text),
         ),
         crate::parse::FrontmatterLintKind::AmbiguousScalar => {
             let word = scalar_word(&lint.text);
             (
                 config.frontmatter_style.as_lint_severity()?,
                 format!(
-                    "bare scalar `{}` parses as {word} — quote it to keep a string",
+                    "bare scalar {} parses as {word} — quote it to keep a string",
                     lint.text
                 ),
             )
@@ -479,7 +479,7 @@ pub fn frontmatter_finding(
             (
                 config.frontmatter_style.as_lint_severity()?,
                 format!(
-                    "frontmatter key `{}` parses as {word}, not a string — quote it",
+                    "frontmatter key {} parses as {word}, not a string — quote it",
                     lint.text
                 ),
             )
@@ -757,7 +757,7 @@ pub fn check_spec_with(
                     severity,
                     line: line_of(heading.start),
                     message: format!(
-                        "extra section `{}` (strict mode; allowed by default)",
+                        "extra section {} (strict mode; allowed by default)",
                         heading.title
                     ),
                 });
@@ -779,7 +779,7 @@ pub fn check_spec_with(
                     severity,
                     line: 0,
                     message: format!(
-                        "frontmatter field `{name}` must be a {expected}, found {}",
+                        "frontmatter field {name} must be a {expected}, found {}",
                         scalar_kind(value)
                     ),
                 });
@@ -797,11 +797,11 @@ pub fn check_spec_with(
                     line: 0,
                     message: match value.as_str() {
                         Some(text) => format!(
-                            "frontmatter field `{name}` must be one of: {} (found `{text}`)",
+                            "frontmatter field {name} must be one of: {} (found {text})",
                             allowed.join(", ")
                         ),
                         None => format!(
-                            "frontmatter field `{name}` must be a string, found {}",
+                            "frontmatter field {name} must be a string, found {}",
                             scalar_kind(value)
                         ),
                     },

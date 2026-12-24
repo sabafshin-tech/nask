@@ -504,7 +504,7 @@ fn section_delete_rejects_history_and_comments() {
     assert!(matches!(err, ParseError::EditFailed { .. }), "got {err:?}");
     let message = err.to_string();
     assert!(
-        message.contains("cannot write into the managed `## Comments` span")
+        message.contains("cannot write into the managed ## Comments span")
             && message.contains("[\"Comments\"] is inside it"),
         "the span door owns the span heading on a write: {message}"
     );
@@ -703,8 +703,7 @@ fn section_ops_take_the_span_door_before_resolution() {
     let continuing: &[&str] = &["Comments", "comment-c9"];
     let heading_only: &[&str] = &["Comments"];
     for path in [continuing, heading_only] {
-        let door =
-            format!("cannot write into the managed `## Comments` span: {path:?} is inside it");
+        let door = format!("cannot write into the managed ## Comments span: {path:?} is inside it");
         let refusals = [
             section_add(
                 body,
@@ -1795,10 +1794,10 @@ fn wikilink_grammar_rejections_are_byte_stable_across_entry_points() {
         (
             "a|b",
             None,
-            "target must not contain `|` (use the alias argument)",
+            "target must not contain | (use the alias argument)",
         ),
-        ("a]]b", None, "target must not contain `]]`"),
-        ("a", Some("b]]c"), "alias must not contain `]]`"),
+        ("a]]b", None, "target must not contain ]]"),
+        ("a", Some("b]]c"), "alias must not contain ]]"),
     ];
     for (target, alias, expected) in cases {
         let err = wikilink_add(
@@ -1855,10 +1854,7 @@ fn wikilink_grammar_rejections_are_byte_stable_across_entry_points() {
         SpanOwnership::Managed,
     )
     .expect_err("alias-only edit must reject");
-    assert_eq!(
-        err.to_string(),
-        "wikilink_edit: alias must not contain `]]`"
-    );
+    assert_eq!(err.to_string(), "wikilink_edit: alias must not contain ]]");
 }
 
 #[test]

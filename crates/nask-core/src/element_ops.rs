@@ -1012,7 +1012,7 @@ fn codeblock_suggestion(error: &crate::codeblock::CodeBlockError) -> String {
                 .to_string()
         }
         CodeBlockError::InvalidLang { .. } => {
-            "pick a language from the curated list — `text` for plain code with \
+            "pick a language from the curated list — text for plain code with \
              no highlighting"
                 .to_string()
         }
@@ -1020,12 +1020,12 @@ fn codeblock_suggestion(error: &crate::codeblock::CodeBlockError) -> String {
             "remove or re-fence the offending line so it cannot close the block's fence".to_string()
         }
         CodeBlockError::ProtectedComments { .. } | CodeBlockError::ProtectedCommentsSpan { .. } => {
-            "post to the comment thread through the dedicated `doc comment add` \
+            "post to the comment thread through the dedicated doc comment add \
              operation instead"
                 .to_string()
         }
         CodeBlockError::ProtectedCommentsAdd => {
-            "post to the comment thread through the dedicated `doc comment add` \
+            "post to the comment thread through the dedicated doc comment add \
              operation instead, or add the block to a section outside the comments \
              span"
                 .to_string()
@@ -1202,7 +1202,7 @@ pub(crate) fn comment_suggestion(error: &crate::comment::CommentError) -> String
     match error {
         CommentError::EmptyBody => "write a non-empty comment body".to_string(),
         CommentError::Malformed(_) => {
-            "re-read the doc: the `## Comments` section must stay in its canonical \
+            "re-read the doc: the ## Comments section must stay in its canonical \
              form (one heading per comment with an attribution line); fix or remove \
              the hand-edited content"
                 .to_string()
@@ -1255,11 +1255,11 @@ fn ensure_doc_section_enabled(
     if !sections.enabled(&doc_type, section) {
         return Err(ElementOpError::Failed {
             reason: format!(
-                "the `{}` section is disabled for doc type `{doc_type}` (nask.yaml doc_sections:)",
+                "the {} section is disabled for doc type {doc_type} (nask.yaml doc_sections:)",
                 section.key()
             ),
             suggestion: format!(
-                "enable the `{}` section in nask.yaml doc_sections: or write elsewhere",
+                "enable the {} section in nask.yaml doc_sections: or write elsewhere",
                 section.key()
             ),
         });
@@ -1495,9 +1495,9 @@ impl ElementOp {
                 };
                 let changed = out != text;
                 let phrase = if changed {
-                    format!("removed frontmatter field `{}`", op.field)
+                    format!("removed frontmatter field {}", op.field)
                 } else {
-                    format!("frontmatter field `{}` not present (unchanged)", op.field)
+                    format!("frontmatter field {} not present (unchanged)", op.field)
                 };
                 Ok(PreparedElementOp {
                     changed,
@@ -1905,7 +1905,7 @@ impl ElementOp {
                              code blocks must carry an info string); valid: {}",
                             crate::codeblock::CODEBLOCK_LANGS.join(", ")
                         ),
-                        "pass `lang` from the curated list — `text` for plain code \
+                        "pass lang from the curated list — text for plain code \
                          with no highlighting"
                             .to_string(),
                     );
@@ -1915,11 +1915,11 @@ impl ElementOp {
                 // ways to choose the insertion point.
                 if op.index.is_some() && !op.path.is_empty() {
                     return fail(
-                        "codeblock_add cannot combine `index` and `path`: they select \
+                        "codeblock_add cannot combine index and path: they select \
                          different insertion points"
                             .to_string(),
-                        "drop `index` when sending a `path`, or drop `path` when \
-                         sending an `index`"
+                        "drop index when sending a path, or drop path when \
+                         sending an index"
                             .to_string(),
                     );
                 }
@@ -2072,7 +2072,7 @@ impl ElementOp {
                 )
                 .map_err(|error| ElementOpError::Failed {
                     reason: error.to_string(),
-                    suggestion: "pass exactly one of `issue`, `doc`, or `uri` \
+                    suggestion: "pass exactly one of issue, doc, or uri \
                                  (the related-target grammar)"
                         .to_string(),
                 })?;
@@ -2203,7 +2203,7 @@ impl ElementOp {
                 )
                 .map_err(|error| ElementOpError::Failed {
                     reason: error.to_string(),
-                    suggestion: "pass exactly one of `issue`, `doc`, or `uri` \
+                    suggestion: "pass exactly one of issue, doc, or uri \
                                  (the related-target grammar)"
                         .to_string(),
                 })?;
@@ -2265,7 +2265,7 @@ impl ElementOp {
             }
             Self::SupersedesAdd(_) | Self::SupersedesRemove(_) => Err(ElementOpError::Failed {
                 reason: "supersedes ops write both entities (the source's frontmatter \
-                         list plus the target's inverse `superseded_by`) and run through \
+                         list plus the target's inverse superseded_by) and run through \
                          the links seam, not the text pipeline"
                     .to_string(),
                 suggestion:
@@ -2274,8 +2274,8 @@ impl ElementOp {
                         .to_string(),
             }),
             Self::DepsAdd(_) | Self::DepsRemove(_) => Err(ElementOpError::Failed {
-                reason: "deps ops write both entities (the source's `blocked_by` \
-                         list plus the target's inverse `blocks`) and run through \
+                reason: "deps ops write both entities (the source's blocked_by \
+                         list plus the target's inverse blocks) and run through \
                          the links seam, not the text pipeline"
                     .to_string(),
                 suggestion:
@@ -2313,7 +2313,7 @@ impl ElementOp {
                 let author = crate::author::resolve(vault).map_err(|error| {
                     ElementOpError::Failed {
                         reason: error.to_string(),
-                        suggestion: "set NASK_ACTOR, the vault `author:` config, or \
+                        suggestion: "set NASK_ACTOR, the vault author: config, or \
                                      git user.name so the identity resolves"
                             .to_string(),
                     }
@@ -2666,7 +2666,7 @@ mod tests {
         assert!(removed.changed);
         assert_eq!(
             removed.details,
-            vec!["removed frontmatter field `gone`".to_string()],
+            vec!["removed frontmatter field gone".to_string()],
         );
         let absent = ElementOp::FrontmatterRemove(FrontmatterRemoveOp {
             field: "never-there".to_string(),
@@ -2676,7 +2676,7 @@ mod tests {
         assert!(!absent.changed);
         assert_eq!(
             absent.details,
-            vec!["frontmatter field `never-there` not present (unchanged)".to_string()],
+            vec!["frontmatter field never-there not present (unchanged)".to_string()],
         );
     }
 
