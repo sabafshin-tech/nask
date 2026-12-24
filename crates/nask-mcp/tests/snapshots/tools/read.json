@@ -13,7 +13,7 @@
         "oneOf": [
           {
             "const": "full",
-            "description": "The numbered full-document read — the default over any target\nkind (docs, issues, archived issues, plain Markdown). Accepted\nparameters: `range`, `all`, `refresh`.",
+            "description": "The numbered full-document read — the default over any target kind (docs, issues, archived issues, plain Markdown). Numbered lines are capped at 2,000 characters per line and the default read caps at 2,048 lines; range disables the 2,048-line cap only; the 2,000-character per-line cap remains. Accepted parameters: range, all, refresh, map_free.",
             "type": "string"
           },
           {
@@ -23,7 +23,7 @@
           },
           {
             "const": "slice",
-            "description": "The canonical section map plus one targeted slice: a section\n(by heading path) or a line range, resolved from the map with\nloud bounds. Accepted parameters: exactly one of `section` /\n`range`, plus `all` and `refresh`.",
+            "description": "The canonical section map plus one targeted slice: a section (by heading path) or a line range, resolved from the map with loud bounds. range disables the 2,048-line cap only; the 2,000-character per-line cap remains. Accepted parameters: exactly one of section or range, plus all, refresh, and map_free.",
             "type": "string"
           },
           {
@@ -58,7 +58,7 @@
           },
           {
             "const": "links",
-            "description": "The link neighborhood view of one graph node: docs, live and\narchived issues; a target outside the graph's node space (one\nnode per Markdown file under `docs/` and `issues/`) is refused.\nAccepted parameters: none.",
+            "description": "The link neighborhood view of one graph node: imported docs (docs-tree documents and files declared in the managed_paths register), live issues, and archived issues; a plain Markdown target is not served by this view. Accepted parameters: none.",
             "type": "string"
           },
           {
@@ -78,12 +78,12 @@
           },
           {
             "const": "overview",
-            "description": "The deterministic whole-vault overview: doc-type and issue-status\ncounts, archive/orphan/dangling totals with capped previews, top\nlinked clusters, and the link-integrity summary. Whole-vault —\n`target` is ignored and every per-doc parameter is rejected\nloudly. Accepted parameters: none.",
+            "description": "The deterministic whole-vault overview: doc-type and issue-status counts, archive/orphan/dangling totals with orphan and dangling previews capped at 10, the top linked clusters capped at 10 with at most 10 members each and truncation flags when a preview or member list was capped, and the link-integrity summary. Whole-vault — target is ignored and every per-doc parameter is rejected loudly. Accepted parameters: none.",
             "type": "string"
           },
           {
             "const": "commits",
-            "description": "The git commits linked to an issue by commit-message references,\nresolved from the repository history (the target is an issue id;\nthe payload carries the same id, commit list, and `truncated`\nflag the issue-links porcelain serves). Accepted parameters:\nnone.",
+            "description": "The git commits linked to an issue by commit-message references, resolved from the repository history and bounded by git_links.max_commits (default 5000); the target is an issue id and the payload carries the same id, commit list, and truncated flag the issue-links porcelain serves. Accepted parameters: none.",
             "type": "string"
           }
         ]
@@ -135,7 +135,7 @@
       },
       "range": {
         "default": null,
-        "description": "1-based inclusive line range in full-document coordinates\n(`[lo, hi]`, e.g. `[1, 100]`); disables the 2,048-line cap.\n`full` and `slice` only.",
+        "description": "1-based inclusive line range in full-document coordinates ([lo, hi], e.g. [1, 100]); disables the 2,048-line cap only; the 2,000-character per-line cap remains. full and slice only.",
         "maxItems": 2,
         "minItems": 2,
         "prefixItems": [
@@ -205,7 +205,7 @@
       "view": {
         "$ref": "#/$defs/ReadView",
         "default": "full",
-        "description": "Which view to render: `full` (the default — the numbered read of\nany target, leading with the canonical section map), `map` (the\nsection map only — bounded structure, no body), `slice` (the map\nplus one targeted slice by `section` or `range`), `meta` (doc and\nlive-issue metadata), `section`/`table` (doc, live-issue,\narchived, and plain-Markdown targets), `toc` (doc targets only —\na non-doc target has no auto-TOC subject), `links` (the link\nneighborhood of a graph node — doc, live-issue, archived),\n`integrity` (the link-integrity report of a file target),\n`neighbors` (the typed N-hop neighborhood of any resolvable\ntarget), `path` (the shortest typed path to `to`), `overview`\n(the deterministic whole-vault summary — the `target` param is\nignored), or `commits` (the git commits linked to an issue by\ncommit-message references — `target` is an issue id). Each view\nvalue's description lists the parameters it accepts; a parameter\nthat does not apply to the chosen view is rejected loudly."
+        "description": "Which view to render: full (the default — the numbered read of any target, leading with the canonical section map), map (the section map only — bounded structure, no body), slice (the map plus one targeted slice by section or range), markdown (the cooked read: the canonical document text for every target kind, with no map and no caps), version (the bare version-token fetch, constant cost, no body), meta (doc and live-issue metadata), section/table (doc, live-issue, archived, and plain-Markdown targets), toc (doc targets only — a non-doc target has no auto-TOC subject), links (the link neighborhood of one graph node — imported doc including register entries, live issue, archived issue), integrity (the link-integrity report of a file target), neighbors (the typed N-hop neighborhood of any resolvable target), path (the shortest typed path to the to endpoint), overview (the deterministic whole-vault summary — the target param is ignored), or commits (the git commits linked to an issue by commit-message references — target is an issue id). Each view value's description lists the parameters it accepts; a parameter that does not apply to the chosen view is rejected loudly."
       }
     },
     "required": [

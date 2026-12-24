@@ -215,8 +215,8 @@ impl ToolFilter {
     /// 3. If client preset is `safe` and tool is destructive → disabled
     /// 4. Otherwise → enabled (all-write, all, or default)
     ///
-    /// Always-enabled tools (`vault_info`, `validate`) are never
-    /// disabled regardless of config — the caller enforces this by
+    /// Always-enabled tools (`config`, `validate`, `vault_info`) are
+    /// never disabled regardless of config — the caller enforces this by
     /// short-circuiting before calling `is_enabled`.
     #[must_use]
     pub fn is_enabled(&self, tool_name: &str, client_id: Option<&str>) -> bool {

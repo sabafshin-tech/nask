@@ -1,12 +1,13 @@
 // Copyright 2026 Afshin Sabahi (sabafshin)
 // SPDX-License-Identifier: Apache-2.0
 
-//! Document lifecycle tools: create/import/rename, the unified
-//! `read`/`edit` surface, and the element listings.
+//! Document lifecycle tools: create/import/rename and the unified
+//! `read`/`edit` surface.
 //!
 //! The per-view payloads render through the core seam
-//! (`nask_core::unified::read_view`); the doc listing summary renders
-//! in the `tools::listing` module behind the unified `list` tool.
+//! (`nask_core::unified::read_view`); the element listings live in the
+//! `tools::elements` module, and the doc listing summary renders in the
+//! `tools::listing` module behind the unified `list` tool.
 
 use std::sync::Arc;
 
@@ -578,7 +579,7 @@ impl NaskServer {
     /// and update the inbound `wikilink/markdown_link` references the move
     /// can relocate.
     #[tool(
-        description = "Rename a doc's file stem (`new_stem`) or move it to an explicit vault-root-relative `.md` destination (`path`) and update the inbound references the move can relocate; exactly one of the two is required. A registered file's destination is its new register key, and a rename may not cross the content-root boundary between the register and the docs tree. An id-spelled reference stays byte-identical, and a reference inside a managed `## Comments` span is never rewritten (the report names the file when the move would have invalidated it). Version-checked, safe-slug-validated, `changed: false` on a no-op. Details: nask://guide/editing.",
+        description = "Rename a doc's file stem (new_stem) or move it to an explicit vault-root-relative .md destination (path) and update the inbound references the move can relocate; exactly one of the two is required. A registered file's destination is its new register key, and a rename may not cross the content-root boundary between the register and the docs tree. An id-spelled reference stays byte-identical, and a reference inside a managed ## History or ## Comments span is never rewritten (the report names the file when the move would have invalidated it). A markdown destination that resolves to nothing before the move but would resolve to a file after it is refused before any write. Version-checked, safe-slug-validated, changed: false on a no-op. Details: nask://guide/editing.",
         annotations(
             read_only_hint = false,
             idempotent_hint = true,
@@ -740,27 +741,10 @@ pub struct ReadArgs {
     /// Target reference: doc id/file stem/documented path, issue id,
     /// archived issue id, or a plain Markdown path under the vault.
     pub target: String,
-    /// Which view to render: `full` (the default — the numbered read of
-    /// any target, leading with the canonical section map), `map` (the
-    /// section map only — bounded structure, no body), `slice` (the map
-    /// plus one targeted slice by `section` or `range`), `meta` (doc and
-    /// live-issue metadata), `section`/`table` (doc, live-issue,
-    /// archived, and plain-Markdown targets), `toc` (doc targets only —
-    /// a non-doc target has no auto-TOC subject), `links` (the link
-    /// neighborhood of a graph node — doc, live-issue, archived),
-    /// `integrity` (the link-integrity report of a file target),
-    /// `neighbors` (the typed N-hop neighborhood of any resolvable
-    /// target), `path` (the shortest typed path to `to`), `overview`
-    /// (the deterministic whole-vault summary — the `target` param is
-    /// ignored), or `commits` (the git commits linked to an issue by
-    /// commit-message references — `target` is an issue id). Each view
-    /// value's description lists the parameters it accepts; a parameter
-    /// that does not apply to the chosen view is rejected loudly.
+    /// Which view to render: full (the default — the numbered read of any target, leading with the canonical section map), map (the section map only — bounded structure, no body), slice (the map plus one targeted slice by section or range), markdown (the cooked read: the canonical document text for every target kind, with no map and no caps), version (the bare version-token fetch, constant cost, no body), meta (doc and live-issue metadata), section/table (doc, live-issue, archived, and plain-Markdown targets), toc (doc targets only — a non-doc target has no auto-TOC subject), links (the link neighborhood of one graph node — imported doc including register entries, live issue, archived issue), integrity (the link-integrity report of a file target), neighbors (the typed N-hop neighborhood of any resolvable target), path (the shortest typed path to the to endpoint), overview (the deterministic whole-vault summary — the target param is ignored), or commits (the git commits linked to an issue by commit-message references — target is an issue id). Each view value's description lists the parameters it accepts; a parameter that does not apply to the chosen view is rejected loudly.
     #[serde(default)]
     pub view: nask_core::unified::ReadView,
-    /// 1-based inclusive line range in full-document coordinates
-    /// (`[lo, hi]`, e.g. `[1, 100]`); disables the 2,048-line cap.
-    /// `full` and `slice` only.
+    /// 1-based inclusive line range in full-document coordinates ([lo, hi], e.g. [1, 100]); disables the 2,048-line cap only; the 2,000-character per-line cap remains. full and slice only.
     #[serde(default)]
     pub range: Option<(usize, usize)>,
     /// Include hidden protected lines (managed History/Comments
@@ -1247,11 +1231,7 @@ impl SpliceArgs {
     }
 }
 
-/// One operation of the unified `edit` tool: EITHER a typed element
-/// operation tagged with its `"op"` discriminator OR a coordinate
-/// splice over snapshot lines/sections. The untagged outer form keeps
-/// both vocabularies strictly separate (splice objects reject unknown
-/// keys such as `op`; element objects reject splice keys like `kind`).
+/// One operation of the unified edit tool: EITHER a typed element operation tagged with its "op" discriminator OR a coordinate splice over snapshot lines/sections. Splice objects accept only the keys kind, range, section, and text; a present op key wins and classifies the object as an element op, and callout_add requires its kind payload field.
 //
 // Discriminator convention: `ElementOp` is serde-internally tagged, so
 // schemars emits its `oneOf` members each carrying an
@@ -1259,6 +1239,10 @@ impl SpliceArgs {
 // surface-eval harness extracts.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(untagged)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "model-facing schema text is plain prose with no markdown backticks"
+)]
 pub enum EditOpArg {
     /// A typed element operation (`{"op": "<name>", ...}`).
     Element(nask_core::element_ops::ElementOp),

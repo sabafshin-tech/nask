@@ -38,14 +38,11 @@ use crate::NaskServer;
 /// Arguments of the `resource_get` tool.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ResourceGetArgs {
-    /// Resource URI to fetch: `nask://guide` (vault orientation +
-    /// tool usage), `nask://schema` (the effective doc-type schema YAML),
-    /// `nask://reference/op` (the unified edit tool's element-op
-    /// reference), `nask://reference/query-dsl` (the search grammar),
-    /// `nask://reference/doc-types` (the built-in doc-type catalog and override
-    /// model), or `nask://template/docs/{name}` / `nask://template/issues/{name}`
-    /// (rendered doc or issue template skeletons, e.g.
-    /// `nask://template/docs/adr` and `nask://template/issues/epic`).
+    /// Resource URI to fetch — every guide, reference, and config page is served under nask:// (index: nask://guide), plus nask://schema (the effective schema YAML, including any declared issue_fields:) and nask://template/docs/{name} or nask://template/issues/{name} (a rendered template skeleton, e.g. nask://template/docs/adr or nask://template/issues/epic).
+    #[expect(
+        clippy::doc_markdown,
+        reason = "model-facing schema text is plain prose with no markdown backticks"
+    )]
     pub uri: String,
 }
 

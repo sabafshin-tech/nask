@@ -31,7 +31,7 @@ impl NaskServer {
     /// Inspect configuration: list every key, read one, resolve the
     /// effective view, discover paths, or validate the file.
     #[tool(
-        description = "List or inspect the vault configuration (.nask/nask.yaml): registry keys with values and sources, one key in full, the effective view, or a loader check. Details: nask://config/overview.",
+        description = "List or inspect the vault configuration (.nask/nask.yaml): registry keys with values and sources, one key in full, the effective view, discovery facts and env overrides, or a loader check. Details: nask://config/overview.",
         annotations(
             read_only_hint = true,
             idempotent_hint = true,

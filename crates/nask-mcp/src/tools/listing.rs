@@ -35,7 +35,7 @@ use crate::{
 impl NaskServer {
     /// List docs or issues, selected by `kind`.
     #[tool(
-        description = "List docs or issues by kind, with type/status/label/parent filters, sort, and limit/offset pagination; unparseable files ride `errors`. Details: nask://guide/search.",
+        description = "List docs or issues by kind, with type/status/label/parent filters, sort, and limit/offset pagination; unparseable doc files ride errors, while the issue and ready listings abort on a malformed issue. Details: nask://guide/search.",
         annotations(
             read_only_hint = true,
             idempotent_hint = true,

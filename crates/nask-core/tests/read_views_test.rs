@@ -747,19 +747,19 @@ fn kind_limited_views_refuse_per_their_recorded_reason() {
         );
     }
 
-    // `links` on plain Markdown: the refusal reason is node space, not
-    // kind.
+    // `links` on plain Markdown: the refusal states the node space and
+    // the view's served entity kinds.
     let error = read_view(
         &vault,
         "notes/plain.md",
         ReadView::Links,
         &ReadViewOptions::default(),
     )
-    .expect_err("plain Markdown is not a graph node");
+    .expect_err("plain Markdown is outside the links view's served kinds");
     let message = error.to_string();
     assert!(
-        message.contains("one node per Markdown file under `docs/` and `issues/`")
-            && message.contains("plain Markdown, not a graph node"),
+        message.contains("one node per Markdown file under docs/ and issues/")
+            && message.contains("plain Markdown, is outside the served node kinds"),
         "the links refusal states the node space: {message}"
     );
 

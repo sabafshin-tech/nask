@@ -2294,11 +2294,12 @@ pub enum RelatedEntryKind {
     Wikilink,
 }
 
-/// One entry of a `## Related` section, with its 1-based index for
-/// editing.
+/// One entry of a `## Related` section, with its 1-based position in
+/// source order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RelatedEntry {
-    /// 1-based index (the argument of [`related_remove`] by kind).
+    /// 1-based position in source order (not a write-op address;
+    /// [`related_remove`] matches by target).
     pub index: usize,
     /// Whether the entry is a markdown link or a wikilink.
     pub kind: RelatedEntryKind,

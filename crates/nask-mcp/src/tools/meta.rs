@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Health/metadata tools (`vault_info`, `validate`, `reindex`,
-//! `doctor_fix`, `vault_fmt`). `vault_info` and `validate` are always
-//! enabled; `reindex`, `doctor_fix`, and `vault_fmt` are gated mutations
+//! `doctor_fix`, `vault_fmt`). `config` (read), `validate`, and
+//! `vault_info` are always enabled; `reindex`, `doctor_fix`, and
+//! `vault_fmt` are gated mutations
 //! (derived state only, the shared doctor repair catalogue, and the
 //! fix-based formatter, respectively). `ping` is absent by design:
 //! initialize/`ping`-style health checks are protocol-level concerns

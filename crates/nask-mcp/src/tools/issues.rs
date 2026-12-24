@@ -1,7 +1,8 @@
 // Copyright 2026 Afshin Sabahi (sabafshin)
 // SPDX-License-Identifier: Apache-2.0
 
-//! Issue lifecycle tools: create/update, and linked-commit capture.
+//! Issue lifecycle tools: create, update (including linked-commit capture
+//! on close), archive, and archive hydrate.
 //!
 //! Subtask listing is served by the unified
 //! `elements(target, view: "subtask")` read, and the issue
@@ -516,11 +517,12 @@ pub struct IssueCreateArgs {
     /// error listing the valid types.
     #[serde(default)]
     pub issue_type: Option<String>,
-    /// Parent issue id (hierarchy link). The parent must exist and must
-    /// not be a leaf-type issue (a type declared child-only, for example
-    /// the default `sub-issue`, whose own parent is required); the
-    /// vault's issue-type map is described in `nask://guide`.
+    /// Parent issue id (hierarchy link). The parent must exist and must not be a leaf-type issue (a type declared child-only, for example the default sub-issue, whose own parent is required); the vault's issue-type map is described in nask://guide/issues and nask://config/issue-types.
     #[serde(default)]
+    #[expect(
+        clippy::doc_markdown,
+        reason = "model-facing schema text is plain prose with no markdown backticks"
+    )]
     pub parent: Option<String>,
     /// Stable filename slug: overrides the auto-derived slug from the
     /// title; sanitized and must be unique within the status dir.
@@ -622,13 +624,12 @@ pub struct IssueUpdateArgs {
     /// rejected with the allowed targets when it is not reachable.
     #[serde(default)]
     pub issue_type: Option<String>,
-    /// New status. The valid set and the allowed transitions come from
-    /// this vault's status machine: the simple default accepts `open`,
-    /// `in_progress`, `blocked`, and `deferred`, plus the `closed` exit;
-    /// an FSM vault adds `review`, `needs_changes`, `fix`, `re_review`,
-    /// and `integrate`. A transition error lists the allowed targets.
-    /// See the workflow walk-through in `nask://guide`.
+    /// New status. The valid set and the allowed transitions come from this vault's status machine: the simple default accepts open, in_progress, blocked, and deferred, plus the closed exit; an FSM vault adds review, needs_changes, fix, re_review, and integrate. A transition error lists the allowed targets. See the workflow walk-through in nask://guide/issues and the status keys in nask://config/workflows.
     #[serde(default)]
+    #[expect(
+        clippy::doc_markdown,
+        reason = "model-facing schema text is plain prose with no markdown backticks"
+    )]
     pub status: Option<String>,
     /// Set or clear the parent issue (hierarchy link): the parent must
     /// exist (id aliases resolve to the canonical id, which is stored)

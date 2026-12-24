@@ -5,7 +5,7 @@
     "openWorldHint": false,
     "readOnlyHint": true
   },
-  "description": "List docs or issues by kind, with type/status/label/parent filters, sort, and limit/offset pagination; unparseable files ride `errors`. Details: nask://guide/search.",
+  "description": "List docs or issues by kind, with type/status/label/parent filters, sort, and limit/offset pagination; unparseable doc files ride errors, while the issue and ready listings abort on a malformed issue. Details: nask://guide/search.",
   "inputSchema": {
     "$defs": {
       "ListKind": {
