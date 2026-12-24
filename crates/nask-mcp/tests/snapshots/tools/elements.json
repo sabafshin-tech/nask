@@ -5,7 +5,7 @@
     "openWorldHint": false,
     "readOnlyHint": true
   },
-  "description": "Read one view of a doc or issue's elements: map lists the supported views; codeblock, details, link, wikilink, related, and subtask list items with the write-op indexes. Details: nask://reference/op.",
+  "description": "Read one view of a doc or issue's elements: map lists the supported views; codeblock and details items carry the 1-based indexes the codeblock_edit, codeblock_remove, details_edit, and details_remove ops use, plus the block's line range and byte offsets; link and wikilink items carry the indexes the link_edit, link_remove, wikilink_edit, and wikilink_remove ops use; subtask items carry the indexes the issue_update subtask op addresses; related entries are matched by the issue, doc, or uri target trio with related_remove, never by index. Details: nask://reference/op.",
   "inputSchema": {
     "$defs": {
       "ElementView": {

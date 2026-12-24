@@ -1298,20 +1298,19 @@ pub fn paginate<T>(
     schemars::JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
+#[expect(
+    clippy::doc_markdown,
+    reason = "model-facing schema text is plain prose with no markdown backticks"
+)]
 pub enum ReadView {
-    /// The numbered full-document read — the default over any target
-    /// kind (docs, issues, archived issues, plain Markdown). Accepted
-    /// parameters: `range`, `all`, `refresh`.
+    /// The numbered full-document read — the default over any target kind (docs, issues, archived issues, plain Markdown). Numbered lines are capped at 2,000 characters per line and the default read caps at 2,048 lines; range disables the 2,048-line cap only; the 2,000-character per-line cap remains. Accepted parameters: range, all, refresh, map_free.
     #[default]
     Full,
     /// The canonical section map only — bounded structure (paths,
     /// levels, line ranges, protected markers, link inventories) plus
     /// the version token, no body lines. Accepted parameters: none.
     Map,
-    /// The canonical section map plus one targeted slice: a section
-    /// (by heading path) or a line range, resolved from the map with
-    /// loud bounds. Accepted parameters: exactly one of `section` /
-    /// `range`, plus `all` and `refresh`.
+    /// The canonical section map plus one targeted slice: a section (by heading path) or a line range, resolved from the map with loud bounds. A slice span is explicit, so the 2,048-line cap does not apply; the 2,000-character per-line cap remains. Accepted parameters: exactly one of section or range, plus all, refresh, and map_free.
     Slice,
     /// The cooked read: the canonical document text — the version
     /// preimage (`to_markdown()` for docs, `render_issue` for live and
@@ -1343,10 +1342,7 @@ pub enum ReadView {
     /// non-doc target has no auto-TOC subject). Accepted parameters:
     /// none.
     Toc,
-    /// The link neighborhood view of one graph node: docs, live and
-    /// archived issues; a target outside the graph's node space (one
-    /// node per Markdown file under `docs/` and `issues/`) is refused.
-    /// Accepted parameters: none.
+    /// The link neighborhood view of one graph node: imported docs (docs-tree documents and files declared in the managed_paths register), live issues, and archived issues; a plain Markdown target is not served by this view. Accepted parameters: none.
     Links,
     /// The link-integrity report of one file target (docs, issues,
     /// plain Markdown; archived records reject). Accepted parameters:
@@ -1360,17 +1356,9 @@ pub enum ReadView {
     /// names the other endpoint. Accepted parameters: `to` (required),
     /// `edge`.
     Path,
-    /// The deterministic whole-vault overview: doc-type and issue-status
-    /// counts, archive/orphan/dangling totals with capped previews, top
-    /// linked clusters, and the link-integrity summary. Whole-vault —
-    /// `target` is ignored and every per-doc parameter is rejected
-    /// loudly. Accepted parameters: none.
+    /// The deterministic whole-vault overview: doc-type and issue-status counts, archive/orphan/dangling totals with orphan and dangling previews capped at 10, the top linked clusters capped at 10 with at most 10 members each and truncation flags when a preview or member list was capped, and the link-integrity summary. Whole-vault — target is ignored and every per-doc parameter is rejected loudly. Accepted parameters: none.
     Overview,
-    /// The git commits linked to an issue by commit-message references,
-    /// resolved from the repository history (the target is an issue id;
-    /// the payload carries the same id, commit list, and `truncated`
-    /// flag the issue-links porcelain serves). Accepted parameters:
-    /// none.
+    /// The git commits linked to an issue by commit-message references, resolved from the repository history and bounded by git_links.max_commits (default 5000); the target is an issue id and the payload carries the same id, commit list, and truncated flag the issue-links porcelain serves. Accepted parameters: none.
     Commits,
 }
 
@@ -1468,7 +1456,8 @@ impl std::fmt::Display for ReadView {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReadViewOptions {
     /// 1-based inclusive line range in full-document coordinates
-    /// (`[lo, hi]`); disables the 2,048-line default cap. `full` only.
+    /// (`[lo, hi]`); disables the 2,048-line default cap only; the
+    /// 2,000-character per-line cap remains. `full` and `slice` only.
     pub range: Option<(usize, usize)>,
     /// Include hidden protected lines (History/Comments sections and
     /// managed frontmatter fields), each flagged `protected`. `full`
@@ -2332,8 +2321,10 @@ fn commits_view(
 /// serves the graph's node kinds). `toc` states the boundary and its
 /// reason only: the auto-TOC facility is doc-type machinery, and no other
 /// view substitutes for it — never a map pointer or a menu. The `links`
-/// refusal is node-space, not kind: the graph holds one node per Markdown
-/// file under `docs/` and `issues/`.
+/// refusal states the node space and the served entity kinds: the graph
+/// holds one node per Markdown file under `docs/` and `issues/` plus
+/// files declared in the `managed_paths:` register, while the view serves
+/// imported docs, live issues, and archived issues.
 fn doc_scope_rejection(view: ReadView, kind: TargetKind, reference: &str) -> String {
     match view {
         ReadView::Meta => {
@@ -2354,8 +2345,10 @@ fn doc_scope_rejection(view: ReadView, kind: TargetKind, reference: &str) -> Str
         }
         ReadView::Links => format!(
             "the links view serves the vault's link graph — one node per Markdown file under \
-             `docs/` and `issues/` (archived records hydrate as nodes too); `{reference}` is \
-             plain Markdown, not a graph node, so it has no link neighborhood"
+             docs/ and issues/ plus files declared in the managed_paths register, with \
+             archived records hydrated as nodes; the view serves imported docs, live issues, \
+             and archived issues, so {reference}, plain Markdown, is outside the served node \
+             kinds and has no link neighborhood"
         ),
         _ => "the toc view serves doc targets only — the auto `## Table of Contents` facility \
               is doc-type machinery (per-type `doc_sections:` toggles), and a non-doc target \

@@ -23,7 +23,7 @@
             "description": "The prose-level `search_replace` fast-follow:\n`{\"op\": \"search_replace\", \"anchor\", \"content\"}` — replace a\nUNIQUE anchor (exact-first, then the whitespace/similarity\ntolerant tier) with `content`, atomically, through the versioned\nsnapshot. Must run ALONE in its batch."
           }
         ],
-        "description": "One operation of the unified `edit` tool: EITHER a typed element\noperation tagged with its `\"op\"` discriminator OR a coordinate\nsplice over snapshot lines/sections. The untagged outer form keeps\nboth vocabularies strictly separate (splice objects reject unknown\nkeys such as `op`; element objects reject splice keys like `kind`)."
+        "description": "One operation of the unified edit tool: EITHER a typed element operation tagged with its \"op\" discriminator OR a coordinate splice over snapshot lines/sections. Splice objects accept only the keys kind, range, section, and text; a present op key wins and routes the object by its op name — an element op, or the search_replace op — and callout_add requires its kind payload field."
       },
       "ElementOp": {
         "description": "One folded element operation of a unified edit batch.\n\nInternally tagged (`\"op\": <name>`); variant structs are the wire\nshapes the golden schema freezes. Adding a family's ops means adding\nvariants HERE plus their executor arm in the unified seam — never a\nsecond tool.",

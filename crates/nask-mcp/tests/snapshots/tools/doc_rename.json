@@ -5,7 +5,7 @@
     "openWorldHint": false,
     "readOnlyHint": false
   },
-  "description": "Rename a doc's file stem (`new_stem`) or move it to an explicit vault-root-relative `.md` destination (`path`) and update the inbound references the move can relocate; exactly one of the two is required. A registered file's destination is its new register key, and a rename may not cross the content-root boundary between the register and the docs tree. An id-spelled reference stays byte-identical, and a reference inside a managed `## Comments` span is never rewritten (the report names the file when the move would have invalidated it). Version-checked, safe-slug-validated, `changed: false` on a no-op. Details: nask://guide/editing.",
+  "description": "Rename a doc's file stem (new_stem) or move it to an explicit vault-root-relative .md destination (path) and update the inbound references the move can relocate; exactly one of the two is required. A registered file's destination is its new register key, and a rename may not cross the content-root boundary between the register and the docs tree. An id-spelled reference stays byte-identical, and a reference inside a managed ## History or ## Comments span is never rewritten (the report names the file when the move would have invalidated it). A markdown destination that resolves to nothing before the move but would resolve to a file after it is refused before any write. Version-checked, safe-slug-validated, changed: false on a no-op. Details: nask://guide/editing.",
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,

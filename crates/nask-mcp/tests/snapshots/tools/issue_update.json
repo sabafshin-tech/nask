@@ -187,7 +187,7 @@
       },
       "status": {
         "default": null,
-        "description": "New status. The valid set and the allowed transitions come from\nthis vault's status machine: the simple default accepts `open`,\n`in_progress`, `blocked`, and `deferred`, plus the `closed` exit;\nan FSM vault adds `review`, `needs_changes`, `fix`, `re_review`,\nand `integrate`. A transition error lists the allowed targets.\nSee the workflow walk-through in `nask://guide`.",
+        "description": "New status. The valid set and the allowed transitions come from this vault's status machine: the simple default accepts open, in_progress, blocked, and deferred, plus the closed exit; an FSM vault adds review, needs_changes, fix, re_review, and integrate. A transition error lists the allowed targets. See the workflow walk-through in nask://guide/issues and the status keys in nask://config/workflows.",
         "type": [
           "string",
           "null"

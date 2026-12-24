@@ -2,8 +2,10 @@
 //! the docs corpus, the issues corpus, or both.
 //!
 //! The DSL grammar reference lives in the static `nask://reference/query-dsl`
-//! resource — the tool description carries only the scope/limit
-//! mechanics and points at the resource.
+//! resource — the tool description carries the query shape summary
+//! (field filters, quoted phrases, scopes) and the resource pointer, while
+//! the `limit` parameter documents the default and the zero-size-page
+//! rejection.
 
 use nask_api::{QueryHit, QueryResult};
 use nask_core::index;

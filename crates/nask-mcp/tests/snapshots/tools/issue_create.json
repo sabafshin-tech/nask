@@ -77,7 +77,7 @@
       },
       "parent": {
         "default": null,
-        "description": "Parent issue id (hierarchy link). The parent must exist and must\nnot be a leaf-type issue (a type declared child-only, for example\nthe default `sub-issue`, whose own parent is required); the\nvault's issue-type map is described in `nask://guide`.",
+        "description": "Parent issue id (hierarchy link). The parent must exist and must not be a leaf-type issue (a type declared child-only, for example the default sub-issue, whose own parent is required); the vault's issue-type map is described in nask://guide/issues and nask://config/issue-types.",
         "type": [
           "string",
           "null"

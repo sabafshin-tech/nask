@@ -120,11 +120,12 @@ pub enum TemplateError {
     Config(String),
     /// A custom-registered doc type has no matching template —
     /// template-driven create is blocked; the user must create
-    /// `.nask/templates/docs/<name>/<name>.md` or pass `--body-file`
-    /// (the escape hatch).
+    /// `.nask/templates/docs/<name>/<name>.md` or pass a body
+    /// (`--body-file` on the CLI, `body` on the MCP `doc_create` tool; the
+    /// escape hatch).
     #[error(
-        "doc type {name} has no template — create `.nask/templates/docs/{name}/{name}.md` \
-         or pass --body-file"
+        "doc type {name} has no template — create .nask/templates/docs/{name}/{name}.md \
+         or pass a body (--body-file on the CLI, body on the MCP doc_create tool)"
     )]
     MissingTemplateForCustomType {
         /// The custom doc type name lacking its paired template.
@@ -1038,7 +1039,8 @@ pub fn template_pairing_findings(
             findings.push(PairingFinding {
                 message: format!(
                     "doc type {name:?} has no template — create \
-                     `.nask/templates/docs/{name}/{name}.md` or use --body-file"
+                     .nask/templates/docs/{name}/{name}.md or pass a body \
+                     (--body-file on the CLI, body on the MCP doc_create tool)"
                 ),
             });
         }

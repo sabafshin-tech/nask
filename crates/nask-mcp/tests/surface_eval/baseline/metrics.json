@@ -2,13 +2,13 @@
   "stage": "unified_surface_fold",
   "signals": {
     "bill_bytes": {
-      "measured": 81967.0,
+      "measured": 83808.0,
       "expected_min": 71835.0,
       "expected_max": 145393.0,
       "expected_note": "final band 71835-145393 B: floor = the final measured bill, cap = the agreed ceiling. The corpus-ratio band (129,238-145,393 B of the 161547 B pre-fold reference) bracketed a larger surface; the outputSchema drop + the description diet brought the bill below the old floor. Final headroom 73,558 B."
     },
     "tokens_est_ceiled": {
-      "measured": 20492.0,
+      "measured": 20952.0,
       "expected_min": null,
       "expected_max": null,
       "expected_note": "labeled approximation ceil(bytes/4); bytes authoritative"
@@ -457,7 +457,7 @@
       ],
       "expect_tool": "issue_update",
       "relaxed": false,
-      "candidates": 2
+      "candidates": 3
     },
     {
       "id": "issue-comment-add",
@@ -650,7 +650,7 @@
     "static_count": 30,
     "template_count": 56,
     "listing_bytes": 8462,
-    "served_total_bytes": 393968,
+    "served_total_bytes": 407685,
     "entries": [
       {
         "uri": "nask://schema",
@@ -674,55 +674,55 @@
         "uri": "nask://guide/getting-started",
         "name": "Getting started",
         "description_bytes": 96,
-        "served_bytes": 3165
+        "served_bytes": 3652
       },
       {
         "uri": "nask://guide/issues",
         "name": "Issues: statuses, transitions, and types",
         "description_bytes": 182,
-        "served_bytes": 9526
+        "served_bytes": 9838
       },
       {
         "uri": "nask://guide/docs",
         "name": "Docs: types, templates, and conformance",
         "description_bytes": 106,
-        "served_bytes": 17720
+        "served_bytes": 18518
       },
       {
         "uri": "nask://guide/editing",
         "name": "Editing: batches, line surgery, and tokens",
         "description_bytes": 80,
-        "served_bytes": 14175
+        "served_bytes": 15070
       },
       {
         "uri": "nask://guide/links",
         "name": "Links and references",
         "description_bytes": 107,
-        "served_bytes": 4593
+        "served_bytes": 4688
       },
       {
         "uri": "nask://guide/search",
         "name": "Search and listing",
         "description_bytes": 75,
-        "served_bytes": 3020
+        "served_bytes": 3349
       },
       {
         "uri": "nask://guide/validation",
         "name": "Validation, lint, and doctor",
         "description_bytes": 81,
-        "served_bytes": 7269
+        "served_bytes": 7943
       },
       {
         "uri": "nask://guide/troubleshooting",
         "name": "Troubleshooting and recovery",
         "description_bytes": 75,
-        "served_bytes": 2812
+        "served_bytes": 2954
       },
       {
         "uri": "nask://guide/scenarios",
         "name": "Scenarios: end-to-end walks",
         "description_bytes": 116,
-        "served_bytes": 2732
+        "served_bytes": 7001
       },
       {
         "uri": "nask://guide/agents",
@@ -740,37 +740,37 @@
         "uri": "nask://reference/op",
         "name": "Unified edit — element-op reference",
         "description_bytes": 126,
-        "served_bytes": 18122
+        "served_bytes": 19434
       },
       {
         "uri": "nask://reference/read",
         "name": "The read surface: views and parameters",
         "description_bytes": 83,
-        "served_bytes": 8151
+        "served_bytes": 9734
       },
       {
         "uri": "nask://reference/query-dsl",
         "name": "Query DSL reference",
         "description_bytes": 107,
-        "served_bytes": 7479
+        "served_bytes": 7491
       },
       {
         "uri": "nask://reference/doc-types",
         "name": "Nask doc types",
         "description_bytes": 193,
-        "served_bytes": 10754
+        "served_bytes": 10770
       },
       {
         "uri": "nask://reference/cli",
         "name": "CLI command index",
         "description_bytes": 67,
-        "served_bytes": 2634
+        "served_bytes": 3212
       },
       {
         "uri": "nask://reference/lint",
         "name": "Lint rules: nask policy and the rumdl catalogue",
         "description_bytes": 138,
-        "served_bytes": 24165
+        "served_bytes": 24235
       },
       {
         "uri": "nask://config/reference",
@@ -782,7 +782,7 @@
         "uri": "nask://config/overview",
         "name": "Configuration overview",
         "description_bytes": 74,
-        "served_bytes": 6518
+        "served_bytes": 7101
       },
       {
         "uri": "nask://config/doc-types",
@@ -794,7 +794,7 @@
         "uri": "nask://config/issue-types",
         "name": "Configuring issue types and fields",
         "description_bytes": 97,
-        "served_bytes": 3565
+        "served_bytes": 3732
       },
       {
         "uri": "nask://config/workflows",
@@ -806,13 +806,13 @@
         "uri": "nask://config/templates",
         "name": "Configuring templates",
         "description_bytes": 66,
-        "served_bytes": 4027
+        "served_bytes": 4295
       },
       {
         "uri": "nask://config/conformance",
         "name": "Configuring conformance, sections, and lint",
         "description_bytes": 72,
-        "served_bytes": 4459
+        "served_bytes": 4887
       },
       {
         "uri": "nask://config/paths",
@@ -824,13 +824,13 @@
         "uri": "nask://config/gating",
         "name": "Configuring tool gating",
         "description_bytes": 75,
-        "served_bytes": 2385
+        "served_bytes": 2598
       },
       {
         "uri": "nask://config/environment",
         "name": "Environment overrides",
         "description_bytes": 139,
-        "served_bytes": 7024
+        "served_bytes": 7510
       },
       {
         "uri": "nask://template/docs/adr",
