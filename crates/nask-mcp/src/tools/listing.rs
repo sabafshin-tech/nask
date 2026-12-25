@@ -12,9 +12,10 @@
 //! the derived readiness filter applied — the issues with no open
 //! blockers, from the shared readiness predicate. Kind-scoped parameters
 //! are rejected loudly on the wrong kind, and the result is the
-//! kind-tagged [`nask_api::ListResult`] union.
+//! kind-tagged [`nask_api::ListBody`] union beside the shared
+//! [`nask_api::PageInfo`] window.
 
-use nask_api::{DocListError, ListResult, UnimportedDocSummary};
+use nask_api::{DocListError, ListBody, ListResult, PageInfo, UnimportedDocSummary};
 use nask_core::{
     doc, graph::vault_relative_path, issue, readiness, unified, workflow::TypeMachine,
 };
@@ -63,7 +64,7 @@ impl NaskServer {
                             doc::validate_doc_type(&vault, wanted)
                                 .map_err(crate::tools::ToolError::rejection)?;
                         }
-                        let window = args.window();
+                        let (limit, offset) = args.window();
                         let register = doc::DocRegister::load(&vault);
                         let report = doc::list_docs_with_register(
                             &vault,
@@ -71,37 +72,41 @@ impl NaskServer {
                             args.doc_type.as_deref(),
                         )
                         .map_err(crate::tools::ToolError::rejection)?;
-                        let docs = unified::paginate(report.docs, window.0, window.1)
+                        let total = report.docs.len();
+                        let docs = unified::paginate(report.docs, Some(limit), offset)
                             // List failures ride the ONE envelope.
                             .map_err(crate::tools::ToolError::rejection)?
                             .iter()
                             .map(|doc| summarize_doc(&vault, &register, doc))
                             .collect();
-                        Ok(ListResult::Doc {
-                            docs,
-                            unimported: report
-                                .unimported
-                                .iter()
-                                .map(|entry| UnimportedDocSummary {
-                                    id: entry.id.clone(),
-                                    path: vault_relative_path(&vault, &entry.path),
-                                    title: entry.title.clone(),
-                                    reason: entry.reason.clone(),
-                                })
-                                .collect(),
-                            errors: report
-                                .errors
-                                .iter()
-                                .map(|(path, message)| DocListError {
-                                    path: vault_relative_path(&vault, path),
-                                    message: message.clone(),
-                                })
-                                .collect(),
+                        Ok(ListResult {
+                            body: ListBody::Doc {
+                                docs,
+                                unimported: report
+                                    .unimported
+                                    .iter()
+                                    .map(|entry| UnimportedDocSummary {
+                                        id: entry.id.clone(),
+                                        path: vault_relative_path(&vault, &entry.path),
+                                        title: entry.title.clone(),
+                                        reason: entry.reason.clone(),
+                                    })
+                                    .collect(),
+                                errors: report
+                                    .errors
+                                    .iter()
+                                    .map(|(path, message)| DocListError {
+                                        path: vault_relative_path(&vault, path),
+                                        message: message.clone(),
+                                    })
+                                    .collect(),
+                            },
+                            page: PageInfo::new(limit, offset, total),
                         })
                     }
                     ListKind::Issue | ListKind::Ready => {
                         args.reject_doc_side_params()?;
-                        let window = args.window();
+                        let (limit, offset) = args.window();
                         let machine: TypeMachine = vault
                             .type_machine()
                             .map_err(crate::tools::ToolError::rejection)?;
@@ -146,7 +151,8 @@ impl NaskServer {
                             &declared,
                         )
                         .map_err(crate::tools::ToolError::rejection)?;
-                        let issues = unified::paginate(issues, window.0, window.1)
+                        let total = issues.len();
+                        let issues = unified::paginate(issues, Some(limit), offset)
                             .map_err(crate::tools::ToolError::rejection)?;
                         let pool = list_issues_with_archive(&vault)?;
                         let hierarchy = nask_core::hierarchy::build(&pool);
@@ -154,11 +160,15 @@ impl NaskServer {
                             .iter()
                             .map(|issue| summarize_issue(issue, &machine, &hierarchy))
                             .collect();
-                        if args.kind == ListKind::Ready {
-                            Ok(ListResult::Ready { issues: rows })
+                        let body = if args.kind == ListKind::Ready {
+                            ListBody::Ready { issues: rows }
                         } else {
-                            Ok(ListResult::Issue { issues: rows })
-                        }
+                            ListBody::Issue { issues: rows }
+                        };
+                        Ok(ListResult {
+                            body,
+                            page: PageInfo::new(limit, offset, total),
+                        })
                     }
                 }
             })
@@ -247,8 +257,8 @@ impl ListArgs {
     /// The resolved (limit, offset) window. `limit` already carries its
     /// default (the `search` precedent, 20) from deserialization; 0
     /// stays a loud [`nask_core::unified::PaginateError::LimitZero`].
-    fn window(&self) -> (Option<usize>, usize) {
-        (Some(self.limit), self.offset.unwrap_or(0))
+    fn window(&self) -> (usize, usize) {
+        (self.limit, self.offset.unwrap_or(0))
     }
 
     /// Loud rejection of the issue-side parameters on a `kind: doc`

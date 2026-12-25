@@ -388,3 +388,98 @@ fn paginate_rejects_zero_limit_loudly() {
         "the error names the parameter: {error}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// List pagination DTO wire shape
+// ---------------------------------------------------------------------------
+
+/// The shared `PageInfo` rides flat in every `ListResult` arm under the
+/// same `limit`, `offset`, `total` field names, beside the `kind` tag and
+/// the row fields.
+#[test]
+fn list_result_carries_one_shared_page_info_on_every_arm() {
+    use nask_api::{ListBody, ListResult, PageInfo};
+
+    let cases = [
+        (
+            ListResult {
+                body: ListBody::Doc {
+                    docs: Vec::new(),
+                    unimported: Vec::new(),
+                    errors: Vec::new(),
+                },
+                page: PageInfo::new(5, 0, 12),
+            },
+            "doc",
+        ),
+        (
+            ListResult {
+                body: ListBody::Issue { issues: Vec::new() },
+                page: PageInfo::new(5, 55, 57),
+            },
+            "issue",
+        ),
+        (
+            ListResult {
+                body: ListBody::Ready { issues: Vec::new() },
+                page: PageInfo::new(20, 0, 3),
+            },
+            "ready",
+        ),
+    ];
+    for (result, kind) in cases {
+        let json = serde_json::to_value(&result).expect("list result serializes");
+        assert_eq!(json["kind"], kind, "{json}");
+        for field in ["limit", "offset", "total"] {
+            assert!(json.get(field).is_some(), "missing {field}: {json}");
+        }
+    }
+}
+
+/// The CLI list envelopes carry the same `limit`, `offset`, `total`
+/// field names as the MCP `list` result.
+#[test]
+fn cli_list_results_carry_the_same_page_fields() {
+    use nask_api::{DocListResult, IssueListResult, PageInfo};
+
+    let docs = DocListResult {
+        docs: Vec::new(),
+        unimported: Vec::new(),
+        errors: Vec::new(),
+        page: PageInfo::new(3, 0, 3),
+    };
+    let json = serde_json::to_value(&docs).expect("doc list serializes");
+    assert_eq!(json["limit"], 3, "{json}");
+    assert_eq!(json["offset"], 0, "{json}");
+    assert_eq!(json["total"], 3, "{json}");
+    assert!(json.get("docs").is_some(), "{json}");
+
+    let issues = IssueListResult {
+        issues: Vec::new(),
+        page: PageInfo::new(2, 0, 3),
+    };
+    let json = serde_json::to_value(&issues).expect("issue list serializes");
+    assert_eq!(json["limit"], 2, "{json}");
+    assert_eq!(json["offset"], 0, "{json}");
+    assert_eq!(json["total"], 3, "{json}");
+    assert!(json.get("issues").is_some(), "{json}");
+}
+
+/// The continuation is derived from `offset + rows.len() < total`: a
+/// partial page names the next offset, while a full page, a tail page,
+/// and an offset past the end carry none.
+#[test]
+fn page_info_derives_the_continuation_from_offset_rows_and_total() {
+    use nask_api::PageInfo;
+
+    let partial = PageInfo::new(5, 0, 12);
+    assert_eq!(partial.next_offset(5), Some(5));
+    let tail = PageInfo::new(5, 5, 12);
+    assert_eq!(tail.next_offset(7), None);
+    let full = PageInfo::new(10, 0, 12);
+    assert_eq!(full.next_offset(12), None);
+    let past_end = PageInfo::new(5, 20, 12);
+    assert_eq!(past_end.next_offset(0), None);
+    let empty = PageInfo::new(0, 0, 0);
+    assert_eq!(empty.next_offset(0), None);
+}

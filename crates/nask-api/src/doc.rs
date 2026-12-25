@@ -124,9 +124,11 @@ pub struct DocListError {
 }
 
 /// The CLI `--json` face of the doc listing (the MCP face is the
-/// unified `list` tool's kind-discriminated
-/// [`crate::list::ListResult::Doc`] arm; this envelope stays so the
-/// `doc list --json` porcelain is byte-stable).
+/// unified `list` tool's doc arm; this envelope stays so the
+/// `doc list --json` porcelain is byte-stable). Carries the same
+/// `limit`, `offset`, and `total` page fields as the MCP result: the
+/// CLI listing is unbounded with no offset, so `limit` is the effective
+/// window size and `offset` is 0.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct DocListResult {
     /// Nask docs sorted by path.
@@ -139,6 +141,9 @@ pub struct DocListResult {
     /// one bad file never fails the listing; omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<DocListError>,
+    /// The applied window and the pre-window total.
+    #[serde(flatten)]
+    pub page: crate::list::PageInfo,
 }
 
 /// Result of `doc_create`.

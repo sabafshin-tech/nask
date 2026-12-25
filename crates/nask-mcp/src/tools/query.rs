@@ -119,14 +119,17 @@ impl NaskServer {
                 .reader()
                 .map_err(crate::tools::ToolError::rejection)?;
             let searcher = reader.searcher();
-            let top = searcher
+            let (top, total) = searcher
                 .search(
                     &scoped,
-                    &tantivy::collector::TopDocs::with_limit(limit).order_by_score(),
+                    &(
+                        tantivy::collector::TopDocs::with_limit(limit).order_by_score(),
+                        tantivy::collector::Count,
+                    ),
                 )
                 .map_err(crate::tools::ToolError::rejection)?;
             let mut hits = Vec::with_capacity(top.len());
-            for (score, doc_address) in top {
+            for (_score, doc_address) in top {
                 let doc: tantivy::TantivyDocument = searcher
                     .doc(doc_address)
                     .map_err(crate::tools::ToolError::rejection)?;
@@ -136,10 +139,15 @@ impl NaskServer {
                     doc_type: mcp_stored_str(&doc, index.fields.doc_type),
                     status: mcp_stored_opt_str(&doc, index.fields.status),
                     archived: mcp_stored_str(&doc, index.fields.archived) == "true",
-                    score,
                 });
             }
-            Ok::<_, crate::tools::ToolError>(QueryResult { hits })
+            let truncated = total > hits.len();
+            Ok::<_, crate::tools::ToolError>(QueryResult {
+                hits,
+                limit,
+                truncated,
+                total,
+            })
         })
         .await
         .map_err(|join| crate::tools::blocking_join_error("search", &join))??;

@@ -1230,3 +1230,68 @@ fn compile_unknown_field_error_names_the_state_predicates() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Search result DTO wire shape
+// ---------------------------------------------------------------------------
+
+/// The search result carries the applied limit, the pre-limit total, and
+/// `truncated`; the hit keeps its identity fields, omits null `status`
+/// and `archived: false`, and carries no score.
+#[test]
+fn query_result_carries_truncation_truth_and_lean_hits() {
+    use nask_api::{QueryHit, QueryResult};
+
+    let result = QueryResult {
+        hits: vec![QueryHit {
+            path: "docs/a.md".to_string(),
+            title: "A".to_string(),
+            doc_type: "doc".to_string(),
+            status: None,
+            archived: false,
+        }],
+        limit: 1,
+        truncated: true,
+        total: 3,
+    };
+    let json = serde_json::to_value(&result).expect("result serializes");
+    assert_eq!(json["limit"], 1, "{json}");
+    assert_eq!(json["truncated"], true, "{json}");
+    assert_eq!(json["total"], 3, "{json}");
+    let hit = &json["hits"][0];
+    assert_eq!(hit["path"], "docs/a.md");
+    assert_eq!(hit["title"], "A");
+    assert_eq!(hit["doc_type"], "doc");
+    assert!(hit.get("status").is_none(), "null status omitted: {hit}");
+    assert!(
+        hit.get("archived").is_none(),
+        "archived false omitted: {hit}"
+    );
+    assert!(hit.get("score").is_none(), "score dropped: {hit}");
+}
+
+/// A hit with a status and an archived record keeps both fields; a full
+/// page carries `truncated: false`.
+#[test]
+fn query_hit_keeps_status_and_archived_when_set() {
+    use nask_api::{QueryHit, QueryResult};
+
+    let result = QueryResult {
+        hits: vec![QueryHit {
+            path: "issues/.archive/closed.jsonl#NASK-a".to_string(),
+            title: "Archived".to_string(),
+            doc_type: "issue".to_string(),
+            status: Some("closed".to_string()),
+            archived: true,
+        }],
+        limit: 20,
+        truncated: false,
+        total: 1,
+    };
+    let json = serde_json::to_value(&result).expect("result serializes");
+    assert_eq!(json["limit"], 20);
+    assert_eq!(json["truncated"], false);
+    assert_eq!(json["total"], 1);
+    assert_eq!(json["hits"][0]["status"], "closed");
+    assert_eq!(json["hits"][0]["archived"], true);
+}

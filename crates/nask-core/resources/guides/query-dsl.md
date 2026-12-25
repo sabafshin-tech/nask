@@ -107,12 +107,17 @@ declared enum field is also a loud error.
 
 ## Result shape and limits
 
-Results are ranked by relevance, highest score first. Each hit carries
-its vault-relative path, title, type (`doc_type` in JSON), status, an archived flag (a hit
-may be a compacted closed-issue record in the JSONL archive rather than
-a markdown file), and the score. The default result limit is 20
-(`limit` on the MCP tool, `--limit` on the CLI). A zero-hit search is
-an empty result, not an error; on the CLI it reports exit code 1
+Results are ranked by relevance, highest match first. Each hit carries
+its vault-relative path, title, and type (`doc_type` in JSON); a hit
+with a frontmatter status carries `status` (omitted when absent), and a
+compacted closed-issue record in the JSONL archive carries
+`archived: true` (omitted for markdown files). The result carries the
+applied `limit`, `truncated` (true when more matches exist than the
+returned hits), and `total` (the match count before the limit). The
+default result limit is 20 (`limit` on the MCP tool, `--limit` on the
+CLI); pass a larger `limit` to widen the page, and `limit: 0` is
+rejected loudly. A zero-hit search is an empty result with `total: 0`
+and `truncated: false`, not an error; on the CLI it reports exit code 1
 (0 = matches, 1 = no matches, 2 = error).
 
 Search runs on the vault index; `nask vault doctor fix` rebuilds it when

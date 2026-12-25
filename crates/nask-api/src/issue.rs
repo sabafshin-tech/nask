@@ -5,9 +5,8 @@
 //!
 //! The subtask toggle is an op of `issue_update`. The
 //! [`IssueListResult`] envelope is the CLI `--json` face of the listing
-//! (the MCP face is the unified `list` tool's kind-discriminated
-//! [`crate::list::ListResult::Issue`] arm; the envelope keeps
-//! `issue list --json` byte-stable).
+//! (the MCP face is the unified `list` tool's issue arm; the envelope
+//! keeps `issue list --json` byte-stable).
 
 use serde::Serialize;
 
@@ -111,13 +110,18 @@ pub struct SubtaskRollup {
 }
 
 /// The CLI `--json` face of the issue listing (the MCP face is the
-/// unified `list` tool's kind-discriminated
-/// [`crate::list::ListResult::Issue`] arm; this envelope stays so the
-/// `issue list --json` porcelain is byte-stable).
+/// unified `list` tool's issue and ready arms; this envelope stays so
+/// `issue list --json` is byte-stable). Carries the same `limit`,
+/// `offset`, and `total` page fields as the MCP result: the CLI listing
+/// has no offset, so `offset` is 0 and `limit` is the effective window
+/// size (equal to `total` when no `--limit` is given).
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct IssueListResult {
     /// Issues sorted by path.
     pub issues: Vec<IssueSummary>,
+    /// The applied window and the pre-window total.
+    #[serde(flatten)]
+    pub page: crate::list::PageInfo,
 }
 
 /// Result of the CLI `issue links` leaf — the same payload the `read`

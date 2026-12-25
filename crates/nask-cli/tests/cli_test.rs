@@ -15464,15 +15464,27 @@ fn search_json_output_matches_mcp_field_names() {
         .and_then(serde_json::Value::as_array)
         .unwrap_or_else(|| panic!("hits array expected in {value}"));
     assert_eq!(hits.len(), 1, "{value}");
-    // Field names must match the MCP QueryHit structuredContent exactly.
-    for field in ["path", "title", "doc_type", "status", "score"] {
+    // Field names must match the MCP QueryHit structuredContent exactly:
+    // identity fields plus the set status, with archived:false omitted and
+    // no score.
+    for field in ["path", "title", "doc_type", "status"] {
         assert!(hits[0].get(field).is_some(), "missing {field} in {hits:?}");
     }
+    assert!(hits[0].get("score").is_none(), "score dropped: {hits:?}");
+    assert!(
+        hits[0].get("archived").is_none(),
+        "archived false omitted: {hits:?}"
+    );
+    assert_eq!(hits[0]["status"], "draft", "{hits:?}");
     assert_eq!(hits[0]["title"], "Json Search Doc");
     assert_eq!(hits[0]["doc_type"], "adr");
     assert_eq!(hits[0]["path"], "docs/adr/ADR-0001-json-search-doc.md");
+    assert_eq!(value["limit"], 20, "{value}");
+    assert_eq!(value["truncated"], false, "{value}");
+    assert_eq!(value["total"], 1, "{value}");
 
-    // No matches: {"hits":[]} and exit 1 (rg-style exit codes still apply).
+    // No matches: an empty hits array with the limit and a zero total,
+    // exit 1 (rg-style exit codes still apply).
     let miss = nask()
         .current_dir(&dir)
         .args(["search", "--json", "zzz-nope"])
@@ -15484,6 +15496,272 @@ fn search_json_output_matches_mcp_field_names() {
         miss_value["hits"].as_array().map(Vec::len),
         Some(0),
         "{miss_value}"
+    );
+    assert_eq!(miss_value["limit"], 20, "{miss_value}");
+    assert_eq!(miss_value["truncated"], false, "{miss_value}");
+    assert_eq!(miss_value["total"], 0, "{miss_value}");
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn search_json_reports_truncation_truth_and_the_human_table_drops_score() {
+    let dir = temp_dir("json-search-truncation");
+    init_ok(&dir);
+    for title in ["Zebra One", "Zebra Two", "Zebra Three"] {
+        create_doc_with_body(&dir, "doc", title, "zebra migration");
+    }
+
+    // Partial page: 2 of 3 matches.
+    let partial = nask()
+        .current_dir(&dir)
+        .args(["search", "--json", "--limit", "2", "zebra"])
+        .output()
+        .unwrap();
+    assert!(
+        partial.status.success(),
+        "search --json: {}",
+        String::from_utf8_lossy(&partial.stderr)
+    );
+    let partial_json = parse_json(&partial);
+    assert_eq!(
+        partial_json["hits"].as_array().map(Vec::len),
+        Some(2),
+        "{partial_json}"
+    );
+    assert_eq!(partial_json["limit"], 2, "{partial_json}");
+    assert_eq!(partial_json["truncated"], true, "{partial_json}");
+    assert_eq!(partial_json["total"], 3, "{partial_json}");
+    for hit in partial_json["hits"].as_array().expect("hits array") {
+        for field in ["path", "title", "doc_type"] {
+            assert!(hit.get(field).is_some(), "missing {field}: {hit}");
+        }
+        assert!(hit.get("score").is_none(), "score dropped: {hit}");
+        assert!(hit.get("status").is_none(), "null status omitted: {hit}");
+        assert!(
+            hit.get("archived").is_none(),
+            "archived false omitted: {hit}"
+        );
+    }
+
+    // Full page: limit == total.
+    let full = nask()
+        .current_dir(&dir)
+        .args(["search", "--json", "--limit", "3", "zebra"])
+        .output()
+        .unwrap();
+    assert!(
+        full.status.success(),
+        "search --json: {}",
+        String::from_utf8_lossy(&full.stderr)
+    );
+    let full_json = parse_json(&full);
+    assert_eq!(
+        full_json["hits"].as_array().map(Vec::len),
+        Some(3),
+        "{full_json}"
+    );
+    assert_eq!(full_json["limit"], 3, "{full_json}");
+    assert_eq!(full_json["truncated"], false, "{full_json}");
+    assert_eq!(full_json["total"], 3, "{full_json}");
+
+    // Limit larger than the corpus (the default 20).
+    let wide = nask()
+        .current_dir(&dir)
+        .args(["search", "--json", "zebra"])
+        .output()
+        .unwrap();
+    assert!(
+        wide.status.success(),
+        "search --json: {}",
+        String::from_utf8_lossy(&wide.stderr)
+    );
+    let wide_json = parse_json(&wide);
+    assert_eq!(wide_json["limit"], 20, "{wide_json}");
+    assert_eq!(wide_json["truncated"], false, "{wide_json}");
+    assert_eq!(wide_json["total"], 3, "{wide_json}");
+    assert_eq!(
+        wide_json["hits"].as_array().map(Vec::len),
+        Some(3),
+        "{wide_json}"
+    );
+
+    // The human table carries no SCORE column.
+    let human = nask()
+        .current_dir(&dir)
+        .args(["search", "zebra"])
+        .output()
+        .unwrap();
+    assert!(
+        human.status.success(),
+        "search: {}",
+        String::from_utf8_lossy(&human.stderr)
+    );
+    let text = String::from_utf8_lossy(&human.stdout);
+    let header = text.lines().next().expect("the table header");
+    for column in ["PATH", "TITLE", "TYPE"] {
+        assert!(
+            header.contains(column),
+            "header must carry {column}: {text}"
+        );
+    }
+    assert!(
+        !header.contains("SCORE"),
+        "the SCORE column is dropped: {text}"
+    );
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn search_json_keeps_status_and_archived_flag_when_set() {
+    let dir = temp_dir("json-search-signals");
+    init_ok(&dir);
+    create_issue_typed_with_body(&dir, "task", "Zebra open task", "zebra signal");
+    let archived_id =
+        create_issue_typed_with_body(&dir, "task", "Zebra archived task", "zebra signal");
+    close_via_cli(&dir, &archived_id);
+
+    let out = nask()
+        .current_dir(&dir)
+        .args(["search", "--json", "zebra"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "search --json: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let value = parse_json(&out);
+    let hits = value["hits"].as_array().expect("hits array");
+    let open_hit = hits
+        .iter()
+        .find(|hit| hit["title"] == "Zebra open task")
+        .expect("the open issue hit");
+    assert_eq!(open_hit["status"], "open", "{open_hit}");
+    assert!(
+        open_hit.get("archived").is_none(),
+        "archived false omitted: {open_hit}"
+    );
+    assert!(open_hit.get("score").is_none(), "score dropped: {open_hit}");
+
+    let archived_hit = hits
+        .iter()
+        .find(|hit| hit["title"] == "Zebra archived task")
+        .expect("the archived issue hit");
+    assert_eq!(archived_hit["archived"], true, "{archived_hit}");
+    assert_eq!(archived_hit["status"], "closed", "{archived_hit}");
+    assert!(
+        archived_hit["path"]
+            .as_str()
+            .is_some_and(|path| path.starts_with("issues/.archive/closed.jsonl#")),
+        "the archived record path: {archived_hit}"
+    );
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn list_json_faces_carry_the_page_window_and_total() {
+    let dir = temp_dir("list-page-info");
+    init_ok(&dir);
+    for title in ["Doc One", "Doc Two", "Doc Three"] {
+        create_doc_with_body(&dir, "doc", title, "body");
+    }
+    for title in ["Issue One", "Issue Two", "Issue Three"] {
+        create_issue(&dir, title);
+    }
+
+    // doc list --json: the unbounded CLI face carries the same field names
+    // as the MCP list result; the effective window equals the total and
+    // the offset is 0 (the CLI has no --offset).
+    let docs = nask()
+        .current_dir(&dir)
+        .args(["doc", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        docs.status.success(),
+        "doc list --json: {}",
+        String::from_utf8_lossy(&docs.stderr)
+    );
+    let docs_json = parse_json(&docs);
+    assert_eq!(docs_json["limit"], 3, "{docs_json}");
+    assert_eq!(docs_json["offset"], 0, "{docs_json}");
+    assert_eq!(docs_json["total"], 3, "{docs_json}");
+    assert_eq!(
+        docs_json["docs"].as_array().map(Vec::len),
+        Some(3),
+        "{docs_json}"
+    );
+
+    // issue list --json default (unbounded): the same page fields.
+    let issues = nask()
+        .current_dir(&dir)
+        .args(["issue", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        issues.status.success(),
+        "issue list --json: {}",
+        String::from_utf8_lossy(&issues.stderr)
+    );
+    let issues_json = parse_json(&issues);
+    assert_eq!(issues_json["limit"], 3, "{issues_json}");
+    assert_eq!(issues_json["offset"], 0, "{issues_json}");
+    assert_eq!(issues_json["total"], 3, "{issues_json}");
+    assert_eq!(
+        issues_json["issues"].as_array().map(Vec::len),
+        Some(3),
+        "{issues_json}"
+    );
+
+    // issue list --limit 2 --json: the applied window is 2 of 3, and the
+    // continuation starts at offset + rows.len() == 2.
+    let capped = nask()
+        .current_dir(&dir)
+        .args(["issue", "list", "--limit", "2", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        capped.status.success(),
+        "issue list --limit 2 --json: {}",
+        String::from_utf8_lossy(&capped.stderr)
+    );
+    let capped_json = parse_json(&capped);
+    assert_eq!(capped_json["limit"], 2, "{capped_json}");
+    assert_eq!(capped_json["offset"], 0, "{capped_json}");
+    assert_eq!(capped_json["total"], 3, "{capped_json}");
+    assert_eq!(
+        capped_json["issues"].as_array().map(Vec::len),
+        Some(2),
+        "{capped_json}"
+    );
+    assert!(
+        capped_json["offset"].as_u64().expect("offset") + 2
+            < capped_json["total"].as_u64().expect("total"),
+        "a partial page carries a continuation: {capped_json}"
+    );
+
+    // issue ready --json carries the same page fields.
+    let ready = nask()
+        .current_dir(&dir)
+        .args(["issue", "ready", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        ready.status.success(),
+        "issue ready --json: {}",
+        String::from_utf8_lossy(&ready.stderr)
+    );
+    let ready_json = parse_json(&ready);
+    assert_eq!(ready_json["limit"], 3, "{ready_json}");
+    assert_eq!(ready_json["offset"], 0, "{ready_json}");
+    assert_eq!(ready_json["total"], 3, "{ready_json}");
+    assert_eq!(
+        ready_json["issues"].as_array().map(Vec::len),
+        Some(3),
+        "{ready_json}"
     );
 
     fs::remove_dir_all(&dir).ok();
@@ -23061,6 +23339,9 @@ fn nested_query_json_and_exit_codes() {
     assert_eq!(json["hits"].as_array().map(Vec::len), Some(1));
     assert_eq!(json["hits"][0]["title"], "Doc Alpha");
     assert_eq!(json["hits"][0]["doc_type"], "doc");
+    assert_eq!(json["limit"], 20, "{json}");
+    assert_eq!(json["truncated"], false, "{json}");
+    assert_eq!(json["total"], 1, "{json}");
 
     // No match -> 1 with "(no matches)" (no --quiet on the nested form).
     let miss = nask()
@@ -23081,10 +23362,11 @@ fn nested_query_json_and_exit_codes() {
         .output()
         .unwrap();
     assert_eq!(miss_json.status.code(), Some(1));
-    assert_eq!(
-        parse_json(&miss_json)["hits"].as_array().map(Vec::len),
-        Some(0)
-    );
+    let miss_value = parse_json(&miss_json);
+    assert_eq!(miss_value["hits"].as_array().map(Vec::len), Some(0));
+    assert_eq!(miss_value["limit"], 20, "{miss_value}");
+    assert_eq!(miss_value["truncated"], false, "{miss_value}");
+    assert_eq!(miss_value["total"], 0, "{miss_value}");
 
     // Bogus status on issue query -> 2 (clean error, like `query`).
     let err = nask()

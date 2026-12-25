@@ -1107,7 +1107,7 @@ fn result_dto_defaults_are_omitted_and_non_defaults_stay() {
         ConfigEntryDto, ConfigEnvVarDto, ConfigListResult, ConfigSetResult, ConfigWhereResult,
         DocDetail, DocImportFileResult, DocListResult, DocSummary, DoctorCheckDto, DoctorResult,
         FmtConflictResult, FmtFileResult, FmtResult, IssueArchiveResult, IssueSummary, MetaSource,
-        ReindexResult, RollupProgress, SubtaskRollup, ValidateResult, VaultInfoResult,
+        PageInfo, ReindexResult, RollupProgress, SubtaskRollup, ValidateResult, VaultInfoResult,
     };
     use nask_core::git_links::LinkedCommit;
     use nask_core::issue::Priority;
@@ -1201,11 +1201,15 @@ fn result_dto_defaults_are_omitted_and_non_defaults_stay() {
         docs: Vec::new(),
         unimported: Vec::new(),
         errors: Vec::new(),
+        page: PageInfo::new(0, 0, 0),
     };
     let json = serde_json::to_value(&list).expect("doc list");
     assert!(json.get("unimported").is_none());
     assert!(json.get("errors").is_none());
     assert!(json.get("docs").is_some());
+    assert_eq!(json["limit"], 0);
+    assert_eq!(json["offset"], 0);
+    assert_eq!(json["total"], 0);
 
     let archive = IssueArchiveResult {
         archived: vec!["NASK-a".to_string()],

@@ -34,7 +34,7 @@ use nask_api::{
     ConfigListResult, ConfigSetResult, ConfigWhereResult, DeleteRestoreResult, DocDetail,
     DocLinksResult, DocListError, DocListResult, DocSummary, DocTocEntry, DocTocResult,
     DoctorResult, FmtResult, IssueArchiveResult, IssueLinksResult, IssueListResult, IssueSummary,
-    MetaSource, QueryHit, QueryResult, ReindexResult, ResourceGetResult, RollupProgress,
+    MetaSource, PageInfo, QueryHit, QueryResult, ReindexResult, ResourceGetResult, RollupProgress,
     SubtaskRollup, UnimportedDocSummary, ValidateResult,
 };
 use nask_core::archive;
@@ -4527,7 +4527,7 @@ fn cmd_query(params: &QueryParams<'_>) -> anyhow::Result<()> {
         }
     }
 
-    let search = (|| -> anyhow::Result<Vec<index::SearchHit>> {
+    let search = (|| -> anyhow::Result<(Vec<index::SearchHit>, usize)> {
         use tantivy::Term;
         use tantivy::query::{BooleanQuery, Occur, TermQuery};
         use tantivy::schema::IndexRecordOption;
@@ -4588,9 +4588,12 @@ fn cmd_query(params: &QueryParams<'_>) -> anyhow::Result<()> {
 
         let reader = index.tantivy_index.reader()?;
         let searcher = reader.searcher();
-        let top = searcher.search(
+        let (top, total) = searcher.search(
             &scoped_query,
-            &tantivy::collector::TopDocs::with_limit(params.limit).order_by_score(),
+            &(
+                tantivy::collector::TopDocs::with_limit(params.limit).order_by_score(),
+                tantivy::collector::Count,
+            ),
         )?;
         let mut hits = Vec::with_capacity(top.len());
         for (score, doc_address) in top {
@@ -4604,18 +4607,24 @@ fn cmd_query(params: &QueryParams<'_>) -> anyhow::Result<()> {
                 score,
             });
         }
-        Ok(hits)
+        Ok((hits, total))
     })();
-    let hits = match search {
-        Ok(hits) => hits,
+    let (hits, total) = match search {
+        Ok(found) => found,
         Err(error) => {
             eprintln!("Error: {error:?}");
             std::process::exit(2);
         }
     };
+    let truncated = total > hits.len();
     if hits.is_empty() {
         if params.json {
-            print_json(&QueryResult { hits: Vec::new() });
+            print_json(&QueryResult {
+                hits: Vec::new(),
+                limit: params.limit,
+                truncated,
+                total,
+            });
         } else if !params.quiet {
             println!("(no matches)");
         }
@@ -4631,9 +4640,11 @@ fn cmd_query(params: &QueryParams<'_>) -> anyhow::Result<()> {
                     doc_type: hit.doc_type.clone(),
                     status: hit.status.clone(),
                     archived: hit.archived,
-                    score: hit.score,
                 })
                 .collect(),
+            limit: params.limit,
+            truncated,
+            total,
         });
     } else {
         print_hit_table(&hits);
@@ -4808,6 +4819,7 @@ fn issue_detail(
 fn print_doc_list_json(vault: &Vault, doc_type: Option<&str>) -> anyhow::Result<()> {
     let register = doc::DocRegister::load(vault);
     let report = doc::list_docs_with_register(vault, &register, doc_type)?;
+    let total = report.docs.len();
     print_json(&DocListResult {
         docs: report
             .docs
@@ -4832,6 +4844,9 @@ fn print_doc_list_json(vault: &Vault, doc_type: Option<&str>) -> anyhow::Result<
                 message: message.clone(),
             })
             .collect(),
+        // The CLI listing is unbounded and has no offset: the effective
+        // window equals the pre-window total.
+        page: PageInfo::new(total, 0, total),
     });
     Ok(())
 }
@@ -5508,8 +5523,8 @@ fn print_doc_table(register: &doc::DocRegister, docs: &[Doc]) {
 }
 
 fn print_hit_table(hits: &[index::SearchHit]) {
-    let headers = ["PATH", "TITLE", "TYPE", "SCORE"];
-    let rows: Vec<[String; 4]> = hits
+    let headers = ["PATH", "TITLE", "TYPE"];
+    let rows: Vec<[String; 3]> = hits
         .iter()
         .map(|hit| {
             // Archived hits carry their record location in the path
@@ -5520,15 +5535,10 @@ fn print_hit_table(hits: &[index::SearchHit]) {
             } else {
                 hit.path.display().to_string()
             };
-            [
-                path,
-                hit.title.clone(),
-                hit.doc_type.clone(),
-                format!("{:.4}", hit.score),
-            ]
+            [path, hit.title.clone(), hit.doc_type.clone()]
         })
         .collect();
-    let widths: [usize; 4] = std::array::from_fn(|col| {
+    let widths: [usize; 3] = std::array::from_fn(|col| {
         rows.iter()
             .map(|row| row[col].width())
             .chain(std::iter::once(headers[col].width()))
@@ -5895,14 +5905,17 @@ fn cmd_vault_archive_verify(log: Option<&Path>, json: bool) -> anyhow::Result<()
 /// parent — the type filter validates loudly against the vault's type
 /// machine; the parent clause enumerates one parent's live children),
 /// the derived readiness filter (`ready`), the shared sort ordering,
-/// and the limit truncation.
+/// and the limit truncation. Returns the windowed rows beside the
+/// applied page facts: the CLI has no offset, so `offset` is 0 and
+/// `limit` is the effective window size (equal to `total` when
+/// unbounded).
 fn issue_listing(
     vault: &Vault,
     params: &P::IssueListParams,
     label: &[String],
     reverse: bool,
     ready: bool,
-) -> anyhow::Result<Vec<issue::Issue>> {
+) -> anyhow::Result<(Vec<issue::Issue>, PageInfo)> {
     let status_filter = params
         .status
         .as_deref()
@@ -5932,19 +5945,26 @@ fn issue_listing(
     let declared = vault.declared_enum_fields()?;
     issue::sort_issues(&mut issues, &params.sort, reverse, &declared)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let total = issues.len();
+    if params.limit == Some(0) {
+        return Err(anyhow::anyhow!("--limit must be at least 1"));
+    }
     if let Some(limit) = params.limit {
-        if limit == 0 {
-            return Err(anyhow::anyhow!("--limit must be at least 1"));
-        }
         issues.truncate(limit);
     }
-    Ok(issues)
+    let page = PageInfo::new(params.limit.unwrap_or(total), 0, total);
+    Ok((issues, page))
 }
 
 /// Render an issue listing — the shared presentation of `nask issue
 /// list` and `nask issue ready`: the text lines, or the typed
 /// `IssueListResult` envelope under `--json`.
-fn print_issue_listing(vault: &Vault, issues: &[issue::Issue], json: bool) -> anyhow::Result<()> {
+fn print_issue_listing(
+    vault: &Vault,
+    issues: &[issue::Issue],
+    page: PageInfo,
+    json: bool,
+) -> anyhow::Result<()> {
     let machine = vault.type_machine()?;
     let pool = issue::list_issues_with_archive(vault)?;
     let hierarchy = hierarchy::build(&pool);
@@ -5954,6 +5974,7 @@ fn print_issue_listing(vault: &Vault, issues: &[issue::Issue], json: bool) -> an
                 .iter()
                 .map(|issue| issue_summary(issue, &machine, &hierarchy))
                 .collect(),
+            page,
         });
     } else {
         for issue in issues {
@@ -6162,8 +6183,8 @@ fn cmd_issue(command: IssueCommands) -> anyhow::Result<()> {
             json,
         } => {
             let vault = vault_from_cwd()?;
-            let issues = issue_listing(&vault, &params, &label, reverse, false)?;
-            print_issue_listing(&vault, &issues, json)
+            let (issues, page) = issue_listing(&vault, &params, &label, reverse, false)?;
+            print_issue_listing(&vault, &issues, page, json)
         }
         IssueCommands::Ready {
             params,
@@ -6172,8 +6193,8 @@ fn cmd_issue(command: IssueCommands) -> anyhow::Result<()> {
             json,
         } => {
             let vault = vault_from_cwd()?;
-            let issues = issue_listing(&vault, &params, &label, reverse, true)?;
-            print_issue_listing(&vault, &issues, json)
+            let (issues, page) = issue_listing(&vault, &params, &label, reverse, true)?;
+            print_issue_listing(&vault, &issues, page, json)
         }
         IssueCommands::Query {
             limit,

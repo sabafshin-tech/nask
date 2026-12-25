@@ -68,12 +68,12 @@ Search runs the ranked query DSL over docs and issues; the grammar is
 vault the query matches the two seeded records and exits `0`:
 
 ```console
-PATH                                    TITLE           TYPE   SCORE
-docs/knowledge/first-document.md        First document  doc    0.9395
-issues/open/<issue-id>-first-issue.md   First issue     issue  0.1823
+PATH                                   TITLE           TYPE
+docs/knowledge/first-document.md       First document  doc
+issues/open/<issue-id>-first-issue.md  First issue     issue
 ```
 
-The issue id and score values depend on the generated id and index
+The issue id and result order depend on the generated id and index
 state. `nask vault info` reports the vault's root, counts, and index
 state at any point.
 
