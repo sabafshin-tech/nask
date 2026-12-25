@@ -1302,3 +1302,126 @@ fn unknown_template_valid_list_reports_none_when_a_side_has_no_templates() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn resource_listing_template_names_match_the_builtin_registries() {
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-template-registry-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let vault = nask_core::vault::Vault::init(&dir, "TEST").expect("vault init");
+    let mut expected_docs: Vec<String> = nask_core::template::builtin_doc_template_names()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    expected_docs.sort();
+    let mut expected_issues: Vec<String> = nask_core::template::builtin_issue_template_names()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    expected_issues.sort();
+    let docs = resources::template_resource_names(&vault, nask_core::template::TemplateSide::Docs)
+        .expect("doc names");
+    let issues =
+        resources::template_resource_names(&vault, nask_core::template::TemplateSide::Issues)
+            .expect("issue names");
+    assert_eq!(
+        docs, expected_docs,
+        "the built-in vault lists exactly the built-in doc template names"
+    );
+    assert_eq!(
+        issues, expected_issues,
+        "the built-in vault lists exactly the built-in issue template names"
+    );
+    let listing = resources::resource_listing(&vault).expect("listing");
+    let page_end = 1 + nask_core::guide::PAGES.len();
+    let template_entries = &listing[page_end..];
+    let listed_docs: Vec<String> = template_entries
+        .iter()
+        .filter_map(|entry| {
+            entry
+                .name
+                .strip_prefix("Doc template: ")
+                .map(str::to_string)
+        })
+        .collect();
+    let listed_issues: Vec<String> = template_entries
+        .iter()
+        .filter_map(|entry| {
+            entry
+                .name
+                .strip_prefix("Issue template: ")
+                .map(str::to_string)
+        })
+        .collect();
+    assert_eq!(
+        listed_docs, expected_docs,
+        "the listing carries exactly the built-in doc template names"
+    );
+    assert_eq!(
+        listed_issues, expected_issues,
+        "the listing carries exactly the built-in issue template names"
+    );
+    assert_eq!(
+        template_entries.len(),
+        expected_docs.len() + expected_issues.len(),
+        "every listing entry after the pages is a template entry"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn resource_listing_page_entries_match_the_page_registry() {
+    let dir =
+        nask_core::test_support::scratch_path(format!("nask-page-listing-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let vault = nask_core::vault::Vault::init(&dir, "TEST").expect("vault init");
+    let listing = resources::resource_listing(&vault).expect("listing");
+    assert_eq!(
+        listing[0].uri, "nask://schema",
+        "the listing leads with the schema entry"
+    );
+    let page_end = 1 + nask_core::guide::PAGES.len();
+    assert!(listing.len() >= page_end);
+    let page_entries = &listing[1..page_end];
+    for (entry, page) in page_entries.iter().zip(nask_core::guide::PAGES) {
+        assert_eq!(entry.uri, page.uri, "listing order follows the registry");
+        assert_eq!(
+            entry.name, page.title,
+            "{} name equals the registry title",
+            page.uri
+        );
+        assert_eq!(
+            entry.title, page.title,
+            "{} title equals the registry title",
+            page.uri
+        );
+        assert_eq!(
+            entry.description, page.description,
+            "{} description equals the registry description",
+            page.uri
+        );
+        assert_eq!(entry.mime_type, "text/markdown", "{} mime", page.uri);
+        assert_eq!(
+            entry.audience,
+            Some(page.audience),
+            "{} audience equals the registry audience",
+            page.uri
+        );
+        assert_eq!(
+            entry.order_key,
+            Some(page.priority),
+            "{} order key equals the registry priority",
+            page.uri
+        );
+    }
+    for entry in &listing[page_end..] {
+        assert!(
+            entry.uri.starts_with("nask://template/"),
+            "entries after the pages are template entries: {}",
+            entry.uri
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

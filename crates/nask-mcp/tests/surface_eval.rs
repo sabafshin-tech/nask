@@ -2361,3 +2361,34 @@ fn eval_metrics_match_baseline() {
         drift.join("\n"),
     );
 }
+
+#[test]
+fn op_map_discriminators_are_live_tool_routes() {
+    let dir = eval_dir();
+    let op_map = load_op_map(&dir);
+    let tools = live_tools();
+    let by_name: BTreeMap<&str, &Tool> = tools
+        .iter()
+        .map(|tool| (tool.name.as_ref(), tool))
+        .collect();
+    for (old_name, route) in &op_map.map {
+        assert!(
+            !route.op.is_empty(),
+            "op_map route `{old_name}` must carry a non-empty op discriminator"
+        );
+        let target = by_name.get(route.tool.as_str()).unwrap_or_else(|| {
+            panic!(
+                "op_map route `{old_name}` targets unknown tool `{}`",
+                route.tool
+            )
+        });
+        let const_routed = variant_properties(target, &route.op).is_some();
+        let scope_routed = scope_values(target).iter().any(|value| value == &route.op);
+        assert!(
+            const_routed || scope_routed,
+            "op_map route `{old_name}` -> `{}` op `{}` is not a live schema discriminator",
+            route.tool,
+            route.op
+        );
+    }
+}

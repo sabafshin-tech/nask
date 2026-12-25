@@ -14,6 +14,17 @@ use nask_core::issue::Priority;
 use nask_core::workflow::InitWorkflow;
 use std::path::PathBuf;
 
+/// Success exit code.
+pub const EXIT_SUCCESS: i32 = 0;
+
+/// Clean defined negative exit code: no matches, findings, pending
+/// changes, or no links.
+pub const EXIT_NEGATIVE: i32 = 1;
+
+/// Every error class exit code: usage, validation, stale-version
+/// rejection, and any command error.
+pub const EXIT_ERROR: i32 = 2;
+
 /// The `nask init --workflow` choices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
 pub enum WorkflowChoice {

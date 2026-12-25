@@ -35106,3 +35106,121 @@ fn cli_result_target_paths_are_vault_relative_across_the_surface() {
 
     fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn representative_commands_observe_the_documented_exit_code_contract() {
+    assert_eq!(
+        (nask::EXIT_SUCCESS, nask::EXIT_NEGATIVE, nask::EXIT_ERROR),
+        (0, 1, 2),
+        "the three documented exit-code classes"
+    );
+    let dir = temp_dir("exit-contract");
+    init_ok(&dir);
+
+    let ok = nask()
+        .current_dir(&dir)
+        .args(["vault", "info"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        ok.status.code(),
+        Some(nask::EXIT_SUCCESS),
+        "success exits 0: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+
+    let miss = nask()
+        .current_dir(&dir)
+        .args(["search", "no-such-term-exit-contract"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        miss.status.code(),
+        Some(nask::EXIT_NEGATIVE),
+        "search no-match exits 1"
+    );
+
+    create_doc_with_body(
+        &dir,
+        "doc",
+        "Heading Skip",
+        "# Heading Skip\n\n### Skipped H2\n",
+    );
+    let lint = nask()
+        .current_dir(&dir)
+        .args(["vault", "lint"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        lint.status.code(),
+        Some(nask::EXIT_NEGATIVE),
+        "lint findings exit 1: {}",
+        String::from_utf8_lossy(&lint.stderr)
+    );
+
+    let usage_error = nask()
+        .current_dir(&dir)
+        .args(["search", "term", "--status", "bogus"])
+        .output()
+        .unwrap();
+    let usage_stderr = String::from_utf8_lossy(&usage_error.stderr);
+    assert_eq!(
+        usage_error.status.code(),
+        Some(nask::EXIT_ERROR),
+        "a clap usage error exits 2: {usage_stderr}"
+    );
+    assert!(
+        usage_stderr.contains("unexpected argument") && !usage_stderr.starts_with("Error:"),
+        "the clap usage error stays on clap's stderr form: {usage_stderr}"
+    );
+
+    let outside = temp_dir_docs_walk("exit-contract-outside-vault");
+    let bubbled_error = nask()
+        .current_dir(&outside)
+        .env_remove("NASK_VAULT")
+        .args(["vault", "info"])
+        .output()
+        .unwrap();
+    let bubbled_stderr = String::from_utf8_lossy(&bubbled_error.stderr);
+    assert_eq!(
+        bubbled_error.status.code(),
+        Some(nask::EXIT_ERROR),
+        "a bubbled command error exits 2 through main's EXIT_ERROR path: {bubbled_stderr}"
+    );
+    assert!(
+        bubbled_stderr.starts_with("Error:"),
+        "a bubbled command error uses main's `Error:` stderr form: {bubbled_stderr}"
+    );
+    fs::remove_dir_all(&outside).ok();
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn cli_exit_sites_use_the_exit_code_constants() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/main.rs");
+    let source = fs::read_to_string(&path).expect("main.rs is readable");
+    let mut rest = source.as_str();
+    let mut checked = 0usize;
+    while let Some(position) = rest.find("process::exit(") {
+        let after = &rest[position + "process::exit(".len()..];
+        let close = after
+            .find(')')
+            .unwrap_or_else(|| panic!("unterminated process::exit call in main.rs"));
+        let argument = after[..close].trim();
+        checked += 1;
+        assert!(
+            matches!(
+                argument,
+                "141" | "nask::EXIT_SUCCESS" | "nask::EXIT_NEGATIVE" | "nask::EXIT_ERROR"
+            ),
+            "every direct process::exit in main.rs uses an exit-code constant (or 141 for broken pipe): process::exit({argument})"
+        );
+        rest = &after[close + 1..];
+    }
+    assert!(checked > 0, "main.rs carries process::exit sites");
+    assert!(
+        source.contains("std::process::exit(141)"),
+        "the broken-pipe exit keeps its 141 convention"
+    );
+}
