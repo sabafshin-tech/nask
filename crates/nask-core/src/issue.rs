@@ -618,7 +618,7 @@ pub enum IssueError {
          was acquired (locked {expected}, found {found}) — re-read and retry"
     )]
     IdentityChanged {
-        /// The resolved file's path.
+        /// The resolved file's path, vault-root-relative.
         target: String,
         /// The id the key was acquired for.
         expected: String,
@@ -1083,7 +1083,7 @@ pub fn create_issue_full_with_fields(
         return Err(IssueError::Parse(format!(
             "slug {final_slug:?} is already used by issue {} in {}",
             check.existing_id.as_deref().unwrap_or("?"),
-            status_dir.display()
+            crate::graph::vault_relative_path(vault, &status_dir)
         )));
     }
 
@@ -1134,7 +1134,7 @@ pub fn create_issue_full_with_fields(
     // non-scalar key) is refused instead of stored restructured.
     crate::parse::refuse_unparseable_render(
         &id,
-        parse_issue(&path.display().to_string(), &text).err(),
+        parse_issue(&crate::graph::vault_relative_path(vault, &path), &text).err(),
     )
     .map_err(|error| IssueError::Parse(error.to_string()))?;
     let reparsed_frontmatter = match split_frontmatter(&text) {
@@ -1150,7 +1150,10 @@ pub fn create_issue_full_with_fields(
     crate::edit_batch::write_atomic(&path, &text)?;
     // The post-write read-back is the round-trip assertion: the bytes on
     // disk parse back to the issue just rendered.
-    parse_issue(&path.display().to_string(), &fs::read_to_string(&path)?)
+    parse_issue(
+        &crate::graph::vault_relative_path(vault, &path),
+        &fs::read_to_string(&path)?,
+    )
 }
 
 /// Apply `--field` values to an issue frontmatter `extra` mapping with
@@ -1264,7 +1267,7 @@ fn resolve_parent(vault: &crate::vault::Vault, raw: &str) -> Result<Issue, Issue
     match find_issue_path(vault, id) {
         Ok(path) => {
             let text = fs::read_to_string(&path)?;
-            parse_issue(&path.display().to_string(), &text)
+            parse_issue(&crate::graph::vault_relative_path(vault, &path), &text)
         }
         Err(IssueError::NotFound(_)) => {
             // Trash wins over closed (the `read_archived` order): a
@@ -1506,7 +1509,7 @@ pub(crate) fn set_title_checked(
             return Err(IssueError::Parse(format!(
                 "slug {final_slug:?} is already used by issue {} in {}",
                 check.existing_id.as_deref().unwrap_or("?"),
-                status_dir.display()
+                crate::graph::vault_relative_path(vault, &status_dir)
             )));
         }
     }
@@ -1621,14 +1624,14 @@ fn resolve_destination_slug(
         return Err(IssueError::Parse(format!(
             "slug {final_slug:?} is already used by issue {} in {}",
             check.existing_id.as_deref().unwrap_or("?"),
-            status_dir.display()
+            crate::graph::vault_relative_path(vault, &status_dir)
         )));
     }
     if final_slug != slug {
         eprintln!(
             "nask: {}: slug {slug:?} is taken in {}; moving as {final_slug:?}",
             issue.id,
-            status_dir.display()
+            crate::graph::vault_relative_path(vault, &status_dir)
         );
         issue.slug = final_slug;
     }
@@ -2280,7 +2283,9 @@ fn settled_write_slug(vault: &crate::vault::Vault, issue: &Issue) -> Result<Stri
     let retitle_clears_the_slug = crate::ids::slugify(&issue.title).is_empty()
         && fs::read_to_string(&live_path)
             .ok()
-            .and_then(|text| parse_issue(&live_path.display().to_string(), &text).ok())
+            .and_then(|text| {
+                parse_issue(&crate::graph::vault_relative_path(vault, &live_path), &text).ok()
+            })
             .is_some_and(|live| live.title != issue.title);
     if retitle_clears_the_slug {
         return Ok(issue.slug.clone());
@@ -2341,7 +2346,7 @@ fn write_issue_inner(
     );
     crate::parse::refuse_unparseable_render(
         &issue.id,
-        parse_issue(&target.display().to_string(), &text).err(),
+        parse_issue(&crate::graph::vault_relative_path(vault, &target), &text).err(),
     )
     .map_err(|error| IssueError::Parse(error.to_string()))?;
     fs::create_dir_all(
@@ -2393,8 +2398,11 @@ fn write_issue_inner(
         match find_issue_path(vault, &issue.id) {
             Ok(current_path) => match fs::read_to_string(&current_path) {
                 Ok(current_text) => {
-                    let parsed =
-                        parse_issue(&current_path.display().to_string(), &current_text).ok();
+                    let parsed = parse_issue(
+                        &crate::graph::vault_relative_path(vault, &current_path),
+                        &current_text,
+                    )
+                    .ok();
                     let canonical_token = parsed.as_ref().map(Issue::version);
                     // The lock-held re-check is the guard form of the one
                     // check, over the dual-token contract.
@@ -2486,7 +2494,7 @@ fn write_issue_inner(
                             "nask: abort-residue cleanup failed to remove {}: {cleanup} \
                                  (divergent materialization left on disk; re-swept by the \
                                  next write)",
-                            target.display()
+                            crate::graph::vault_relative_path(vault, &target)
                         );
                     }
                     return Err(error.into());
@@ -2567,7 +2575,7 @@ pub fn delete_issue(vault: &crate::vault::Vault, id_or_stem: &str) -> Result<Pat
     let issue = match find_issue_path(vault, id) {
         Ok(path) => {
             let text = fs::read_to_string(&path)?;
-            let parsed = parse_issue(&path.display().to_string(), &text)?;
+            let parsed = parse_issue(&crate::graph::vault_relative_path(vault, &path), &text)?;
             fs::remove_file(&path)?;
             parsed
         }
@@ -2639,17 +2647,17 @@ pub fn delete_issue_checked(
     // key is the one the bytes demand and the token check binds to the file
     // the lock covers.
     let text = fs::read_to_string(&path)?;
-    let resolved = parse_issue(&path.display().to_string(), &text)?;
+    let resolved = parse_issue(&crate::graph::vault_relative_path(vault, &path), &text)?;
     let _lock = crate::edit_batch::lock_issue(vault, &resolved.id)?;
     // Under the lock: the token binds to the file the lock is held for.
     // The dual check (the checked writers' contract) accepts either the
     // canonical render token or the raw-bytes token of the file — the
     // token the unified numbered read serves.
     let text = fs::read_to_string(&path)?;
-    let parsed = parse_issue(&path.display().to_string(), &text)?;
+    let parsed = parse_issue(&crate::graph::vault_relative_path(vault, &path), &text)?;
     if parsed.id != resolved.id {
         return Err(IssueError::IdentityChanged {
-            target: path.display().to_string(),
+            target: crate::graph::vault_relative_path(vault, &path),
             expected: resolved.id,
             found: parsed.id,
         });
@@ -2847,7 +2855,7 @@ pub fn repair_after_editor_edit(
 ) -> Result<(), IssueError> {
     let _lock = crate::edit_batch::lock_issue(vault, id)?;
     let text = fs::read_to_string(path)?;
-    let mut issue = parse_issue(&path.display().to_string(), &text)?;
+    let mut issue = parse_issue(&crate::graph::vault_relative_path(vault, path), &text)?;
     // The managed pair rides one stamp: `record_change` bumps
     // `updated_at` and appends the History entry from the same value, so
     // the bump can never outrun the last entry (the pairing the doc
@@ -2859,7 +2867,7 @@ pub fn repair_after_editor_edit(
     // re-parse before any byte is written.
     crate::parse::refuse_unparseable_render(
         &issue.id,
-        parse_issue(&path.display().to_string(), &repaired).err(),
+        parse_issue(&crate::graph::vault_relative_path(vault, path), &repaired).err(),
     )
     .map_err(|error| IssueError::Parse(error.to_string()))?;
     crate::edit_batch::write_atomic(path, &repaired)?;
@@ -3249,7 +3257,7 @@ fn run_repair(
 /// its stem carries. `None` when the file yields no destination (it does not
 /// parse, or carries an unknown status) — the repair defers.
 fn layout_destination(vault: &crate::vault::Vault, source: &Path, text: &str) -> Option<PathBuf> {
-    let issue = parse_issue(&source.display().to_string(), text).ok()?;
+    let issue = parse_issue(&crate::graph::vault_relative_path(vault, source), text).ok()?;
     let id = layout_id_from_stem(
         source
             .file_stem()
@@ -3734,9 +3742,9 @@ fn frontmatter_status(path: &Path) -> Result<Option<String>, IssueError> {
 ///
 /// [`IssueError::Io`] when the file cannot be read, plus the parse
 /// errors of [`parse_issue`].
-pub fn read_issue_at(path: &Path) -> Result<Issue, IssueError> {
+pub fn read_issue_at(vault: &crate::vault::Vault, path: &Path) -> Result<Issue, IssueError> {
     let text = fs::read_to_string(path)?;
-    parse_issue(&path.display().to_string(), &text)
+    parse_issue(&crate::graph::vault_relative_path(vault, path), &text)
 }
 
 /// Read one issue by id (or file stem), resolving across every status
@@ -3755,7 +3763,7 @@ pub fn read_issue(vault: &crate::vault::Vault, id_or_stem: &str) -> Result<Issue
     let id = normalize_id(id_or_stem);
     if let Ok(path) = find_issue_path(vault, id) {
         let text = fs::read_to_string(&path)?;
-        return parse_issue(&path.display().to_string(), &text);
+        return parse_issue(&crate::graph::vault_relative_path(vault, &path), &text);
     }
     if let Some(issue) = crate::archive::read_archived(vault, id)? {
         return Ok(issue);
@@ -3774,7 +3782,7 @@ pub fn list_issues(vault: &crate::vault::Vault) -> Result<Vec<Issue>, IssueError
         .into_iter()
         .map(|path| {
             let text = std::fs::read_to_string(&path)?;
-            parse_issue(&path.display().to_string(), &text)
+            parse_issue(&crate::graph::vault_relative_path(vault, &path), &text)
         })
         .collect()
 }
@@ -3971,7 +3979,8 @@ pub fn now_rfc3339() -> String {
 }
 
 /// Parse an issue from `(path, text)`. `path` is used only for error
-/// messages.
+/// messages; vault-aware callers pass the vault-relative projection
+/// (`graph::vault_relative_path`).
 ///
 /// # Errors
 ///

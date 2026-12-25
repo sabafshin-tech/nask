@@ -3675,7 +3675,7 @@ fn a_degraded_report_names_no_unresolved_files() {
         !report.all_resolved,
         "a degraded report never claims a clean move"
     );
-    let notice = nask_core::graph::rename_verification_notice(&new_path, &report)
+    let notice = nask_core::graph::rename_verification_notice(&vault, &new_path, &report)
         .expect("a degraded report carries a notice");
     assert!(
         notice.contains("could not be completed"),
@@ -3731,7 +3731,7 @@ fn a_noop_report_never_claims_a_commit() {
         report.verification_incomplete.is_some(),
         "the graph failure degrades the report: {report:?}"
     );
-    let notice = nask_core::graph::rename_verification_notice(&same_path, &report)
+    let notice = nask_core::graph::rename_verification_notice(&vault, &same_path, &report)
         .expect("a degraded report carries a notice");
     assert!(
         !notice.contains("committed"),
@@ -4156,7 +4156,7 @@ fn rename_report_counts_a_skipped_path_unresolved_and_never_touches_it() {
         "a skipped file was not touched"
     );
     assert!(
-        nask_core::graph::rename_verification_notice(&new_path, &report)
+        nask_core::graph::rename_verification_notice(&vault, &new_path, &report)
             .is_some_and(|notice| notice.contains("docs/knowledge/span-only-linker.md")),
         "the notice names the skipped file"
     );
@@ -4205,7 +4205,7 @@ fn the_post_commit_notice_states_that_the_rename_committed() {
         "the report names the file that still points at the old path"
     );
 
-    let notice = nask_core::graph::rename_verification_notice(&new_path, &report)
+    let notice = nask_core::graph::rename_verification_notice(&vault, &new_path, &report)
         .expect("a report that fails the link check produces a notice");
     assert!(
         notice.contains("the rename committed"),
@@ -4214,6 +4214,10 @@ fn the_post_commit_notice_states_that_the_rename_committed() {
     assert!(
         notice.contains("docs/anchor-new.md"),
         "the notice names the new path: {notice}"
+    );
+    assert!(
+        !notice.contains(&vault.root.display().to_string()),
+        "the notice names no absolute vault root: {notice}"
     );
     assert!(
         notice.contains("docs/phantom.md"),
@@ -4245,7 +4249,8 @@ fn rename_verification_notice_is_absent_when_clean(
         nask_core::graph::RenameCoverage::rewritten_only(&[]),
         &anchor.doc.to_markdown(),
     );
-    report.all_resolved && nask_core::graph::rename_verification_notice(new_path, &report).is_none()
+    report.all_resolved
+        && nask_core::graph::rename_verification_notice(vault, new_path, &report).is_none()
 }
 
 #[test]
@@ -6288,6 +6293,23 @@ fn the_graph_aggregates_the_protected_candidates() {
     assert!(
         graph.protected_candidates("docs/absent.md").is_empty(),
         "a path nobody names has no candidates"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// Target-path projection: a path inside the vault becomes its
+/// `/`-separated vault-relative spelling; a path outside the vault is
+/// emitted as given (the out-of-vault exception).
+#[test]
+fn vault_relative_path_projects_inside_and_passes_outside_through() {
+    let dir = temp_dir("vault-relative-path");
+    let vault = plain_vault(&dir);
+    let inside = dir.join("docs").join("nested").join("note.md");
+    assert_eq!(vault_relative_path(&vault, &inside), "docs/nested/note.md");
+    let outside = dir.parent().unwrap().join("outside-note.md");
+    assert_eq!(
+        vault_relative_path(&vault, &outside),
+        outside.to_string_lossy()
     );
     fs::remove_dir_all(&dir).ok();
 }

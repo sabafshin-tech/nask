@@ -2419,16 +2419,15 @@ impl ElementOp {
 
 /// The category-move porcelain phrases (`nask doc category set`
 /// byte-stability): `(moved, phrase)` — the moved-from/moved-to pair or
-/// the unchanged note.
+/// the unchanged note, vault-relative.
 #[must_use]
-pub fn category_details(from: &Path, to: &Path) -> (bool, String) {
+pub fn category_details(vault: &crate::vault::Vault, from: &Path, to: &Path) -> (bool, String) {
+    let from_display = crate::graph::vault_relative_path(vault, from);
+    let to_display = crate::graph::vault_relative_path(vault, to);
     if from == to {
-        (false, format!("category unchanged: {}", to.display()))
+        (false, format!("category unchanged: {to_display}"))
     } else {
-        (
-            true,
-            format!("moved {} -> {}", from.display(), to.display()),
-        )
+        (true, format!("moved {from_display} -> {to_display}"))
     }
 }
 
@@ -2446,10 +2445,10 @@ pub struct ElementOpReport {
     /// Merged keys (for `frontmatter_set_json`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<String>,
-    /// The moved-from path (for `category_set`), as a display string.
+    /// The moved-from path (for `category_set`), vault-relative.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
-    /// The moved-to path (for `category_set`), as a display string.
+    /// The moved-to path (for `category_set`), vault-relative.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
 }
@@ -3154,14 +3153,22 @@ mod tests {
 
     #[test]
     fn category_details_matches_porcelain_phrases() {
+        let vault = crate::vault::Vault {
+            root: std::path::PathBuf::from("/v"),
+            prefix: "NASK".to_string(),
+            paths: crate::vault::PathsConfig::default(),
+        };
         let a = Path::new("/v/docs/research/projects/n.md");
         let b = Path::new("/v/docs/research/deep/n.md");
-        let (moved, phrase) = category_details(a, b);
+        let (moved, phrase) = category_details(&vault, a, b);
         assert!(moved);
-        assert_eq!(phrase, format!("moved {} -> {}", a.display(), b.display()));
-        let (moved, phrase) = category_details(a, a);
+        assert_eq!(
+            phrase,
+            "moved docs/research/projects/n.md -> docs/research/deep/n.md"
+        );
+        let (moved, phrase) = category_details(&vault, a, a);
         assert!(!moved);
-        assert_eq!(phrase, format!("category unchanged: {}", a.display()));
+        assert_eq!(phrase, "category unchanged: docs/research/projects/n.md");
     }
 
     // -----------------------------------------------------------------------

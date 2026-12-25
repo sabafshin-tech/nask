@@ -316,10 +316,12 @@ SHA-256 `version` token — the same token the write boundary compares.
 ## Result shape
 
 An edit result omits every field that equals its documented default;
-absence means the default. The fields that always ride are `target`,
-`version`, `changed`, the per-op verdicts (`ops`, omitted only when
-empty), and the non-default signals below. Default-valued fields are
-omitted:
+absence means the default. Target paths in element reports (`from`,
+`to`, and `details`) and edit warnings are vault-relative `/` paths; see
+[Target paths](./cli.md#target-paths) for the exceptions. The fields
+that always ride are `target`, `version`, `changed`, the per-op verdicts
+(`ops`, omitted only when empty), and the non-default signals below.
+Default-valued fields are omitted:
 
 - `text_omitted` when false; `text` is absent when the caller did not
   opt into the resulting document (`text_omitted: true` then reports

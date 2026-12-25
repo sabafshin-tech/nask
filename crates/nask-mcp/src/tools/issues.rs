@@ -465,7 +465,10 @@ impl NaskServer {
         .await
         .map_err(|join| crate::tools::blocking_join_error("archive hydrate", &join))?
         .map_err(crate::tools::ToolError::rejection)?;
-        Ok(Json(ArchiveHydrateResult::from_report(&report)))
+        Ok(Json(ArchiveHydrateResult::from_report(
+            &self.vault,
+            &report,
+        )))
     }
 }
 

@@ -2349,3 +2349,86 @@ fn doc_sections_accepts_types_from_a_legacy_vault_schema() {
     assert!(!sections.enabled("legacy-type", nask_core::doc_sections::Section::History));
     fs::remove_dir_all(&root).ok();
 }
+
+/// Config check and managed-path findings name vault-internal paths
+/// vault-relative; only a root-equals rejection names the absolute root.
+#[test]
+fn check_findings_project_content_root_and_overlap_paths_vault_relative() {
+    let root = temp_vault("check-content-root");
+    fs::create_dir_all(root.join("docs")).unwrap();
+    fs::write(root.join("docs/README.md"), "# Doc\n").unwrap();
+    let vault = Vault::discover(&root).unwrap();
+    append_config(&root, "managed_paths:\n  docs/README.md: raw\n");
+    let checked = config::check(&vault, &annotations()).unwrap();
+    let fatal = checked
+        .findings
+        .iter()
+        .find(|finding| finding.contains("content root"))
+        .unwrap_or_else(|| panic!("a content-root fatal is reported: {:?}", checked.findings));
+    assert!(fatal.contains("(docs)"), "{fatal}");
+    assert!(
+        !fatal.contains(&root.display().to_string()),
+        "the content root is vault-relative: {fatal}"
+    );
+
+    let mut base = fs::read_to_string(root.join(".nask/nask.yaml")).unwrap();
+    if !base.ends_with('\n') {
+        base.push('\n');
+    }
+    let overlap_text = format!("{base}paths:\n  docs: notes\n  issues: notes/board\n");
+    let findings = config::validate_text(&vault, &overlap_text, &annotations());
+    let overlap = findings
+        .iter()
+        .find(|finding| finding.contains("overlap"))
+        .unwrap_or_else(|| panic!("overlap is reported: {findings:?}"));
+    assert!(overlap.contains("paths.docs (notes)"), "{overlap}");
+    assert!(overlap.contains("paths.issues (notes/board)"), "{overlap}");
+    assert!(
+        !overlap.contains(&root.display().to_string()),
+        "overlap names vault-relative roots: {overlap}"
+    );
+
+    let same_text = format!("{base}paths:\n  docs: notes\n  issues: notes\n");
+    let findings = config::validate_text(&vault, &same_text, &annotations());
+    let same = findings
+        .iter()
+        .find(|finding| finding.contains("same directory"))
+        .unwrap_or_else(|| panic!("same-dir is reported: {findings:?}"));
+    assert!(same.contains("same directory (notes)"), "{same}");
+    assert!(
+        !same.contains(&root.display().to_string()),
+        "same-dir names the vault-relative root: {same}"
+    );
+
+    let root_text = format!("{base}paths:\n  docs: .\n");
+    let findings = config::validate_text(&vault, &root_text, &annotations());
+    let root_finding = findings
+        .iter()
+        .find(|finding| finding.contains("resolves to the vault root"))
+        .unwrap_or_else(|| panic!("root-equals is reported: {findings:?}"));
+    assert!(
+        root_finding.contains(&root.display().to_string()),
+        "the root-equals rejection names the absolute root: {root_finding}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn managed_path_findings_name_the_resolved_symlink_target_vault_relative() {
+    let root = temp_vault("check-symlink");
+    fs::write(root.join("real.md"), "# Real\n").unwrap();
+    std::os::unix::fs::symlink(root.join("real.md"), root.join("README.md")).unwrap();
+    append_config(&root, "managed_paths:\n  README.md: raw\n");
+    let vault = Vault::discover(&root).unwrap();
+    let findings = config::managed_path_findings(&vault);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].rule, "MANAGED-SYMLINK");
+    let rendered = findings[0].to_string();
+    assert!(rendered.contains("resolving to real.md"), "{rendered}");
+    assert!(
+        !rendered.contains(&root.display().to_string()),
+        "the resolved path is vault-relative: {rendered}"
+    );
+    fs::remove_dir_all(&root).ok();
+}

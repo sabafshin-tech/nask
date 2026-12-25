@@ -923,29 +923,28 @@ pub(crate) fn content_roots_error(root: &Path, docs: &Path, issues: &Path) -> Op
     let root_form = comparison_form(root);
     let docs_form = comparison_form(docs);
     let issues_form = comparison_form(issues);
+    let docs_display = crate::graph::vault_relative_from_root(root, docs);
+    let issues_display = crate::graph::vault_relative_from_root(root, issues);
     if docs_form == root_form {
         return Some(format!(
             "paths.docs resolves to the vault root ({}): docs must be a dedicated directory — remove the key or point it at a subdirectory (e.g. docs)",
-            docs.display()
+            root.display()
         ));
     }
     if issues_form == root_form {
         return Some(format!(
             "paths.issues resolves to the vault root ({}): issues must be a dedicated directory — remove the key or point it at a subdirectory (e.g. issues)",
-            issues.display()
+            root.display()
         ));
     }
     if docs_form == issues_form {
         return Some(format!(
-            "paths.docs and paths.issues resolve to the same directory ({}): they must be distinct trees",
-            docs.display()
+            "paths.docs and paths.issues resolve to the same directory ({docs_display}): they must be distinct trees"
         ));
     }
     if docs_form.starts_with(&issues_form) || issues_form.starts_with(&docs_form) {
         return Some(format!(
-            "paths.docs ({}) and paths.issues ({}) overlap: content roots must not nest — a file would be scanned and counted as both a doc and an issue",
-            docs.display(),
-            issues.display()
+            "paths.docs ({docs_display}) and paths.issues ({issues_display}) overlap: content roots must not nest — a file would be scanned and counted as both a doc and an issue"
         ));
     }
     None

@@ -13991,7 +13991,7 @@ fn create_doc_for_resolution(dir: &std::path::Path, title: &str) -> (std::path::
         "doc create {title:?}: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let path = std::path::PathBuf::from(created_line(&out.stdout));
+    let path = dir.join(created_line(&out.stdout));
     let text = fs::read_to_string(&path).unwrap();
     let id = text
         .lines()
@@ -14086,6 +14086,16 @@ fn duplicate_stems_fail_loudly_on_every_doc_surface() {
     fs::create_dir_all(dir.join("docs/sub")).unwrap();
     let moved = dir.join("docs/sub/alpha-note.md");
     fs::rename(&second, &moved).unwrap();
+    let first_rel = first
+        .strip_prefix(&dir)
+        .unwrap()
+        .to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    let moved_rel = moved
+        .strip_prefix(&dir)
+        .unwrap()
+        .to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/");
 
     let surfaces: Vec<Vec<&str>> = vec![
         vec!["read", "alpha-note"],
@@ -14124,8 +14134,7 @@ fn duplicate_stems_fail_loudly_on_every_doc_surface() {
             args.join(" ")
         );
         assert!(
-            stderr.contains(&first.display().to_string())
-                && stderr.contains(&moved.display().to_string()),
+            stderr.contains(&first_rel) && stderr.contains(&moved_rel),
             "`nask {}` must name both candidates: {stderr}",
             args.join(" ")
         );
@@ -20627,14 +20636,17 @@ fn doc_category_set_reports_the_moved_document_unresolved_with_the_exact_notice(
         stdout.contains("files: 0 resolved, 1 unresolved"),
         "the moved document is counted once, downwards: {stdout}"
     );
-    let expected = format!(
-        "the move committed: the document is at {}; these files still carry a reference the move \
-         could not rewrite: docs/research/projects/forward-note.md",
-        landed.display()
+    let expected = "the move committed: the document is at \
+                    docs/research/projects/forward-note.md; these files still carry a \
+                    reference the move could not rewrite: \
+                    docs/research/projects/forward-note.md";
+    assert!(
+        stderr.contains(expected),
+        "the notice is exact and direction-neutral: {stderr}"
     );
     assert!(
-        stderr.contains(&expected),
-        "the notice is exact and direction-neutral: {stderr}"
+        !stderr.contains(&landed.display().to_string()),
+        "the notice names no absolute path: {stderr}"
     );
     let text = fs::read_to_string(&landed).unwrap();
     assert!(
@@ -24261,7 +24273,7 @@ fn doc_section_delete_history_and_comments_rejected_doc_untouched() {
         "create: {}",
         String::from_utf8_lossy(&create.stderr)
     );
-    let doc_path = std::path::PathBuf::from(created_line(&create.stdout));
+    let doc_path = dir.join(created_line(&create.stdout));
     let doc_id = doc_path
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -24362,7 +24374,7 @@ fn doc_codeblock_remove_and_edit_reject_the_comments_block() {
         "create: {}",
         String::from_utf8_lossy(&create.stderr)
     );
-    let doc_path = std::path::PathBuf::from(created_line(&create.stdout));
+    let doc_path = dir.join(created_line(&create.stdout));
     let doc_id = doc_path
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -31442,7 +31454,7 @@ fn doc_import_registers_an_out_of_root_file_and_reports_the_route() {
     let (ok, shown, stderr) = run_in(&dir, &["doc", "show", "README.md", "--json"]);
     assert!(ok, "doc show: {stderr}");
     let parsed: serde_json::Value = serde_json::from_str(&shown).unwrap();
-    assert_eq!(parsed["path"], dir.join("README.md").display().to_string());
+    assert_eq!(parsed["path"], "README.md");
     assert_eq!(parsed["doc_type"], "raw");
     assert_eq!(parsed["source"], "register");
     let (ok, listed, stderr) = run_in(&dir, &["doc", "list", "--json"]);
@@ -33149,8 +33161,8 @@ fn c16b_a_category_move_on_a_missing_source_answers_the_typed_not_found() {
 fn declared_placement_is_visible_and_steers_create() {
     let dir = temp_dir("declared-placement");
     init_ok(&dir);
-    // `doc create` prints the created file's absolute path.
-    let created_path = |relative: &str| dir.join(relative).display().to_string();
+    // `doc create` prints the created file's vault-relative path.
+    let created_path = |relative: &str| relative.to_string();
 
     // The built-in family is the row's default, visible before the key is
     // declared in the file.
@@ -34280,5 +34292,535 @@ fn doc_section_read_without_path_still_prints_the_whole_document() {
         stdout.contains("body-text"),
         "path-free section read prints the whole document: {stdout}"
     );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// Assert that no string inside a CLI JSON payload carries the vault root
+/// path; the vault-root fields (`root`) stay absolute and are checked
+/// separately.
+fn assert_no_vault_root_in_cli_json(
+    value: &serde_json::Value,
+    root: &std::path::Path,
+    context: &str,
+) {
+    fn walk(value: &serde_json::Value, root: &str, context: &str, key: Option<&str>) {
+        match value {
+            serde_json::Value::String(text) => {
+                assert!(
+                    !text.contains(root),
+                    "{context}: result field {key:?} leaks the absolute vault root: {text}"
+                );
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    walk(item, root, context, key);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                for (child_key, child) in map {
+                    walk(child, root, context, Some(child_key.as_str()));
+                }
+            }
+            _ => {}
+        }
+    }
+    let root_text = root.to_string_lossy().replace('\\', "/");
+    if let serde_json::Value::Object(map) = value {
+        for (key, child) in map {
+            if key == "root" {
+                assert_eq!(
+                    child.as_str(),
+                    Some(root_text.as_str()),
+                    "{context}: the root field stays absolute"
+                );
+            } else if key != "env" {
+                walk(child, &root_text, context, Some(key.as_str()));
+            }
+        }
+    } else {
+        walk(value, &root_text, context, None);
+    }
+}
+
+#[test]
+fn cli_result_target_paths_are_vault_relative_across_the_surface() {
+    let dir = temp_dir("vault-relative-paths");
+    init_ok(&dir);
+    let root_text = dir.to_string_lossy().replace('\\', "/");
+
+    // Doc create human output prints the vault-relative path.
+    let (ok, created_out, stderr) = run_in(
+        &dir,
+        &[
+            "doc",
+            "create",
+            "--type",
+            "doc",
+            "--title",
+            "Sample",
+            "--path",
+            "docs/sample.md",
+        ],
+    );
+    assert!(ok, "doc create: {stderr}");
+    assert_eq!(
+        created_out.lines().next(),
+        Some("docs/sample.md"),
+        "{created_out}"
+    );
+    assert!(!created_out.contains(&root_text), "{created_out}");
+
+    for (doc_type, title, path) in [
+        ("doc", "Rename me", "docs/rename-me.md"),
+        ("doc", "Delete me", "docs/delete-me.md"),
+        ("doc", "Restore me", "docs/restore-me.md"),
+    ] {
+        let (ok, _, stderr) = run_in(
+            &dir,
+            &[
+                "doc", "create", "--type", doc_type, "--title", title, "--path", path,
+            ],
+        );
+        assert!(ok, "create {title}: {stderr}");
+    }
+    let (ok, _, stderr) = run_in(
+        &dir,
+        &[
+            "doc",
+            "create",
+            "--type",
+            "research-note",
+            "--title",
+            "Move me",
+            "--category",
+            "projects",
+        ],
+    );
+    assert!(ok, "create research note: {stderr}");
+    let (ok, token, stderr) = run_in(&dir, &["read", "docs/restore-me.md", "--mode", "version"]);
+    assert!(ok, "version: {stderr}");
+    let (ok, _, stderr) = run_in(
+        &dir,
+        &[
+            "doc",
+            "delete",
+            "docs/restore-me.md",
+            "--expect-version",
+            token.trim(),
+        ],
+    );
+    assert!(ok, "trash restore fixture: {stderr}");
+    fs::write(
+        dir.join("docs/foreign.md"),
+        "# Foreign\n\nPlain markdown.\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("docs/unimported.md"),
+        "# Unimported\n\nNo frontmatter.\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("docs/broken.md"),
+        "---\nid: [unterminated\n---\n\n# Broken\n",
+    )
+    .unwrap();
+
+    // read JSON views.
+    for args in [
+        vec!["read", "docs/sample.md", "--json"],
+        vec!["read", "docs/sample.md", "--mode", "map", "--json"],
+        vec![
+            "read",
+            "docs/sample.md",
+            "--mode",
+            "slice",
+            "--range",
+            "1",
+            "3",
+            "--json",
+        ],
+        vec!["read", "docs/sample.md", "--mode", "integrity", "--json"],
+    ] {
+        let out = nask().current_dir(&dir).args(&args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let json = parse_json(&out);
+        assert_no_vault_root_in_cli_json(&json, &dir, &format!("{args:?}"));
+        assert_eq!(json["path"], "docs/sample.md", "{args:?}: {json}");
+    }
+
+    // doc list JSON: summary, unimported and error rows.
+    let out = nask()
+        .current_dir(&dir)
+        .args(["doc", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let listed = parse_json(&out);
+    assert_no_vault_root_in_cli_json(&listed, &dir, "doc list --json");
+    assert!(
+        listed["docs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|doc| doc["path"]
+                .as_str()
+                .is_some_and(|path| !path.starts_with('/'))),
+        "{listed}"
+    );
+    assert_eq!(listed["errors"][0]["path"], "docs/broken.md");
+
+    // doc show JSON: DocDetail.path.
+    let out = nask()
+        .current_dir(&dir)
+        .args(["doc", "show", "docs/sample.md", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let shown = parse_json(&out);
+    assert_no_vault_root_in_cli_json(&shown, &dir, "doc show --json");
+    assert_eq!(shown["path"], "docs/sample.md");
+
+    // Import human output.
+    let (ok, import_out, stderr) = run_in(&dir, &["doc", "import", "docs/foreign.md"]);
+    assert!(ok, "doc import: {stderr}");
+    assert!(
+        import_out.contains("docs/knowledge/foreign.md"),
+        "{import_out}"
+    );
+    assert!(!import_out.contains(&root_text), "{import_out}");
+
+    // Rename human output.
+    let (ok, token, stderr) = run_in(&dir, &["read", "docs/rename-me.md", "--mode", "version"]);
+    assert!(ok, "version: {stderr}");
+    let (ok, rename_out, stderr) = run_in(
+        &dir,
+        &[
+            "doc",
+            "rename",
+            "docs/rename-me.md",
+            "--new-stem",
+            "renamed-me",
+            "--expect-version",
+            token.trim(),
+        ],
+    );
+    assert!(ok, "doc rename: {stderr}");
+    assert!(
+        rename_out.contains("renamed -> docs/knowledge/renamed-me.md"),
+        "{rename_out}"
+    );
+    assert!(!rename_out.contains(&root_text), "{rename_out}");
+
+    // Category move human output.
+    let (ok, token, stderr) = run_in(
+        &dir,
+        &[
+            "read",
+            "docs/research/projects/move-me.md",
+            "--mode",
+            "version",
+        ],
+    );
+    assert!(ok, "version: {stderr}");
+    let (ok, move_out, stderr) = run_in(
+        &dir,
+        &[
+            "doc",
+            "category",
+            "set",
+            "docs/research/projects/move-me.md",
+            "tooling",
+            "--expect-version",
+            token.trim(),
+        ],
+    );
+    assert!(ok, "category set: {stderr}");
+    assert!(
+        move_out.contains(
+            "moved docs/research/projects/move-me.md -> docs/research/tooling/move-me.md"
+        ),
+        "{move_out}"
+    );
+    assert!(!move_out.contains(&root_text), "{move_out}");
+
+    // Delete and restore JSON + human output.
+    let (ok, token, stderr) = run_in(&dir, &["read", "docs/delete-me.md", "--mode", "version"]);
+    assert!(ok, "version: {stderr}");
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "delete",
+            "docs/delete-me.md",
+            "--expect-version",
+            token.trim(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let deleted = parse_json(&out);
+    assert_no_vault_root_in_cli_json(&deleted, &dir, "delete --json");
+    assert_eq!(deleted["location"], "docs/.trash/delete-me.md");
+    let (ok, restore_out, stderr) = run_in(&dir, &["restore", "delete-me"]);
+    assert!(ok, "restore: {stderr}");
+    assert!(restore_out.contains("docs/delete-me.md"), "{restore_out}");
+    assert!(!restore_out.contains(&root_text), "{restore_out}");
+
+    // Issue surface: no absolute vault path in the listing or show JSON.
+    let out = nask()
+        .current_dir(&dir)
+        .args(["issue", "create", "--title", "Archived CLI issue", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let issue = parse_json(&out);
+    assert_no_vault_root_in_cli_json(&issue, &dir, "issue create --json");
+    let issue_id = issue["id"].as_str().expect("issue id").to_string();
+    let (ok, token, stderr) = run_in(&dir, &["read", &issue_id, "--mode", "version"]);
+    assert!(ok, "version: {stderr}");
+    let (ok, _, stderr) = run_in(
+        &dir,
+        &[
+            "issue",
+            "update",
+            &issue_id,
+            "--status",
+            "in_progress",
+            "--expect-version",
+            token.trim(),
+        ],
+    );
+    assert!(ok, "issue update in_progress: {stderr}");
+    let (ok, token, stderr) = run_in(&dir, &["read", &issue_id, "--mode", "version"]);
+    assert!(ok, "version: {stderr}");
+    let (ok, _, stderr) = run_in(
+        &dir,
+        &[
+            "issue",
+            "update",
+            &issue_id,
+            "--status",
+            "closed",
+            "--expect-version",
+            token.trim(),
+        ],
+    );
+    assert!(ok, "issue update closed: {stderr}");
+    let (ok, _, stderr) = run_in(&dir, &["issue", "archive", &issue_id]);
+    assert!(ok, "issue archive: {stderr}");
+    let out = nask()
+        .current_dir(&dir)
+        .args(["issue", "show", &issue_id, "--json"])
+        .output()
+        .unwrap();
+    if out.status.success() {
+        let shown_issue = parse_json(&out);
+        assert_no_vault_root_in_cli_json(&shown_issue, &dir, "issue show --json");
+    }
+
+    // Archive log and hydrate paths.
+    let out = nask()
+        .current_dir(&dir)
+        .args(["vault", "archive", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let archive_list = parse_json(&out);
+    assert_no_vault_root_in_cli_json(&archive_list, &dir, "archive list --json");
+    assert_eq!(
+        archive_list["rows"][0]["log"],
+        "issues/.archive/closed.jsonl"
+    );
+
+    let out = nask()
+        .current_dir(&dir)
+        .args(["vault", "archive", "list", "--summary", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let archive_summary = parse_json(&out);
+    assert_no_vault_root_in_cli_json(&archive_summary, &dir, "archive summary --json");
+    assert_eq!(
+        archive_summary["logs"][0]["path"],
+        "issues/.archive/closed.jsonl"
+    );
+
+    let out = nask()
+        .current_dir(&dir)
+        .args(["vault", "archive", "inspect", &issue_id, "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let inspected = parse_json(&out);
+    assert_no_vault_root_in_cli_json(&inspected, &dir, "archive inspect --json");
+    assert_eq!(inspected["lines"][0]["log"], "issues/.archive/closed.jsonl");
+
+    let out = nask()
+        .current_dir(&dir)
+        .args(["vault", "archive", "verify", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let verified = parse_json(&out);
+    assert_no_vault_root_in_cli_json(&verified, &dir, "archive verify --json");
+    assert_eq!(verified["logs"][0]["path"], "issues/.archive/closed.jsonl");
+
+    let out = nask()
+        .current_dir(&dir)
+        .args(["vault", "archive", "hydrate", &issue_id, "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let hydrated = parse_json(&out);
+    assert_no_vault_root_in_cli_json(&hydrated, &dir, "archive hydrate --json");
+    assert_eq!(
+        hydrated["hydrated"][0]["path"],
+        format!("issues/closed/{issue_id}-archived-cli-issue.md")
+    );
+
+    let out = nask()
+        .current_dir(&dir)
+        .args(["vault", "archive", "inspect", &issue_id, "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let shadowed = parse_json(&out);
+    assert_no_vault_root_in_cli_json(&shadowed, &dir, "archive inspect shadowed --json");
+    assert_eq!(
+        shadowed["live_path"],
+        format!("issues/closed/{issue_id}-archived-cli-issue.md")
+    );
+
+    // Reindex skipped paths.
+    let out = nask()
+        .current_dir(&dir)
+        .args(["vault", "index", "rebuild", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let reindexed = parse_json(&out);
+    assert_no_vault_root_in_cli_json(&reindexed, &dir, "reindex --json");
+    assert_eq!(reindexed["skipped"][0], "docs/broken.md");
+
+    // Config infra paths: vault-relative file, absolute root.
+    let out = nask()
+        .current_dir(&dir)
+        .args(["config", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let config_list = parse_json(&out);
+    assert_no_vault_root_in_cli_json(&config_list, &dir, "config list --json");
+    assert_eq!(config_list["file"], ".nask/nask.yaml");
+    let out = nask()
+        .current_dir(&dir)
+        .args(["config", "where", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let config_where = parse_json(&out);
+    assert_no_vault_root_in_cli_json(&config_where, &dir, "config where --json");
+    assert_eq!(config_where["file"], ".nask/nask.yaml");
+    let out = nask()
+        .current_dir(&dir)
+        .args(["config", "check", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let config_check = parse_json(&out);
+    assert_no_vault_root_in_cli_json(&config_check, &dir, "config check --json");
+    assert_eq!(config_check["file"], ".nask/nask.yaml");
+    let config_version = config_list["version"].as_str().expect("config version");
+    let out = nask()
+        .current_dir(&dir)
+        .args([
+            "config",
+            "set",
+            "index.auto",
+            "false",
+            "--expect-version",
+            config_version,
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let config_set = parse_json(&out);
+    assert_no_vault_root_in_cli_json(&config_set, &dir, "config set --json");
+    assert_eq!(config_set["path"], ".nask/nask.yaml");
+
+    // Vault info keeps the absolute root in human output.
+    let (ok, info_out, stderr) = run_in(&dir, &["vault", "info"]);
+    assert!(ok, "vault info: {stderr}");
+    assert!(
+        info_out.contains(&format!("root: {root_text}")),
+        "vault info root stays absolute: {info_out}"
+    );
+
     fs::remove_dir_all(&dir).ok();
 }

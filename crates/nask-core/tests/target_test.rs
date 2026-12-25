@@ -1849,8 +1849,8 @@ fn a_registered_imported_doc_carries_no_identifier() {
     assert_eq!(snapshot.identifier(), None);
     assert_eq!(
         snapshot.recovery_target(),
-        snapshot.path().display().to_string(),
-        "the recovery target of a registered file is its path, never an empty id"
+        "README.md",
+        "the recovery target of a registered file is its vault-relative path, never an empty id"
     );
 
     fs::remove_dir_all(&vault.root).ok();

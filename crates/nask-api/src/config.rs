@@ -8,6 +8,10 @@
 //! same values as `structuredContent`, so field names match by
 //! construction (parity by construction).
 
+use std::path::Path;
+
+use nask_core::graph::vault_relative_path;
+use nask_core::vault::Vault;
 use serde::Serialize;
 
 /// One resolved registry row.
@@ -103,9 +107,9 @@ impl From<&nask_core::config::ConfigGet> for ConfigGetResult {
 /// keys (`unrecognized`).
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct ConfigListResult {
-    /// The vault root.
+    /// Absolute path of the vault root.
     pub root: String,
-    /// The config file path.
+    /// Vault-relative path of the config file.
     pub file: String,
     /// The current config version token.
     pub version: String,
@@ -214,9 +218,9 @@ pub struct ConfigEnvVarDto {
 /// file's current version token.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct ConfigWhereResult {
-    /// The vault root.
+    /// Absolute path of the vault root.
     pub root: String,
-    /// The config file path.
+    /// Vault-relative path of the config file.
     pub file: String,
     /// Whether the config file exists.
     pub exists: bool,
@@ -230,7 +234,7 @@ pub struct ConfigWhereResult {
 /// `config check` result (and the MCP `config` tool's `check` action).
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct ConfigCheckResult {
-    /// The checked file.
+    /// The vault-relative checked file.
     pub file: String,
     /// Whether every loader accepts the file (`findings` is empty).
     pub ok: bool,
@@ -264,12 +268,15 @@ pub struct ConfigSetResult {
     /// The version token after the write (the current token for a
     /// no-op or dry run).
     pub version: String,
-    /// The config file path.
+    /// Vault-relative path of the config file.
     pub path: String,
 }
 
-impl From<&nask_core::config_edit::ConfigWriteResult> for ConfigSetResult {
-    fn from(result: &nask_core::config_edit::ConfigWriteResult) -> Self {
+impl ConfigSetResult {
+    /// Map one config write result to the wire shape, projecting its path
+    /// vault-relative.
+    #[must_use]
+    pub fn from_write(vault: &Vault, result: &nask_core::config_edit::ConfigWriteResult) -> Self {
         Self {
             key: result.key.clone(),
             op: result.op.clone(),
@@ -278,7 +285,7 @@ impl From<&nask_core::config_edit::ConfigWriteResult> for ConfigSetResult {
             old: result.old.clone(),
             new: result.new.clone(),
             version: result.version.clone(),
-            path: result.path.clone(),
+            path: vault_relative_path(vault, Path::new(&result.path)),
         }
     }
 }
@@ -326,11 +333,14 @@ impl From<&nask_core::config::EffectiveConfig> for ConfigEffectiveResult {
     }
 }
 
-impl From<&nask_core::config::ConfigWhere> for ConfigWhereResult {
-    fn from(where_is: &nask_core::config::ConfigWhere) -> Self {
+impl ConfigWhereResult {
+    /// Map a config discovery view to the wire shape, keeping the vault
+    /// root absolute and projecting the config file vault-relative.
+    #[must_use]
+    pub fn from_view(vault: &Vault, where_is: &nask_core::config::ConfigWhere) -> Self {
         Self {
             root: where_is.root.display().to_string(),
-            file: where_is.file.display().to_string(),
+            file: vault_relative_path(vault, &where_is.file),
             exists: where_is.exists,
             env: where_is
                 .env
@@ -345,21 +355,27 @@ impl From<&nask_core::config::ConfigWhere> for ConfigWhereResult {
     }
 }
 
-impl From<&nask_core::config::ConfigCheck> for ConfigCheckResult {
-    fn from(check: &nask_core::config::ConfigCheck) -> Self {
+impl ConfigCheckResult {
+    /// Map a config check result to the wire shape, projecting its file
+    /// path vault-relative.
+    #[must_use]
+    pub fn from_check(vault: &Vault, check: &nask_core::config::ConfigCheck) -> Self {
         Self {
-            file: check.file.display().to_string(),
+            file: vault_relative_path(vault, &check.file),
             ok: check.findings.is_empty(),
             findings: check.findings.clone(),
         }
     }
 }
 
-impl From<&nask_core::config::ConfigList> for ConfigListResult {
-    fn from(list: &nask_core::config::ConfigList) -> Self {
+impl ConfigListResult {
+    /// Map a config listing to the wire shape, keeping the vault root
+    /// absolute and projecting the config file vault-relative.
+    #[must_use]
+    pub fn from_list(vault: &Vault, list: &nask_core::config::ConfigList) -> Self {
         Self {
             root: list.root.display().to_string(),
-            file: list.file.display().to_string(),
+            file: vault_relative_path(vault, &list.file),
             version: list.version.clone(),
             entries: list.entries.iter().map(ConfigEntryDto::from).collect(),
             unrecognized: list.unrecognized.clone(),

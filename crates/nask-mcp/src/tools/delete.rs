@@ -82,7 +82,7 @@ impl NaskServer {
                 (
                     id.clone().unwrap_or_else(|| args.target.clone()),
                     "doc".to_string(),
-                    destination.display().to_string(),
+                    nask_core::graph::vault_relative_path(&self.vault, &destination),
                 )
             }
             target::Target::LiveIssue { id, .. } => {
@@ -95,7 +95,7 @@ impl NaskServer {
                 (
                     id.clone(),
                     "issue".to_string(),
-                    destination.display().to_string(),
+                    nask_core::graph::vault_relative_path(&self.vault, &destination),
                 )
             }
             other => {
@@ -139,7 +139,7 @@ impl NaskServer {
                     id,
                     kind: "doc".to_string(),
                     action: "restore".to_string(),
-                    location: path.display().to_string(),
+                    location: nask_core::graph::vault_relative_path(&self.vault, &path),
                 }));
             }
             // Both a doc-side miss and a doc-side register clause leave the
@@ -161,7 +161,7 @@ impl NaskServer {
                             id,
                             kind: "issue".to_string(),
                             action: "restore".to_string(),
-                            location: path.display().to_string(),
+                            location: nask_core::graph::vault_relative_path(&self.vault, &path),
                         }))
                     }
                     // A register clause from the issue stage is that stage's

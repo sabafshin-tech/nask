@@ -467,7 +467,11 @@ fn concurrent_renames_to_one_stem_leave_one_winner() {
     );
     match losses[0] {
         DocError::Exists(path) => {
-            assert_eq!(path, &destination, "the refusal names the occupied path");
+            assert_eq!(
+                path.as_str(),
+                nask_core::graph::vault_relative_path(&vault, &destination),
+                "the refusal names the occupied path"
+            );
         }
         other => panic!("expected a loud Exists, got {other:?}"),
     }
@@ -570,7 +574,11 @@ fn rename_and_create_landing_the_same_stem_agree() {
     {
         match error {
             DocError::Exists(path) => {
-                assert_eq!(path, &target, "the refusal names the contested path");
+                assert_eq!(
+                    path.as_str(),
+                    nask_core::graph::vault_relative_path(&vault, &target),
+                    "the refusal names the contested path"
+                );
             }
             other => panic!("expected a loud Exists, got {other:?}"),
         }
@@ -1762,7 +1770,9 @@ fn category_set_target_exists_errors() {
     .unwrap();
 
     match doc::set_doc_category(&vault, &note_id, "two") {
-        Err(DocError::Exists(path)) => assert_eq!(path, target),
+        Err(DocError::Exists(path)) => {
+            assert_eq!(path, nask_core::graph::vault_relative_path(&vault, &target));
+        }
         other => panic!("expected Exists, got {other:?}"),
     }
     // The original file is untouched.
@@ -1832,7 +1842,11 @@ fn concurrent_category_moves_into_one_category_keep_one_name() {
     );
     match losses[0] {
         DocError::Exists(path) => {
-            assert_eq!(path, &target, "the refusal names the occupied path");
+            assert_eq!(
+                path.as_str(),
+                nask_core::graph::vault_relative_path(&vault, &target),
+                "the refusal names the occupied path"
+            );
         }
         other => panic!("expected a loud Exists, got {other:?}"),
     }
@@ -4827,7 +4841,7 @@ fn a_protected_span_reference_is_counted_unresolved_by_the_report() {
     );
     assert!(!report.all_resolved, "the report must fail the link check");
     assert!(
-        nask_core::graph::rename_verification_notice(&outcome.path, &report)
+        nask_core::graph::rename_verification_notice(&vault, &outcome.path, &report)
             .is_some_and(|notice| notice.contains("docs/span-only-linker.md")),
         "the notice names the file the caller must look at"
     );
@@ -4899,7 +4913,12 @@ fn a_reference_inside_a_real_managed_comment_is_counted_unresolved() {
     assert_eq!(report.unresolved, vec![linker_rel]);
     assert!(!report.all_resolved, "the report must fail the link check");
     assert!(
-        rename_notice_names(&outcome.path, &report, "docs/knowledge/masked-linker.md",),
+        rename_notice_names(
+            &vault,
+            &outcome.path,
+            &report,
+            "docs/knowledge/masked-linker.md",
+        ),
         "the notice names the file whose comment still points at the old stem"
     );
     fs::remove_dir_all(&vault.root).ok();
@@ -4908,11 +4927,12 @@ fn a_reference_inside_a_real_managed_comment_is_counted_unresolved() {
 /// Whether the verification notice names `path` — a small readability
 /// helper so the fixtures above assert one thing per line.
 fn rename_notice_names(
+    vault: &nask_core::vault::Vault,
     to: &std::path::Path,
     report: &nask_core::graph::RenameReport,
     path: &str,
 ) -> bool {
-    nask_core::graph::rename_verification_notice(to, report)
+    nask_core::graph::rename_verification_notice(vault, to, report)
         .is_some_and(|notice| notice.contains(path))
 }
 
@@ -5448,7 +5468,7 @@ fn the_category_arm_preserves_every_reference_the_move_leaves_valid() {
 
         let report = category_move_report(&vault);
         let to = vault.docs_dir().join("research/projects/span-target.md");
-        let notice = nask_core::graph::move_verification_notice(&to, &report);
+        let notice = nask_core::graph::move_verification_notice(&vault, &to, &report);
         assert_reference_row(&vault, &row, &snapshots, &report, &to, notice);
         fs::remove_dir_all(&vault.root).ok();
     }
@@ -5647,7 +5667,7 @@ fn the_rename_arm_protects_every_reference_the_move_invalidates() {
 
         let report = span_target_report(&vault);
         let to = vault.docs_dir().join("knowledge/span-target2.md");
-        let notice = nask_core::graph::rename_verification_notice(&to, &report);
+        let notice = nask_core::graph::rename_verification_notice(&vault, &to, &report);
         assert_reference_row(&vault, &row, &snapshots, &report, &to, notice);
         assert!(to.is_file(), "{}: the rename landed", row.name);
         assert!(
@@ -12286,12 +12306,13 @@ fn a_moved_body_carries_one_entry_for_a_self_reference_a_forward_link_and_a_prot
     assert_eq!((report.files_resolved, report.files_unresolved), (0, 1));
     assert!(!report.all_resolved, "{report:?}");
     assert_eq!(
-        nask_core::graph::move_verification_notice(&moved, &report),
-        Some(format!(
-            "the move committed: the document is at {}; these files still carry a reference the \
-             move could not rewrite: docs/research/cat-dst/note.md",
-            moved.display()
-        )),
+        nask_core::graph::move_verification_notice(&vault, &moved, &report),
+        Some(
+            "the move committed: the document is at docs/research/cat-dst/note.md; these files \
+             still carry a reference the move could not rewrite: \
+             docs/research/cat-dst/note.md"
+                .to_string()
+        ),
         "the notice is exact and direction-neutral: it may name the moved document itself"
     );
     assert_report_invariant(&report);
@@ -13164,6 +13185,7 @@ fn a_file_holding_a_live_reference_and_a_history_reference_is_named() {
     assert!(!report.all_resolved, "{report:?}");
     assert!(
         nask_core::graph::move_verification_notice(
+            &vault,
             &vault.docs_dir().join("research/cat-dst/note.md"),
             &report
         )
@@ -13963,7 +13985,11 @@ fn c19_the_rename_plan_answers_a_source_vanished_after_the_scan() {
     )
     .expect_err("a source vanished before the plan's read must abort the rename");
     assert!(
-        matches!(&error, DocError::NotFound(path) if path == &note.display().to_string()),
+        matches!(
+            &error,
+            DocError::NotFound(path)
+                if path == &nask_core::graph::vault_relative_path(&vault, &note)
+        ),
         "the vanished source is the doc family's typed not-found: {error:?}"
     );
     assert!(
@@ -14012,7 +14038,11 @@ fn c20_the_category_plan_answers_a_source_vanished_after_the_scan() {
     )
     .expect_err("a source vanished before the plan's read must abort the category move");
     assert!(
-        matches!(&error, DocError::NotFound(path) if path == &note.display().to_string()),
+        matches!(
+            &error,
+            DocError::NotFound(path)
+                if path == &nask_core::graph::vault_relative_path(&vault, &note)
+        ),
         "the vanished source is the doc family's typed not-found: {error:?}"
     );
     assert!(
@@ -14743,7 +14773,11 @@ fn a_planned_import_collision_refuses_with_the_source_untouched_and_reruns_the_s
     let DocError::Exists(named) = error else {
         panic!("the refusal is the destination collision: {error:?}");
     };
-    assert_eq!(named, occupied, "the refusal names the destination");
+    assert_eq!(
+        named,
+        nask_core::graph::vault_relative_path(&vault, &occupied),
+        "the refusal names the destination"
+    );
     assert_eq!(
         fs::read_to_string(&source).unwrap(),
         source_text,
@@ -14767,7 +14801,10 @@ fn a_planned_import_collision_refuses_with_the_source_untouched_and_reruns_the_s
     let DocError::Exists(named) = error else {
         panic!("the re-run refusal is the same class: {error:?}");
     };
-    assert_eq!(named, occupied);
+    assert_eq!(
+        named,
+        nask_core::graph::vault_relative_path(&vault, &occupied)
+    );
     assert_eq!(fs::read_to_string(&source).unwrap(), source_text);
     assert_eq!(fs::read_to_string(&linker).unwrap(), linker_before);
     fs::remove_dir_all(&vault.root).ok();

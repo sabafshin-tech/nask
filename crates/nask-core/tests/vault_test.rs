@@ -1054,6 +1054,10 @@ fn paths_docs_resolving_to_the_vault_root_is_rejected() {
     let message = error.to_string();
     assert!(message.contains("paths.docs"), "{message}");
     assert!(message.contains("vault root"), "{message}");
+    assert!(
+        message.contains(&dir.display().to_string()),
+        "the root-equals rejection names the absolute root: {message}"
+    );
     fs::remove_dir_all(&dir).ok();
 }
 
@@ -1075,6 +1079,10 @@ fn paths_issues_resolving_to_the_vault_root_is_rejected() {
     let message = error.to_string();
     assert!(message.contains("paths.issues"), "{message}");
     assert!(message.contains("vault root"), "{message}");
+    assert!(
+        message.contains(&dir.display().to_string()),
+        "the root-equals rejection names the absolute root: {message}"
+    );
     fs::remove_dir_all(&dir).ok();
 }
 
@@ -1094,7 +1102,11 @@ fn paths_identical_docs_and_issues_roots_are_rejected() {
     let error = Vault::discover(&dir).expect_err("identical roots must be rejected");
     assert!(matches!(error, VaultError::Config(_)), "{error:?}");
     let message = error.to_string();
-    assert!(message.contains("same directory"), "{message}");
+    assert!(message.contains("same directory (issues)"), "{message}");
+    assert!(
+        !message.contains(&dir.display().to_string()),
+        "the shared root is vault-relative: {message}"
+    );
     fs::remove_dir_all(&dir).ok();
 }
 
@@ -1115,6 +1127,12 @@ fn paths_nested_content_roots_are_rejected() {
     assert!(matches!(error, VaultError::Config(_)), "{error:?}");
     let message = error.to_string();
     assert!(message.contains("overlap"), "{message}");
+    assert!(message.contains("paths.docs (notes)"), "{message}");
+    assert!(message.contains("paths.issues (notes/board)"), "{message}");
+    assert!(
+        !message.contains(&dir.display().to_string()),
+        "the nested roots are vault-relative: {message}"
+    );
     fs::remove_dir_all(&dir).ok();
 }
 

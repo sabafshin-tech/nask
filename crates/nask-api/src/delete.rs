@@ -18,7 +18,7 @@ pub struct DeleteRestoreResult {
     pub kind: String,
     /// The action applied: `delete` or `restore`.
     pub action: String,
-    /// The trash path the entity moved to (delete) or the path it moved
-    /// back to (restore).
+    /// The vault-relative trash path the entity moved to (delete) or the
+    /// path it moved back to (restore).
     pub location: String,
 }

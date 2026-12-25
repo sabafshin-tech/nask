@@ -536,7 +536,8 @@ pub enum ArchiveError {
     /// An archive line is not a valid issue record.
     #[error("invalid archive record {path}:{line}: {message}")]
     InvalidRecord {
-        /// Archive file path (for error messages).
+        /// Archive file path (vault-relative on vault-aware surfaces; for
+        /// error messages).
         path: String,
         /// 1-based line number.
         line: usize,
@@ -596,7 +597,8 @@ pub enum ArchiveError {
     LiveFileExists {
         /// The issue id.
         id: String,
-        /// The live markdown path the collision was observed at.
+        /// The live markdown path the collision was observed at,
+        /// vault-root-relative.
         path: String,
     },
     /// The operator hydrate verb was denied by the archive policy
@@ -620,6 +622,31 @@ pub enum ArchiveError {
     /// An index walk failed (delegated).
     #[error("index error: {0}")]
     Index(#[from] crate::index::IndexError),
+}
+
+/// Project an `InvalidRecord` error's log path through the vault's
+/// target-path spelling; other archive errors pass through unchanged.
+fn project_invalid_record(vault: &Vault, error: ArchiveError) -> ArchiveError {
+    match error {
+        ArchiveError::InvalidRecord {
+            path,
+            line,
+            message,
+        } => {
+            let projected = crate::graph::vault_relative_path(vault, Path::new(&path));
+            let message = if projected == path {
+                message
+            } else {
+                message.replace(&path, &projected)
+            };
+            ArchiveError::InvalidRecord {
+                path: projected,
+                line,
+                message,
+            }
+        }
+        other => other,
+    }
 }
 
 /// What a doctor/lint archive finding is about.
@@ -1438,21 +1465,22 @@ fn remove_trash_record_in(vault: &Vault, path: &Path, id: &str) -> Result<(), Ar
         return Ok(());
     }
     let _lock = crate::edit_batch::lock_archive_path(vault, path)?;
-    remove_trash_record_unlocked(path, id)
+    remove_trash_record_unlocked(vault, path, id)
 }
 
 /// The flock-free per-log rewrite of [`remove_trash_record_in`]: the
 /// caller already holds the per-trash-log flock (or uses it under the
 /// single critical section of [`remove_trash_record_checked`]).
-fn remove_trash_record_unlocked(path: &Path, id: &str) -> Result<(), ArchiveError> {
+fn remove_trash_record_unlocked(vault: &Vault, path: &Path, id: &str) -> Result<(), ArchiveError> {
     let text = fs::read_to_string(path)?;
+    let display = crate::graph::vault_relative_path(vault, path);
     let mut kept: Vec<String> = Vec::new();
     let mut changed = false;
     for (idx, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
-        let record = parse_archive_record(&path.display().to_string(), idx + 1, line)?;
+        let record = parse_archive_record(&display, idx + 1, line)?;
         let record_id = match &record {
             ParsedRecord::Snapshot(issue) => &issue.id,
             ParsedRecord::Delta(delta) => &delta.id,
@@ -1501,7 +1529,7 @@ pub fn remove_trash_record_checked(vault: &Vault, expected: &Issue) -> Result<()
             // The effective record is still exactly what we restored:
             // prune it (all lines for the id — the effective state is the
             // resurrected one, older superseded lines are stale).
-            remove_trash_record_unlocked(&path, &expected.id)
+            remove_trash_record_unlocked(vault, &path, &expected.id)
         }
         Some(current) => Err(ArchiveError::StaleVersion {
             target: expected.id.clone(),
@@ -2399,8 +2427,12 @@ fn newest_segment_period(path: &Path) -> Option<String> {
 /// Validate every non-empty line of `text` as an archive record and
 /// collect it with its id and byte cost. A corrupt line is a loud error
 /// (empty lines are tolerated append artifacts).
-fn parse_line_entries<'a>(path: &Path, text: &'a str) -> Result<Vec<LineEntry<'a>>, ArchiveError> {
-    let display = path.display().to_string();
+fn parse_line_entries<'a>(
+    vault: &Vault,
+    path: &Path,
+    text: &'a str,
+) -> Result<Vec<LineEntry<'a>>, ArchiveError> {
+    let display = crate::graph::vault_relative_path(vault, path);
     let mut entries = Vec::new();
     for (idx, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
@@ -2741,7 +2773,7 @@ pub fn seal_log(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(error.into()),
     };
-    let entries = parse_line_entries(path, &text)?;
+    let entries = parse_line_entries(vault, path, &text)?;
     if entries.is_empty() {
         return Ok(SealReport::empty(path, &period));
     }
@@ -2900,7 +2932,7 @@ pub(crate) fn plan_seal_text(
     if bound == 0 {
         return Ok(SealPlan::empty(path, &period, bound));
     }
-    let entries = parse_line_entries(path, text)?;
+    let entries = parse_line_entries(vault, path, text)?;
     if entries.is_empty() {
         return Ok(SealPlan::empty(path, &period, bound));
     }
@@ -3004,10 +3036,9 @@ fn append_line(
 /// the report — and none does. The record is always kept whole; the file is
 /// what breaches the bound, and this says so with both numbers and the
 /// remedy.
-fn over_bound_warning(path: &Path, bytes: u64, bound: u64) -> String {
+fn over_bound_warning(path: &str, bytes: u64, bound: u64) -> String {
     format!(
-        "nask: {} is {bytes} bytes, over the {bound}-byte archive.segment.max_bytes bound; the record was kept whole (nothing was split or dropped). Raise archive.segment.max_bytes (or set it to 0), or seal the log once an ordinal is free",
-        path.display()
+        "nask: {path} is {bytes} bytes, over the {bound}-byte archive.segment.max_bytes bound; the record was kept whole (nothing was split or dropped). Raise archive.segment.max_bytes (or set it to 0), or seal the log once an ordinal is free"
     )
 }
 
@@ -3089,7 +3120,7 @@ fn append_line_impl(
     // Validated JSONL: a corrupt pre-existing line is a loud error, not
     // a silent drop. Both snapshot and delta records validate; empty
     // lines are tolerated (append artifacts).
-    let entries = parse_line_entries(path, &existing)?;
+    let entries = parse_line_entries(vault, path, &existing)?;
     let existing_bytes = entries
         .iter()
         .fold(0u64, |total, entry| total.saturating_add(entry.bytes));
@@ -3146,7 +3177,14 @@ fn append_line_impl(
         // Say it out loud: the report is discarded by every production
         // seam, and a silent permanent violation is worse than the loud
         // refusal the degradation replaced.
-        eprintln!("{}", over_bound_warning(path, final_bytes, bound));
+        eprintln!(
+            "{}",
+            over_bound_warning(
+                &crate::graph::vault_relative_path(vault, path),
+                final_bytes,
+                bound,
+            )
+        );
         let mut record_ids: Vec<String> = entries[keep_from..]
             .iter()
             .map(|entry| entry.id.clone())
@@ -3440,7 +3478,8 @@ fn compact_closed_locked(
     match crate::issue::find_issue_path(vault, id) {
         Ok(path) => {
             let text = fs::read_to_string(&path)?;
-            let issue = crate::issue::parse_issue(&path.display().to_string(), &text)?;
+            let issue =
+                crate::issue::parse_issue(&crate::graph::vault_relative_path(vault, &path), &text)?;
             if issue.status != IssueStatus::Closed {
                 return Err(ArchiveError::NotClosed {
                     id: issue.id,
@@ -3602,7 +3641,7 @@ pub fn hydrate_issues(
                 if !options.force {
                     return Err(ArchiveError::LiveFileExists {
                         id: record.id,
-                        path: path.display().to_string(),
+                        path: crate::graph::vault_relative_path(vault, &path),
                     });
                 }
                 planned.push(record);
@@ -3659,7 +3698,7 @@ fn hydrate_one(vault: &Vault, planned: &Issue, force: bool) -> Result<HydratedIs
         Ok(path) if !force => {
             return Err(ArchiveError::LiveFileExists {
                 id: record.id.clone(),
-                path: path.display().to_string(),
+                path: crate::graph::vault_relative_path(vault, &path),
             });
         }
         Ok(_) | Err(IssueError::NotFound(_)) => {}
@@ -5248,7 +5287,15 @@ pub struct CompactionProjection {
 ///
 /// [`ArchiveError::InvalidRecord`] when any line does not parse (a corrupt
 /// log rejects the chop loudly); [`ArchiveError::Io`] on filesystem errors.
-pub fn project_compaction_in_log(log: &ClosedLog) -> Result<CompactionProjection, ArchiveError> {
+pub fn project_compaction_in_log(
+    vault: &Vault,
+    log: &ClosedLog,
+) -> Result<CompactionProjection, ArchiveError> {
+    project_compaction_in_log_inner(log).map_err(|error| project_invalid_record(vault, error))
+}
+
+/// [`project_compaction_in_log`] without the vault-path error projection.
+fn project_compaction_in_log_inner(log: &ClosedLog) -> Result<CompactionProjection, ArchiveError> {
     let index = LogIndex::walk(log)?;
     let current = log.current();
     let mut plans = Vec::new();
@@ -5302,6 +5349,14 @@ pub fn project_compaction_in_log(log: &ClosedLog) -> Result<CompactionProjection
 /// [`ArchiveError::InvalidRecord`] when any line does not parse;
 /// [`ArchiveError::Io`] on filesystem errors.
 pub fn compact_closed_log(
+    vault: &Vault,
+    log: &ClosedLog,
+) -> Result<Vec<CompactReport>, ArchiveError> {
+    compact_closed_log_inner(vault, log).map_err(|error| project_invalid_record(vault, error))
+}
+
+/// [`compact_closed_log`] without the vault-path error projection.
+fn compact_closed_log_inner(
     vault: &Vault,
     log: &ClosedLog,
 ) -> Result<Vec<CompactReport>, ArchiveError> {
@@ -5572,7 +5627,7 @@ mod rotation_read_stability {
     /// multi-line source string can leave behind.
     #[test]
     fn the_over_bound_warning_is_one_clean_line() {
-        let message = over_bound_warning(Path::new("issues/.archive/closed.jsonl"), 5463, 4096);
+        let message = over_bound_warning("issues/.archive/closed.jsonl", 5463, 4096);
         assert!(!message.contains("  "), "{message:?}");
         assert!(!message.contains('\n'), "{message:?}");
         assert!(message.contains("5463"), "{message}");

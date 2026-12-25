@@ -8,10 +8,14 @@
 //! the wire shapes both frontends serialize: the CLI's `--json` output and
 //! the MCP tool's structured content, so the two faces cannot drift.
 
+use std::path::Path;
+
 use nask_core::archive::{
     ArchiveInspectReport, ArchiveLineKind, ArchiveLogStats, ArchiveVerifyReport, ArchivedRecordRow,
     HydrateReport,
 };
+use nask_core::graph::vault_relative_path;
+use nask_core::vault::Vault;
 use serde::Serialize;
 
 /// `skip_serializing_if` helper: a zero ratio is the default.
@@ -28,8 +32,8 @@ const fn is_zero_ratio(value: &f64) -> bool {
 pub struct ArchiveHydratedIssue {
     /// The issue id.
     pub id: String,
-    /// The markdown file written (for a dry run: the path that would be
-    /// written).
+    /// The vault-relative markdown file written (for a dry run: the path
+    /// that would be written).
     pub path: String,
     /// The record's stored status (hydrate never changes it).
     pub status: String,
@@ -60,14 +64,14 @@ pub struct ArchiveHydrateResult {
 impl ArchiveHydrateResult {
     /// Map a core hydrate report to the wire shape.
     #[must_use]
-    pub fn from_report(report: &HydrateReport) -> Self {
+    pub fn from_report(vault: &Vault, report: &HydrateReport) -> Self {
         Self {
             hydrated: report
                 .hydrated
                 .iter()
                 .map(|row| ArchiveHydratedIssue {
                     id: row.id.clone(),
-                    path: row.path.display().to_string(),
+                    path: vault_relative_path(vault, &row.path),
                     status: row.status.to_string(),
                     version: row.version.clone(),
                 })
@@ -92,7 +96,7 @@ pub struct ArchiveListRow {
     pub project: Option<String>,
     /// The effective `updated_at` (the fold's).
     pub updated_at: String,
-    /// The carrying closed log.
+    /// The carrying closed log, vault-relative.
     pub log: String,
     /// Snapshot lines for the id in the carrying log (including
     /// superseded ones); omitted when zero.
@@ -119,7 +123,7 @@ pub struct ArchiveListResult {
 impl ArchiveListResult {
     /// Map a page of core rows to the wire shape.
     #[must_use]
-    pub fn from_rows(rows: &[ArchivedRecordRow], total: usize) -> Self {
+    pub fn from_rows(vault: &Vault, rows: &[ArchivedRecordRow], total: usize) -> Self {
         Self {
             total,
             rows: rows
@@ -130,7 +134,7 @@ impl ArchiveListResult {
                     status: row.status.to_string(),
                     project: row.project.clone(),
                     updated_at: row.updated_at.clone(),
-                    log: row.log.clone(),
+                    log: vault_relative_path(vault, Path::new(&row.log)),
                     snapshots: row.snapshots,
                     deltas: row.deltas,
                     shadowed: row.shadowed,
@@ -143,7 +147,7 @@ impl ArchiveListResult {
 /// Per-log statistics row (`vault archive list --summary` and `verify`).
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct ArchiveLogStatsResult {
-    /// The log path.
+    /// The vault-relative log path.
     pub path: String,
     /// Non-empty record lines.
     pub lines: usize,
@@ -174,9 +178,9 @@ pub struct ArchiveLogStatsResult {
 impl ArchiveLogStatsResult {
     /// Map one core stats row to the wire shape.
     #[must_use]
-    pub fn from_stats(stats: &ArchiveLogStats) -> Self {
+    pub fn from_stats(vault: &Vault, stats: &ArchiveLogStats) -> Self {
         Self {
-            path: stats.path.clone(),
+            path: vault_relative_path(vault, Path::new(&stats.path)),
             lines: stats.lines,
             bytes: stats.bytes,
             ids: stats.ids,
@@ -200,11 +204,11 @@ pub struct ArchiveSummaryResult {
 impl ArchiveSummaryResult {
     /// Map core stats rows to the wire shape.
     #[must_use]
-    pub fn from_stats(stats: &[ArchiveLogStats]) -> Self {
+    pub fn from_stats(vault: &Vault, stats: &[ArchiveLogStats]) -> Self {
         Self {
             logs: stats
                 .iter()
-                .map(ArchiveLogStatsResult::from_stats)
+                .map(|row| ArchiveLogStatsResult::from_stats(vault, row))
                 .collect(),
         }
     }
@@ -213,7 +217,7 @@ impl ArchiveSummaryResult {
 /// One archive line in an `inspect` report.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct ArchiveRecordLineResult {
-    /// The carrying log.
+    /// The carrying log, vault-relative.
     pub log: String,
     /// 1-based line number in the log.
     pub line: usize,
@@ -244,7 +248,7 @@ pub struct ArchiveInspectResult {
     /// false.
     #[serde(default, skip_serializing_if = "nask_core::warning::is_false")]
     pub shadowed: bool,
-    /// The live markdown path when shadowed.
+    /// The vault-relative live markdown path when shadowed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub live_path: Option<String>,
     /// The linked commits captured on the effective record; omitted when
@@ -256,14 +260,14 @@ pub struct ArchiveInspectResult {
 impl ArchiveInspectResult {
     /// Map a core inspect report to the wire shape.
     #[must_use]
-    pub fn from_report(report: &ArchiveInspectReport) -> Self {
+    pub fn from_report(vault: &Vault, report: &ArchiveInspectReport) -> Self {
         Self {
             id: report.id.clone(),
             lines: report
                 .lines
                 .iter()
                 .map(|line| ArchiveRecordLineResult {
-                    log: line.log.clone(),
+                    log: vault_relative_path(vault, Path::new(&line.log)),
                     line: line.line,
                     kind: match line.kind {
                         ArchiveLineKind::V2Snapshot => "v2_snapshot",
@@ -281,7 +285,7 @@ impl ArchiveInspectResult {
             live_path: report
                 .live_path
                 .as_ref()
-                .map(|path| path.display().to_string()),
+                .map(|path| vault_relative_path(vault, path)),
             linked_commits: report.linked_commits.clone(),
         }
     }
@@ -290,7 +294,7 @@ impl ArchiveInspectResult {
 /// One finding row of `vault archive verify`.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct ArchiveVerifyFindingResult {
-    /// The carrying log.
+    /// The carrying log, vault-relative.
     pub log: String,
     /// 1-based line number.
     pub line: usize,
@@ -325,18 +329,18 @@ pub struct ArchiveVerifyResult {
 impl ArchiveVerifyResult {
     /// Map a core verify report to the wire shape.
     #[must_use]
-    pub fn from_report(report: &ArchiveVerifyReport) -> Self {
+    pub fn from_report(vault: &Vault, report: &ArchiveVerifyReport) -> Self {
         Self {
             logs: report
                 .logs
                 .iter()
-                .map(ArchiveLogStatsResult::from_stats)
+                .map(|row| ArchiveLogStatsResult::from_stats(vault, row))
                 .collect(),
             findings: report
                 .findings
                 .iter()
                 .map(|finding| ArchiveVerifyFindingResult {
-                    log: finding.log.clone(),
+                    log: vault_relative_path(vault, Path::new(&finding.log)),
                     line: finding.line,
                     kind: match finding.kind {
                         nask_core::archive::ArchiveVerifyFindingKind::InvalidRecord => {

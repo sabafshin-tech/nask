@@ -109,7 +109,10 @@ fn unified_read_resolves_doc_issue_plain_and_archived_targets() {
         18,
         "default read hides the managed tail and managed frontmatter fields"
     );
-    assert_eq!(read.path, doc_path);
+    assert_eq!(
+        read.path,
+        std::path::PathBuf::from(nask_core::graph::vault_relative_path(&vault, &doc_path))
+    );
 
     // Plain Markdown by path: no identity, no hidden lines.
     let plain = write_doc(&vault, "plain-note", "# Plain\n\nbody\n");
@@ -118,7 +121,10 @@ fn unified_read_resolves_doc_issue_plain_and_archived_targets() {
     assert_eq!(read.target, TargetKind::PlainMarkdown);
     assert_eq!(read.id, None);
     assert_eq!(read.lines.len(), 3, "plain markdown shows everything");
-    assert_eq!(read.path, plain);
+    assert_eq!(
+        read.path,
+        std::path::PathBuf::from(nask_core::graph::vault_relative_path(&vault, &plain))
+    );
 
     // Issue by id.
     let issue = create_issue(&vault, "issue-one");
@@ -6724,7 +6730,7 @@ fn codeblock_add_on_an_issue_still_lands_before_the_managed_tail() {
         },
     )
     .expect("issue read");
-    let text = fs::read_to_string(&read.path).unwrap();
+    let text = fs::read_to_string(vault.root.join(&read.path)).unwrap();
     let block = text.find("plain content").expect("block persisted");
     let comments = text.find("## Comments").expect("comments tail");
     assert!(
@@ -7903,7 +7909,7 @@ fn span_refusals_are_identical_on_a_live_issue_target() {
         },
     )
     .expect("issue read");
-    let before = fs::read_to_string(&read.path).unwrap();
+    let before = fs::read_to_string(vault.root.join(&read.path)).unwrap();
 
     let err = unified::edit_elements(
         &vault,
@@ -7942,7 +7948,7 @@ fn span_refusals_are_identical_on_a_live_issue_target() {
         "{err}"
     );
     assert_eq!(
-        fs::read_to_string(&read.path).unwrap(),
+        fs::read_to_string(vault.root.join(&read.path)).unwrap(),
         before,
         "a refused batch writes zero bytes"
     );
@@ -8078,7 +8084,7 @@ fn issue_comment_add_with_a_heading_body_round_trips() {
         },
     )
     .expect("issue read");
-    let text = fs::read_to_string(&read.path).unwrap();
+    let text = fs::read_to_string(vault.root.join(&read.path)).unwrap();
     assert!(text.contains("Comments (1 entry)"), "{text}");
     assert_eq!(text.matches("## Routing").count(), 1, "{text}");
     let listed = unified::comments(

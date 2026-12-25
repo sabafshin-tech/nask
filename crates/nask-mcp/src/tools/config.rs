@@ -55,7 +55,7 @@ impl NaskServer {
                     ConfigAction::List => {
                         let list = config_core::list(&vault)
                             .map_err(crate::tools::ToolError::rejection)?;
-                        let mut result = ConfigListResult::from(&list);
+                        let mut result = ConfigListResult::from_list(&vault, &list);
                         if args.file_only.unwrap_or(false) {
                             result.entries.retain(|entry| entry.present);
                         }
@@ -81,12 +81,12 @@ impl NaskServer {
                     ConfigAction::Where => {
                         let where_is = config_core::where_is(&vault)
                             .map_err(crate::tools::ToolError::rejection)?;
-                        serde_json::to_value(ConfigWhereResult::from(&where_is))
+                        serde_json::to_value(ConfigWhereResult::from_view(&vault, &where_is))
                     }
                     ConfigAction::Check => {
                         let check = config_core::check(&vault, &annotations)
                             .map_err(crate::tools::ToolError::rejection)?;
-                        serde_json::to_value(ConfigCheckResult::from(&check))
+                        serde_json::to_value(ConfigCheckResult::from_check(&vault, &check))
                     }
                 }
                 .map_err(crate::tools::ToolError::rejection)?;
@@ -137,7 +137,7 @@ impl NaskServer {
             &crate::tool_annotations_from_router(&self.tool_router),
         )
         .map_err(crate::tools::ToolError::rejection)?;
-        Ok(Json(ConfigSetResult::from(&written)))
+        Ok(Json(ConfigSetResult::from_write(&self.vault, &written)))
     }
 }
 

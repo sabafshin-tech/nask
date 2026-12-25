@@ -192,6 +192,10 @@ destination equal to the document's current path is a no-op
 (`changed: false`). Resolution is by exact path, so an unrelated sibling
 with the same stem is untouched.
 
+Result paths reported by the edit, rename, import, archive, delete, and
+restore surfaces are vault-relative `/` paths; see
+[Target paths](../reference/cli.md#target-paths) for the exceptions.
+
 Every reference keeps the identity it already uses: a wikilink naming the
 document by its id is left byte-identical, one naming it by path is
 re-qualified to the new path, and one naming it by stem takes the new

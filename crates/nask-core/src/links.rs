@@ -207,19 +207,11 @@ pub enum LinksError {
     Precondition(#[from] crate::mutation::PreconditionError),
 }
 
-/// The vault-relative path of an absolute path (for link self-checks).
-fn vault_relative(vault: &Vault, path: &Path) -> String {
-    path.strip_prefix(&vault.root)
-        .unwrap_or(path)
-        .display()
-        .to_string()
-}
-
 /// The configured trash-archive display path (vault-relative): deleted
 /// target messages name the REAL archive under custom `paths.issues`
 /// layouts, never the default literal.
 fn trash_archive_display(vault: &Vault) -> String {
-    vault_relative(vault, &archive::trash_archive_path(vault))
+    crate::graph::vault_relative_path(vault, &archive::trash_archive_path(vault))
 }
 
 /// The vault's link-validation context: live node paths, closed-archived
@@ -449,7 +441,7 @@ fn doc_set_string_list(
     expected_version: &str,
 ) -> Result<(), LinksError> {
     let doc = doc::read_doc(vault, id)?;
-    doc::validate_version(&doc, expected_version)?;
+    doc::validate_version(vault, &doc, expected_version)?;
     let text = doc.doc.to_markdown();
     let seq: Vec<Value> = values
         .iter()
@@ -687,7 +679,7 @@ pub fn doc_related_add(
         ));
     }
     let doc = doc::read_doc(vault, id)?;
-    doc::validate_version(&doc, expected_version)?;
+    doc::validate_version(vault, &doc, expected_version)?;
     // The `## Related` section is config-gated (doc_sections config):
     // a doc type with `doc_sections.related: false` cannot receive
     // entries — the section would be created or extended against the
@@ -701,7 +693,7 @@ pub fn doc_related_add(
         return Err(LinksError::SectionDisabled(doc_type));
     }
     let doc_id = doc_identity(vault, &doc);
-    let self_target = vault_relative(vault, &doc.path);
+    let self_target = crate::graph::vault_relative_path(vault, &doc.path);
     let targets = link_targets(vault)?;
     // Targets are written trimmed — the read-back list
     // and verify compare the parsed, trimmed form (a verbatim write of
@@ -773,7 +765,8 @@ pub fn doc_related_add(
 /// identity is its path, so the related body family serves it without
 /// inventing an id for the file.
 fn doc_identity(vault: &Vault, doc: &doc::Doc) -> String {
-    crate::doc::reported_id(vault, doc).unwrap_or_else(|| vault_relative(vault, &doc.path))
+    crate::doc::reported_id(vault, doc)
+        .unwrap_or_else(|| crate::graph::vault_relative_path(vault, &doc.path))
 }
 
 /// Verify that a `related add` entry is actually present in the doc on
@@ -1008,9 +1001,9 @@ pub fn doc_related_remove(
         ));
     }
     let doc = doc::read_doc(vault, id)?;
-    doc::validate_version(&doc, expected_version)?;
+    doc::validate_version(vault, &doc, expected_version)?;
     let doc_id = doc_identity(vault, &doc);
-    let self_target = vault_relative(vault, &doc.path);
+    let self_target = crate::graph::vault_relative_path(vault, &doc.path);
     let (out, removed) =
         edit_ops::related_remove(&doc.doc.body, kind.into(), target, &self_target)?;
     if removed > 0 {
@@ -1133,7 +1126,7 @@ pub fn doc_supersedes_add(
         ));
     }
     let source = doc::read_doc(vault, id)?;
-    doc::validate_version(&source, expected_version)?;
+    doc::validate_version(vault, &source, expected_version)?;
     let source_id = source
         .field_str("id")
         .ok_or_else(|| LinksError::NotFound(format!("doc {id} has no id field")))?;
@@ -1257,7 +1250,7 @@ pub fn doc_supersedes_remove(
         ));
     }
     let source = doc::read_doc(vault, id)?;
-    doc::validate_version(&source, expected_version)?;
+    doc::validate_version(vault, &source, expected_version)?;
     let source_id = source
         .field_str("id")
         .ok_or_else(|| LinksError::NotFound(format!("doc {id} has no id field")))?;

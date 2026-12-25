@@ -1006,7 +1006,8 @@ pub fn read(
 ) -> Result<UnifiedRead, UnifiedReadError> {
     let target = crate::target::resolve(vault, reference)?;
     let snapshot = Snapshot::read(vault, &target)?;
-    let read = snapshot.numbered_read(options.range, options.all)?;
+    let mut read = snapshot.numbered_read(options.range, options.all)?;
+    read.path = std::path::PathBuf::from(crate::graph::vault_relative_path(vault, &read.path));
     let map = section_map(&snapshot);
     Ok(UnifiedRead {
         map,
@@ -1143,7 +1144,7 @@ fn read_target_issue(
         // `issue::read_issue`: it re-resolves through `find_issue_path`,
         // a stem matcher, so it can serve another file that shares the
         // id or fail on a renamed file.
-        TargetKind::LiveIssue => crate::issue::read_issue_at(target.path()),
+        TargetKind::LiveIssue => crate::issue::read_issue_at(vault, target.path()),
         // The archive record is keyed by id; `target.path()` names the
         // JSONL log, not a Markdown record.
         TargetKind::ArchivedIssue => {
@@ -1152,9 +1153,11 @@ fn read_target_issue(
                 .ok_or_else(|| crate::issue::IssueError::NotFound(id.to_string()))
         }
         // Issue-only helper: the doc kinds are refused by name.
-        TargetKind::ImportedDoc | TargetKind::PlainMarkdown => Err(
-            crate::issue::IssueError::NotFound(target.path().display().to_string()),
-        ),
+        TargetKind::ImportedDoc | TargetKind::PlainMarkdown => {
+            Err(crate::issue::IssueError::NotFound(
+                crate::graph::vault_relative_path(vault, target.path()),
+            ))
+        }
     }
 }
 
@@ -1643,7 +1646,7 @@ pub struct ReadMapResult {
     /// The target's identity: the frontmatter id when it has one; absent
     /// for a register entry, whose register key is its identity.
     pub id: Option<String>,
-    /// Absolute path of the target file.
+    /// Vault-relative `/`-separated path of the target file.
     pub path: std::path::PathBuf,
     /// Display title (frontmatter `title`, first body H1, or the stem).
     pub title: String,
@@ -1669,7 +1672,7 @@ pub struct ReadSliceResult {
     /// The target's identity: the frontmatter id when it has one; absent
     /// for a register entry, whose register key is its identity.
     pub id: Option<String>,
-    /// Absolute path of the target file.
+    /// Vault-relative `/`-separated path of the target file.
     pub path: std::path::PathBuf,
     /// Display title (frontmatter `title`, first body H1, or the stem).
     pub title: String,
@@ -1766,7 +1769,7 @@ pub struct DocMetaResult {
     /// its register key rather than an id in the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    /// Absolute file path.
+    /// Vault-relative `/`-separated file path.
     pub path: String,
     /// The declared doc type: the frontmatter `type`, or the register
     /// entry's declared type for a registered file.
@@ -1915,7 +1918,7 @@ pub struct DocIntegrityResult {
     /// The target's frontmatter/issue id; absent for plain Markdown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    /// Absolute path of the target file.
+    /// Vault-relative `/`-separated path of the target file.
     pub path: std::path::PathBuf,
     /// Display title (frontmatter `title`, first body H1, or the stem).
     pub title: String,
@@ -2461,13 +2464,13 @@ fn doc_scope_rejection(view: ReadView, kind: TargetKind, reference: &str) -> Str
 /// frontmatter document.
 fn meta_view(vault: &crate::vault::Vault, target: &Target) -> Result<DocMetaResult, ReadViewError> {
     if let Target::LiveIssue { path, .. } = target {
-        return issue_meta_view(path);
+        return issue_meta_view(vault, path);
     }
     if target.protection_context(vault).is_registered() {
         let doc = crate::doc::read_doc_at(target.path())?;
         return Ok(DocMetaResult {
             id: crate::doc::reported_id(vault, &doc),
-            path: doc.path.display().to_string(),
+            path: crate::graph::vault_relative_path(vault, &doc.path),
             doc_type: crate::doc::reported_type(vault, &doc),
             title: crate::doc::display_title(&doc),
             status: None,
@@ -2496,7 +2499,7 @@ fn meta_view(vault: &crate::vault::Vault, target: &Target) -> Result<DocMetaResu
     });
     Ok(DocMetaResult {
         id: crate::doc::reported_id(vault, &doc),
-        path: doc.path.display().to_string(),
+        path: crate::graph::vault_relative_path(vault, &doc.path),
         doc_type,
         source: MetaSource::Frontmatter,
         title: crate::doc::display_title(&doc),
@@ -2512,14 +2515,17 @@ fn meta_view(vault: &crate::vault::Vault, target: &Target) -> Result<DocMetaResu
 /// block (every field in source order, custom fields included — the doc
 /// `meta` parity). The version token is the issue's canonical-render
 /// hash, the same token the write boundary CASes.
-fn issue_meta_view(path: &std::path::Path) -> Result<DocMetaResult, ReadViewError> {
+fn issue_meta_view(
+    vault: &crate::vault::Vault,
+    path: &std::path::Path,
+) -> Result<DocMetaResult, ReadViewError> {
     let text = std::fs::read_to_string(path)?;
-    let issue = crate::issue::parse_issue(&path.display().to_string(), &text)?;
+    let issue = crate::issue::parse_issue(&crate::graph::vault_relative_path(vault, path), &text)?;
     let fields = issue_frontmatter_fields(&text)?;
     let version = issue.version();
     Ok(DocMetaResult {
         id: Some(issue.id),
-        path: path.display().to_string(),
+        path: crate::graph::vault_relative_path(vault, path),
         doc_type: issue.r#type,
         source: MetaSource::Frontmatter,
         title: issue.title,
@@ -2756,7 +2762,7 @@ fn links_view(
         }
         TargetKind::LiveIssue => {
             let issue = read_target_issue(vault, target)?;
-            let path = path_key(vault, target.path());
+            let path = crate::graph::vault_relative_path(vault, target.path());
             Ok(DocLinksResult {
                 id: Some(issue.id.clone()),
                 title: issue.title.clone(),
@@ -2769,7 +2775,7 @@ fn links_view(
         }
         _ => {
             let doc = crate::doc::read_doc_at(target.path())?;
-            let path = path_key(vault, &doc.path);
+            let path = crate::graph::vault_relative_path(vault, &doc.path);
             Ok(DocLinksResult {
                 id: crate::doc::reported_id(vault, &doc),
                 title: crate::doc::display_title(&doc),
@@ -2795,18 +2801,9 @@ fn traversal_node_key(
         crate::target::Target::ArchivedIssue { id, .. } => {
             crate::graph::archived_node_path(vault, id)
         }
-        _ => path_key(vault, target.path()),
+        _ => crate::graph::vault_relative_path(vault, target.path()),
     };
     Ok((key, target.identifier().map(str::to_string)))
-}
-
-/// The vault-relative path key (`/`-normalized).
-fn path_key(vault: &crate::vault::Vault, path: &std::path::Path) -> String {
-    path.strip_prefix(&vault.root)
-        .unwrap_or(path)
-        .display()
-        .to_string()
-        .replace('\\', "/")
 }
 
 /// Parse the edge filter, default `all`, loud on unknown values.
@@ -2945,14 +2942,14 @@ fn integrity_view(
     }
     let path = target.path().to_path_buf();
     let text = std::fs::read_to_string(&path)?;
-    let relative = path_key(vault, &path);
+    let relative = crate::graph::vault_relative_path(vault, &path);
     let report = crate::graph::link_integrity(vault, Some(&relative))?;
     Ok(DocIntegrityResult {
         id: target
             .identifier()
             .map(str::to_string)
             .or_else(|| crate::graph::node_id(&text)),
-        path,
+        path: std::path::PathBuf::from(relative.clone()),
         title: crate::graph::node_title(&relative, &text),
         version: crate::edit_batch::version_for(&text),
         entries: report.entries,
@@ -3274,6 +3271,7 @@ fn element_artifact_warnings(
     })?;
     let display_path = crate::graph::vault_relative_path(vault, target.path());
     let new_lint = crate::edit_batch::validate_produced_text(
+        Some(&vault.root),
         target.protection_context(vault),
         target,
         before,
@@ -3508,12 +3506,7 @@ fn edit_elements_pipeline(
     let snapshot_text = doc.doc.to_markdown();
     // The edited doc's vault-relative path and canonical id — the
     // self-link rejection references for the link/related ops.
-    let self_target = doc
-        .path
-        .strip_prefix(&vault.root)
-        .unwrap_or(&doc.path)
-        .display()
-        .to_string();
+    let self_target = crate::graph::vault_relative_path(vault, &doc.path);
     let self_id = doc.field_str("id");
 
     // Version gate first (mirrors line_edit), CLASS-AWARE (the ONE
@@ -3769,14 +3762,14 @@ fn edit_elements_pipeline(
                 },
                 &text,
             ));
-            let (_, phrase) = category_details(&change.from, &change.to);
+            let (_, phrase) = category_details(vault, &change.from, &change.to);
             slots[index] = Some(ElementOpReport {
                 op: "category_set".to_string(),
                 changed: change.from != change.to,
                 details: vec![phrase],
                 keys: Vec::new(),
-                from: Some(change.from.display().to_string()),
-                to: Some(change.to.display().to_string()),
+                from: Some(crate::graph::vault_relative_path(vault, &change.from)),
+                to: Some(crate::graph::vault_relative_path(vault, &change.to)),
             });
             // The move carries its own landed text and token: a read after
             // the commit would turn a landed, unreadable destination into
@@ -7561,7 +7554,7 @@ pub const READ_CACHE_MAX_BYTES: usize = 512 * 1024;
 pub struct FileUnchangedStub {
     /// Always `true` — the `unchanged: true` marker of the stub payload.
     pub unchanged: bool,
-    /// Absolute path of the unchanged file.
+    /// Vault-relative `/`-separated path of the unchanged file.
     pub path: std::path::PathBuf,
     /// The target's frontmatter/issue id, when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -7809,7 +7802,7 @@ fn read_cache_consult(
     match read_cache_hit(&vault.root, &path, version, span, all) {
         ReadCacheLookup::Hit { previous_range } => Some(FileUnchangedStub {
             unchanged: true,
-            path,
+            path: std::path::PathBuf::from(crate::graph::vault_relative_path(vault, &path)),
             id,
             title,
             version: version.to_string(),

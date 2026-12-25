@@ -337,7 +337,7 @@ fn real_main() -> anyhow::Result<()> {
                 id,
                 kind,
                 action: "delete".to_string(),
-                location: location.display().to_string(),
+                location: nask_core::graph::vault_relative_path(&vault, &location),
             };
             if json {
                 print_json(&result);
@@ -363,7 +363,7 @@ fn real_main() -> anyhow::Result<()> {
                         id,
                         kind: "doc".to_string(),
                         action: "restore".to_string(),
-                        location: path.display().to_string(),
+                        location: nask_core::graph::vault_relative_path(&vault, &path),
                     }
                 }
                 // Both a doc-side miss and a doc-side register clause leave
@@ -387,7 +387,7 @@ fn real_main() -> anyhow::Result<()> {
                                 id,
                                 kind: "issue".to_string(),
                                 action: "restore".to_string(),
-                                location: path.display().to_string(),
+                                location: nask_core::graph::vault_relative_path(&vault, &path),
                             }
                         }
                         // A register clause from the issue stage is that
@@ -495,7 +495,7 @@ fn cmd_config(command: ConfigCommands) -> anyhow::Result<()> {
         ConfigCommands::List { json, file_only } => {
             let vault = vault_from_cwd()?;
             let list = config::list(&vault).context("cannot read the vault config")?;
-            let result = ConfigListResult::from(&list);
+            let result = ConfigListResult::from_list(&vault, &list);
             if json {
                 print_json(&result);
                 return Ok(());
@@ -569,7 +569,7 @@ fn cmd_config(command: ConfigCommands) -> anyhow::Result<()> {
         }
         ConfigCommands::Where { json } => {
             let vault = vault_from_cwd()?;
-            let result = ConfigWhereResult::from(&config::where_is(&vault)?);
+            let result = ConfigWhereResult::from_view(&vault, &config::where_is(&vault)?);
             if json {
                 print_json(&result);
                 return Ok(());
@@ -593,7 +593,7 @@ fn cmd_config(command: ConfigCommands) -> anyhow::Result<()> {
         ConfigCommands::Check { json } => {
             let vault = vault_from_cwd()?;
             let check = config::check(&vault, &tool_annotations_for_cli())?;
-            let result = ConfigCheckResult::from(&check);
+            let result = ConfigCheckResult::from_check(&vault, &check);
             if json {
                 print_json(&result);
             } else if result.ok {
@@ -638,7 +638,7 @@ fn cmd_config(command: ConfigCommands) -> anyhow::Result<()> {
                 dry_run,
                 &tool_annotations_for_cli(),
             )?;
-            print_config_write(&ConfigSetResult::from(&written), json);
+            print_config_write(&ConfigSetResult::from_write(&vault, &written), json);
             Ok(())
         }
         ConfigCommands::Unset {
@@ -657,7 +657,7 @@ fn cmd_config(command: ConfigCommands) -> anyhow::Result<()> {
                 dry_run,
                 &tool_annotations_for_cli(),
             )?;
-            print_config_write(&ConfigSetResult::from(&written), json);
+            print_config_write(&ConfigSetResult::from_write(&vault, &written), json);
             Ok(())
         }
         ConfigCommands::Schema { print, .. } => cmd_config_schema(print),
@@ -667,10 +667,10 @@ fn cmd_config(command: ConfigCommands) -> anyhow::Result<()> {
             if !path.exists() {
                 anyhow::bail!(
                     "no config file at {} — run `nask init` first",
-                    path.display()
+                    nask_core::graph::vault_relative_path(&vault, &path)
                 );
             }
-            let changed = edit_file(&path)?;
+            let changed = edit_file(&vault, &path)?;
             if changed {
                 // Report loader findings after an interactive edit; the
                 // user owns the file, so this warns rather than blocks.
@@ -679,7 +679,7 @@ fn cmd_config(command: ConfigCommands) -> anyhow::Result<()> {
                     eprintln!("config warning: {finding}");
                 }
             }
-            println!("{}", path.display());
+            println!("{}", nask_core::graph::vault_relative_path(&vault, &path));
             Ok(())
         }
     }
@@ -909,7 +909,10 @@ fn cmd_doc(command: DocCommands) -> anyhow::Result<()> {
             // The delete carries a mandatory expect_version token for
             // the current bytes; a stale token is a loud rejection.
             let destination = doc::delete_doc_checked(&vault, &id, &expect_version)?;
-            println!("{}", destination.display());
+            println!(
+                "{}",
+                nask_core::graph::vault_relative_path(&vault, &destination)
+            );
             Ok(())
         }
         DocCommands::Edit { id } => {
@@ -2408,7 +2411,7 @@ fn cmd_doc_links(id: &str, json: bool) -> anyhow::Result<()> {
             std::process::exit(2);
         }
     };
-    let path = vault_relative(&vault, &doc.path);
+    let path = nask_core::graph::vault_relative_path(&vault, &doc.path);
     let forward = graph.forward_links(&path);
     let backlinks = graph.backlinks(&path);
     let dangling = graph.dangling_links(&path);
@@ -2476,7 +2479,7 @@ fn print_link_list(label: &str, entries: &[String]) {
 fn cmd_doc_edit(vault: &Vault, id: &str) -> anyhow::Result<()> {
     let doc = doc::read_doc(vault, id)?;
     let path = doc.path;
-    if edit_file(&path)? {
+    if edit_file(vault, &path)? {
         // Re-validate: the edited doc must still parse and satisfy the
         // vault schema (type inferred from frontmatter or the directory).
         let schema = doc::load_schema(vault)?;
@@ -2484,15 +2487,22 @@ fn cmd_doc_edit(vault: &Vault, id: &str) -> anyhow::Result<()> {
         // The canonical writer re-reads the file, appends the auto
         // history entry when the body changed, and re-stamps `updated`
         // from the same stamp; a frontmatter-only edit moves neither.
-        let text = fs::read_to_string(&path)
-            .map_err(|error| anyhow::anyhow!("{}: io error: {error}", path.display()))?;
+        let text = fs::read_to_string(&path).map_err(|error| {
+            anyhow::anyhow!(
+                "{}: io error: {error}",
+                nask_core::graph::vault_relative_path(vault, &path)
+            )
+        })?;
         let written = doc::write_doc_text(vault, id, &text)?;
         // Warn-only lint surfacing: findings are returned to the agent on
         // stderr, never blocking the save.
         warn_lint_findings(vault, &written.path);
-        println!("{}", path.display());
+        println!("{}", nask_core::graph::vault_relative_path(vault, &path));
     } else {
-        println!("{}: unchanged", path.display());
+        println!(
+            "{}: unchanged",
+            nask_core::graph::vault_relative_path(vault, &path)
+        );
     }
     Ok(())
 }
@@ -2539,7 +2549,10 @@ fn cmd_doc_create(
             std::process::exit(2);
         }
     };
-    println!("{}", created.doc.path.display());
+    println!(
+        "{}",
+        nask_core::graph::vault_relative_path(&vault, &created.doc.path)
+    );
     match created.route {
         doc::ImportRoute::Register => println!(
             "registered ./{} (route: {}, type: {})",
@@ -2856,7 +2869,7 @@ fn import_one(
                 } else {
                     "imported"
                 },
-                import_location(&path, relocated_from.as_deref()),
+                import_location(vault, &path, relocated_from.as_deref()),
                 import_detail(&added, &sections_added)
             );
             Ok(ImportReport::Converted)
@@ -2871,7 +2884,7 @@ fn import_one(
             let Some(from) = relocated_from else {
                 println!(
                     "already a doc: {} (route: frontmatter{detail})",
-                    path.display()
+                    nask_core::graph::vault_relative_path(vault, &path)
                 );
                 return Ok(ImportReport::NoOp);
             };
@@ -2882,13 +2895,16 @@ fn import_one(
                 } else {
                     "already a doc:"
                 },
-                from.display(),
-                path.display()
+                nask_core::graph::vault_relative_path(vault, &from),
+                nask_core::graph::vault_relative_path(vault, &path)
             );
             Ok(ImportReport::NoOp)
         }
         Ok(doc::ImportOutcome::AlreadyManaged) => {
-            println!("already managed: {} (route: register)", path.display());
+            println!(
+                "already managed: {} (route: register)",
+                nask_core::graph::vault_relative_path(vault, &path)
+            );
             Ok(ImportReport::NoOp)
         }
         Err(error) => Err(error.to_string()),
@@ -2897,12 +2913,17 @@ fn import_one(
 
 /// The location prose of an import: the final path, or the move it took.
 fn import_location(
+    vault: &Vault,
     final_path: &std::path::Path,
     relocated_from: Option<&std::path::Path>,
 ) -> String {
+    let final_display = nask_core::graph::vault_relative_path(vault, final_path);
     match relocated_from {
-        Some(from) => format!("{} → {}", from.display(), final_path.display()),
-        None => final_path.display().to_string(),
+        Some(from) => format!(
+            "{} → {final_display}",
+            nask_core::graph::vault_relative_path(vault, from)
+        ),
+        None => final_display,
     }
 }
 
@@ -3058,7 +3079,7 @@ fn cmd_doc_repair_links(moved_from: &str, moved_to: &str, dry_run: bool) -> anyh
             Ok(())
         }
         Err(doc::DocError::PartialMove(partial)) => {
-            print_partial_move(&partial);
+            print_partial_move(&vault, &partial);
             anyhow::bail!("{}", partial.notice());
         }
         Err(error) => Err(error.into()),
@@ -3111,7 +3132,7 @@ fn cmd_doc_rename(
         // A move that wrote before it failed is a partial effect: report
         // it as one, never as a rejection.
         Err(doc::DocError::PartialMove(partial)) => {
-            print_partial_move(&partial);
+            print_partial_move(&vault, &partial);
             anyhow::bail!("{}", partial.notice());
         }
         Err(error) => return Err(error.into()),
@@ -3138,12 +3159,15 @@ fn cmd_doc_rename(
         },
         &pre_text,
     );
-    println!("renamed -> {}", new_path.display());
+    println!(
+        "renamed -> {}",
+        nask_core::graph::vault_relative_path(&vault, &new_path)
+    );
     print_move_report(&report, &new_version);
     // A failed link check here is a contract violation, not a partial
     // rename: the plan proved its coverage and destinations before the
     // move committed. The notice says so and names what to look at.
-    if let Some(notice) = nask_core::graph::rename_verification_notice(&new_path, &report) {
+    if let Some(notice) = nask_core::graph::rename_verification_notice(&vault, &new_path, &report) {
         anyhow::bail!("{notice}");
     }
     Ok(())
@@ -3181,10 +3205,16 @@ fn print_move_report(report: &nask_core::graph::RenameReport, version: &str) {
 
 /// Print the machine-readable half of a partial move on stdout: both
 /// paths, the phases that completed, and the retry token.
-fn print_partial_move(partial: &doc::PartialMove) {
+fn print_partial_move(vault: &Vault, partial: &doc::PartialMove) {
     println!("move: partial");
-    println!("from: {}", partial.from.display());
-    println!("to: {}", partial.to.display());
+    println!(
+        "from: {}",
+        nask_core::graph::vault_relative_path(vault, &partial.from)
+    );
+    println!(
+        "to: {}",
+        nask_core::graph::vault_relative_path(vault, &partial.to)
+    );
     let completed = if partial.completed.is_empty() {
         "none".to_string()
     } else {
@@ -3250,7 +3280,7 @@ fn cmd_doc_category(command: DocCategoryCommands) -> anyhow::Result<()> {
             if let Some(report) = &outcome.verification {
                 print_move_report(report, &outcome.result.version);
                 if let Some(notice) =
-                    nask_core::graph::move_verification_notice(&outcome.path, report)
+                    nask_core::graph::move_verification_notice(&vault, &outcome.path, report)
                 {
                     anyhow::bail!("{notice}");
                 }
@@ -4385,15 +4415,6 @@ fn cmd_doc_frontmatter(command: DocFrontmatterCommands) -> anyhow::Result<()> {
     }
 }
 
-/// The vault-relative path of an absolute path (for link self-checks and
-/// graph queries).
-fn vault_relative(vault: &Vault, path: &Path) -> String {
-    path.strip_prefix(&vault.root)
-        .unwrap_or(path)
-        .display()
-        .to_string()
-}
-
 /// Read `--content` from its argument: `-` reads stdin, anything else is
 /// the content itself.
 fn read_codeblock_content(content: &str) -> anyhow::Result<String> {
@@ -4434,7 +4455,7 @@ fn element_edit(
             // A move that wrote before it failed is a partial effect, in
             // the same porcelain the rename face uses: never a rejection.
             if let Some(partial) = partial_move_of(&error) {
-                print_partial_move(partial);
+                print_partial_move(vault, partial);
                 return anyhow::anyhow!("{}", partial.notice());
             }
             match error {
@@ -4525,7 +4546,10 @@ fn cmd_query(params: &QueryParams<'_>) -> anyhow::Result<()> {
                 report.skipped.len()
             );
             for (path, _) in &report.skipped {
-                eprintln!("index: skipped {}", path.display());
+                eprintln!(
+                    "index: skipped {}",
+                    nask_core::graph::vault_relative_path(&vault, path)
+                );
             }
         }
         let index =
@@ -4655,10 +4679,10 @@ fn print_json<T: serde::Serialize>(value: &T) {
 /// a title-less doc never renders an empty title in `doc list --json`,
 /// and a registered file reports the entry's declared type and carries no
 /// id or status of the file's own.
-fn doc_summary(register: &doc::DocRegister, doc: &doc::Doc) -> DocSummary {
+fn doc_summary(vault: &Vault, register: &doc::DocRegister, doc: &doc::Doc) -> DocSummary {
     DocSummary {
         id: register.reported_id(doc).unwrap_or_default(),
-        path: doc.path.display().to_string(),
+        path: nask_core::graph::vault_relative_path(vault, &doc.path),
         doc_type: register.reported_type(doc),
         title: doc::display_title(doc),
         status: register.reported_status(doc),
@@ -4689,7 +4713,7 @@ fn doc_detail(vault: &Vault, doc: &doc::Doc) -> anyhow::Result<DocDetail> {
         target::context_for_path(vault, target::TargetKind::ImportedDoc, &doc.path).is_registered();
     Ok(DocDetail {
         id: doc::reported_id(vault, doc),
-        path: doc.path.display().to_string(),
+        path: nask_core::graph::vault_relative_path(vault, &doc.path),
         doc_type: doc::reported_type(vault, doc),
         title: doc::display_title(doc),
         status: doc::reported_status(registered, doc),
@@ -4788,14 +4812,14 @@ fn print_doc_list_json(vault: &Vault, doc_type: Option<&str>) -> anyhow::Result<
         docs: report
             .docs
             .iter()
-            .map(|doc| doc_summary(&register, doc))
+            .map(|doc| doc_summary(vault, &register, doc))
             .collect(),
         unimported: report
             .unimported
             .iter()
             .map(|entry| UnimportedDocSummary {
                 id: entry.id.clone(),
-                path: entry.path.display().to_string(),
+                path: nask_core::graph::vault_relative_path(vault, &entry.path),
                 title: entry.title.clone(),
                 reason: entry.reason.clone(),
             })
@@ -4804,7 +4828,7 @@ fn print_doc_list_json(vault: &Vault, doc_type: Option<&str>) -> anyhow::Result<
             .errors
             .iter()
             .map(|(path, message)| DocListError {
-                path: path.display().to_string(),
+                path: nask_core::graph::vault_relative_path(vault, path),
                 message: message.clone(),
             })
             .collect(),
@@ -5339,7 +5363,7 @@ fn cmd_reindex(json: bool) -> anyhow::Result<()> {
         skipped: report
             .skipped
             .iter()
-            .map(|(path, _)| path.display().to_string())
+            .map(|(path, _)| nask_core::graph::vault_relative_path(&vault, path))
             .collect(),
     };
     if json {
@@ -5367,10 +5391,18 @@ fn cmd_reindex(json: bool) -> anyhow::Result<()> {
 /// validate as doc type `issue`: their frontmatter `type` is the issue
 /// type (task, bug, ...), not a doc type.
 fn validate_file(vault: &Vault, schema: &DocSchema, path: &Path) -> Result<(), String> {
-    let text = fs::read_to_string(path)
-        .map_err(|error| format!("{}: io error: {error}", path.display()))?;
-    let document = Document::parse(&text)
-        .map_err(|error| format!("{}: parse error: {error}", path.display()))?;
+    let text = fs::read_to_string(path).map_err(|error| {
+        format!(
+            "{}: io error: {error}",
+            nask_core::graph::vault_relative_path(vault, path)
+        )
+    })?;
+    let document = Document::parse(&text).map_err(|error| {
+        format!(
+            "{}: parse error: {error}",
+            nask_core::graph::vault_relative_path(vault, path)
+        )
+    })?;
     let frontmatter = document.frontmatter.as_ref();
     let declared = frontmatter
         .and_then(|fm| fm.get(Value::String("type".to_string())))
@@ -5383,8 +5415,12 @@ fn validate_file(vault: &Vault, schema: &DocSchema, path: &Path) -> Result<(), S
     };
     let empty = Mapping::new();
     let frontmatter = frontmatter.unwrap_or(&empty);
-    schema::validate_doc(schema, doc_type, frontmatter)
-        .map_err(|error| format!("{}: {error}", path.display()))
+    schema::validate_doc(schema, doc_type, frontmatter).map_err(|error| {
+        format!(
+            "{}: {error}",
+            nask_core::graph::vault_relative_path(vault, path)
+        )
+    })
 }
 
 fn print_doc_list(vault: &Vault, doc_type: Option<&str>) -> anyhow::Result<()> {
@@ -5404,16 +5440,19 @@ fn print_doc_list(vault: &Vault, doc_type: Option<&str>) -> anyhow::Result<()> {
     // problems (stderr) — neither aborts the listing.
     if !report.unimported.is_empty() {
         println!();
-        print_unimported_table(&report.unimported);
+        print_unimported_table(vault, &report.unimported);
     }
     for (path, message) in &report.errors {
-        eprintln!("{}: {message}", path.display());
+        eprintln!(
+            "{}: {message}",
+            nask_core::graph::vault_relative_path(vault, path)
+        );
     }
     Ok(())
 }
 
 /// Render the unimported-doc table: ephemeral id, title, path, reason.
-fn print_unimported_table(unimported: &[doc::UnimportedDoc]) {
+fn print_unimported_table(vault: &Vault, unimported: &[doc::UnimportedDoc]) {
     println!("Unimported (not nask docs yet; `nask doc import` converts them):");
     let headers = ["ID", "TITLE", "PATH", "REASON"];
     let rows: Vec<[String; 4]> = unimported
@@ -5422,7 +5461,7 @@ fn print_unimported_table(unimported: &[doc::UnimportedDoc]) {
             [
                 entry.id.clone(),
                 entry.title.clone(),
-                entry.path.display().to_string(),
+                nask_core::graph::vault_relative_path(vault, &entry.path),
                 entry.reason.clone(),
             ]
         })
@@ -5642,7 +5681,7 @@ fn cmd_vault_archive_hydrate(
 ) -> anyhow::Result<()> {
     let vault = vault_from_cwd()?;
     let report = archive::hydrate_issues(&vault, ids, &options, dry_run)?;
-    let result = ArchiveHydrateResult::from_report(&report);
+    let result = ArchiveHydrateResult::from_report(&vault, &report);
     if json {
         print_json(&result);
     } else {
@@ -5676,7 +5715,7 @@ fn cmd_vault_archive_list(args: &ArchiveListArgs) -> anyhow::Result<()> {
     let vault = vault_from_cwd()?;
     if args.summary {
         let stats = archive::archive_log_stats(&vault, false)?;
-        let result = ArchiveSummaryResult::from_stats(&stats);
+        let result = ArchiveSummaryResult::from_stats(&vault, &stats);
         if args.json {
             print_json(&result);
         } else {
@@ -5730,7 +5769,7 @@ fn cmd_vault_archive_list(args: &ArchiveListArgs) -> anyhow::Result<()> {
         .skip(offset)
         .take(args.limit.unwrap_or(usize::MAX))
         .collect();
-    let result = ArchiveListResult::from_rows(&page, total);
+    let result = ArchiveListResult::from_rows(&vault, &page, total);
     if args.json {
         print_json(&result);
     } else {
@@ -5765,7 +5804,7 @@ fn cmd_vault_archive_inspect(id: &str, json: bool) -> anyhow::Result<()> {
         eprintln!("archive record not found: {id}");
         std::process::exit(1);
     };
-    let result = ArchiveInspectResult::from_report(&report);
+    let result = ArchiveInspectResult::from_report(&vault, &report);
     if json {
         print_json(&result);
         return Ok(());
@@ -5807,7 +5846,7 @@ fn cmd_vault_archive_inspect(id: &str, json: bool) -> anyhow::Result<()> {
 fn cmd_vault_archive_verify(log: Option<&Path>, json: bool) -> anyhow::Result<()> {
     let vault = vault_from_cwd()?;
     let report = archive::verify_archives(&vault, log)?;
-    let result = ArchiveVerifyResult::from_report(&report);
+    let result = ArchiveVerifyResult::from_report(&vault, &report);
     if json {
         print_json(&result);
     } else {
@@ -6161,7 +6200,11 @@ fn cmd_issue(command: IssueCommands) -> anyhow::Result<()> {
             // The delete carries a mandatory expect_version token for
             // the current bytes; a stale token is a loud rejection.
             let target = issue::delete_issue_checked(&vault, &id, &expect_version)?;
-            println!("{} -> {}", id, target.display());
+            println!(
+                "{} -> {}",
+                id,
+                nask_core::graph::vault_relative_path(&vault, &target)
+            );
             Ok(())
         }
         IssueCommands::Archive {
@@ -6537,7 +6580,7 @@ fn cmd_issue_edit(vault: &Vault, id: &str) -> anyhow::Result<()> {
         // then shadows the archive record on reads (markdown wins).
         Err(_) => issue::materialize_issue(vault, &issue)?,
     };
-    if edit_file(&path)? {
+    if edit_file(vault, &path)? {
         // The post-editor repair runs in core under the per-issue
         // cross-process lock and the shared atomic writer — a direct
         // unlocked `fs::write` would open a lost-update window against
@@ -6546,9 +6589,12 @@ fn cmd_issue_edit(vault: &Vault, id: &str) -> anyhow::Result<()> {
         // Warn-only lint surfacing: findings on stderr, save
         // never blocked.
         warn_lint_findings(vault, &path);
-        println!("{}", path.display());
+        println!("{}", nask_core::graph::vault_relative_path(vault, &path));
     } else {
-        println!("{}: unchanged", path.display());
+        println!(
+            "{}: unchanged",
+            nask_core::graph::vault_relative_path(vault, &path)
+        );
     }
     Ok(())
 }
@@ -6570,7 +6616,7 @@ fn cmd_issue_edit(vault: &Vault, id: &str) -> anyhow::Result<()> {
 ///
 /// When `EDITOR` is unset/empty, cannot be spawned, exits non-zero, or the
 /// file disappears while the editor runs.
-fn edit_file(path: &Path) -> anyhow::Result<bool> {
+fn edit_file(vault: &Vault, path: &Path) -> anyhow::Result<bool> {
     let editor = std::env::var("EDITOR").map_err(|_| {
         anyhow::anyhow!("EDITOR is not set — set EDITOR to your editor before editing")
     })?;
@@ -6595,8 +6641,12 @@ fn edit_file(path: &Path) -> anyhow::Result<bool> {
     {
         args.push("--wait");
     }
-    let before =
-        fs::read(path).map_err(|error| anyhow::anyhow!("{}: io error: {error}", path.display()))?;
+    let before = fs::read(path).map_err(|error| {
+        anyhow::anyhow!(
+            "{}: io error: {error}",
+            nask_core::graph::vault_relative_path(vault, path)
+        )
+    })?;
     let status = std::process::Command::new(program)
         .args(&args)
         .arg(path)
@@ -6605,8 +6655,12 @@ fn edit_file(path: &Path) -> anyhow::Result<bool> {
     if !status.success() {
         return Err(anyhow::anyhow!("editor {editor:?} exited with {status}"));
     }
-    let after = fs::read(path)
-        .map_err(|error| anyhow::anyhow!("{}: cannot read after edit: {error}", path.display()))?;
+    let after = fs::read(path).map_err(|error| {
+        anyhow::anyhow!(
+            "{}: cannot read after edit: {error}",
+            nask_core::graph::vault_relative_path(vault, path)
+        )
+    })?;
     Ok(after != before)
 }
 

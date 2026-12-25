@@ -121,13 +121,16 @@ pub(crate) fn committed_with_findings(notice: &str, payload: serde_json::Value) 
 /// A move that failed after its first write: the structured payload is the
 /// typed partial report (both paths, completed phases, retry token), the
 /// text is the self-contained notice. Never the rejection envelope.
-pub(crate) fn partial_move_result(partial: &nask_core::doc::PartialMove) -> CallToolResult {
+pub(crate) fn partial_move_result(
+    vault: &nask_core::vault::Vault,
+    partial: &nask_core::doc::PartialMove,
+) -> CallToolResult {
     let payload = serde_json::to_value(partial.report()).unwrap_or_else(|error| {
         serde_json::json!({
             "committed": true,
             "complete": false,
-            "from": partial.from.display().to_string(),
-            "to": partial.to.display().to_string(),
+            "from": nask_core::graph::vault_relative_path(vault, &partial.from),
+            "to": nask_core::graph::vault_relative_path(vault, &partial.to),
             "error": partial.cause.to_string(),
             "serialization_error": error.to_string(),
         })

@@ -83,15 +83,15 @@ pub enum DocError {
     /// Template resolution or rendering failed.
     #[error("template error: {0}")]
     Template(#[from] TemplateError),
-    /// A doc already exists at the target path.
+    /// A doc already exists at the target path (vault-root-relative).
     #[error("doc already exists: {0}")]
-    Exists(PathBuf),
+    Exists(String),
     /// An archive file could not be read while minting an id. The archive
     /// is the id ledger, so the file is named: the mint refuses rather
     /// than running without the closed ids it holds.
     #[error("cannot read archive file {path}: {source}")]
     ArchiveRead {
-        /// The unreadable archive file.
+        /// The unreadable archive file, vault-root-relative.
         path: PathBuf,
         /// The underlying I/O failure.
         #[source]
@@ -474,9 +474,9 @@ pub struct PartialMoveReport {
     pub committed: bool,
     /// Always `false`: the move did not finish.
     pub complete: bool,
-    /// The document's path before the move.
+    /// The document's path before the move, vault-root-relative.
     pub from: String,
-    /// The destination the move was landing at.
+    /// The destination the move was landing at, vault-root-relative.
     pub to: String,
     /// The inbound batch's observed progress.
     pub inbound: InboundProgress,
@@ -501,10 +501,12 @@ pub struct PartialMoveReport {
 /// own commit point reported success; a read is never a phase.
 #[derive(Debug)]
 pub struct PartialMove {
-    /// The document's path before the move.
+    /// The document's absolute storage path before the move.
     pub from: PathBuf,
-    /// The destination the move was landing at.
+    /// The destination's absolute storage path the move was landing at.
     pub to: PathBuf,
+    /// The vault root used to render both paths vault-relative.
+    vault_root: PathBuf,
     /// The inbound batch's observed progress.
     pub inbound: InboundProgress,
     /// The phases that completed, in transaction order.
@@ -542,6 +544,7 @@ impl PartialMove {
         Self {
             from,
             to,
+            vault_root: vault.root.clone(),
             inbound,
             completed,
             version,
@@ -603,8 +606,8 @@ impl PartialMove {
         format!(
             "{committed}: {} -> {}; completed: {completed}; inbound rewrites: {} of {}; \
              {retry}{register}; the operation failed with: {}",
-            self.from.display(),
-            self.to.display(),
+            crate::graph::vault_relative_from_root(&self.vault_root, &self.from),
+            crate::graph::vault_relative_from_root(&self.vault_root, &self.to),
             self.inbound.written,
             self.inbound.planned,
             self.cause_text(),
@@ -617,8 +620,8 @@ impl PartialMove {
         PartialMoveReport {
             committed: self.committed(),
             complete: false,
-            from: self.from.display().to_string(),
-            to: self.to.display().to_string(),
+            from: crate::graph::vault_relative_from_root(&self.vault_root, &self.from),
+            to: crate::graph::vault_relative_from_root(&self.vault_root, &self.to),
             inbound: self.inbound,
             completed: self.completed.clone(),
             version: self.version.clone(),
@@ -1264,8 +1267,8 @@ pub fn create_doc_with_destination(
         let relative = base.strip_prefix(vault.docs_dir()).map_err(|_| {
             DocError::Config(format!(
                 "the declared placement {} does not resolve under the docs root {}",
-                base.display(),
-                vault.docs_dir().display()
+                crate::graph::vault_relative_path(vault, &base),
+                crate::graph::vault_relative_path(vault, &vault.docs_dir())
             ))
         })?;
         // The derived base runs the same containment guard as an explicit
@@ -1294,7 +1297,9 @@ pub fn create_doc_with_destination(
         // never a create gate.
         let (next, collision) = adr_sequence(vault, title)?;
         if let Some(existing) = collision {
-            return Err(DocError::Exists(existing));
+            return Err(DocError::Exists(crate::graph::vault_relative_path(
+                vault, &existing,
+            )));
         }
         // A named file fixes the number: the one it spells, or the create
         // refuses rather than recording a number the name does not carry.
@@ -1317,7 +1322,9 @@ pub fn create_doc_with_destination(
                     )
                 })?;
                 if let Some(existing) = adr_number_collision(vault, &number)? {
-                    return Err(DocError::Exists(existing));
+                    return Err(DocError::Exists(crate::graph::vault_relative_path(
+                        vault, &existing,
+                    )));
                 }
                 number
             }
@@ -1454,14 +1461,18 @@ pub fn create_doc_with_destination(
             None => false,
         };
         if same_title {
-            return Err(DocError::Exists(path));
+            return Err(DocError::Exists(crate::graph::vault_relative_path(
+                vault, &path,
+            )));
         }
         path = match &adr_number {
             Some(number) => target_dir.join(format!("{number}-{id}.md")),
             None => target_dir.join(format!("{id}.md")),
         };
         if path.exists() {
-            return Err(DocError::Exists(path));
+            return Err(DocError::Exists(crate::graph::vault_relative_path(
+                vault, &path,
+            )));
         }
     }
     let _derived_destination_lock = match (&resolved, fixed_name) {
@@ -1475,7 +1486,7 @@ pub fn create_doc_with_destination(
     // it exactly; a parseable-but-lossy render (a nested non-scalar key)
     // is refused instead of stored restructured.
     parse::refuse_lossy_render(
-        &path.display().to_string(),
+        &crate::graph::vault_relative_path(vault, &path),
         &frontmatter,
         Document::parse(&text).map(|parsed| parsed.frontmatter.unwrap_or_default()),
     )?;
@@ -1517,7 +1528,7 @@ pub fn create_doc_with_destination(
 /// A create-destination refusal: the message names the destination and the
 /// clause, because a create's error is printed without an input wrapper.
 fn create_refusal(vault: &Vault, path: &Path, reason: impl Into<String>) -> DocError {
-    let display = vault_relative_display(vault, path);
+    let display = crate::graph::vault_relative_path(vault, path);
     DocError::EntryPath {
         path: display.clone(),
         reason: format!("destination {display} {}", reason.into()),
@@ -1532,7 +1543,7 @@ fn create_path_context(
     doc_type: &str,
     cause: &std::io::Error,
 ) -> DocError {
-    let display = vault_relative_display(vault, path);
+    let display = crate::graph::vault_relative_path(vault, path);
     DocError::EntryPath {
         path: display.clone(),
         reason: format!(
@@ -1669,7 +1680,7 @@ fn docs_route_root(vault: &Vault) -> Result<PathBuf, DocError> {
     let resolved = resolve_existing_prefix(&docs).ok_or_else(|| {
         DocError::Config(format!(
             "the docs root {} does not resolve under the vault root {}",
-            vault_relative_display(vault, &docs),
+            crate::graph::vault_relative_path(vault, &docs),
             vault.root.display()
         ))
     })?;
@@ -1677,7 +1688,7 @@ fn docs_route_root(vault: &Vault) -> Result<PathBuf, DocError> {
         return Err(DocError::Config(format!(
             "the docs root {} resolves outside the vault root ({}): an external document \
              store is not supported",
-            vault_relative_display(vault, &docs),
+            crate::graph::vault_relative_path(vault, &docs),
             resolved.display()
         )));
     }
@@ -1944,7 +1955,9 @@ fn refuse_occupied_create_path(
         ));
     }
     if metadata.file_type().is_file() {
-        return Err(DocError::Exists(path.to_path_buf()));
+        return Err(DocError::Exists(crate::graph::vault_relative_path(
+            vault, path,
+        )));
     }
     Err(create_refusal(
         vault,
@@ -2629,13 +2642,15 @@ pub fn read_doc_at(path: &Path) -> Result<Doc, DocError> {
 /// The plain parse read would report that state as an I/O detail
 /// ("parse error: io error: …"); the typed not-found names the document
 /// and puts the failure in the class every other missing-doc path uses.
-fn read_move_source(path: &Path) -> Result<Doc, DocError> {
+fn read_move_source(vault: &Vault, path: &Path) -> Result<Doc, DocError> {
     match read_doc_at(path) {
         Ok(doc) => Ok(doc),
         Err(DocError::Parse(ParseError::Io(error)))
             if error.kind() == std::io::ErrorKind::NotFound =>
         {
-            Err(DocError::NotFound(path.display().to_string()))
+            Err(DocError::NotFound(crate::graph::vault_relative_path(
+                vault, path,
+            )))
         }
         Err(error) => Err(error),
     }
@@ -2644,12 +2659,12 @@ fn read_move_source(path: &Path) -> Result<Doc, DocError> {
 /// Read a move source's bytes, mapping a vanished file to the doc family's
 /// typed not-found: the text twin of [`read_move_source`], so the plan's
 /// source reads and the in-place write share one failure class.
-fn read_move_source_text(path: &Path) -> Result<String, DocError> {
+fn read_move_source_text(vault: &Vault, path: &Path) -> Result<String, DocError> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(text),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Err(DocError::NotFound(path.display().to_string()))
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(DocError::NotFound(
+            crate::graph::vault_relative_path(vault, path),
+        )),
         Err(error) => Err(DocError::Io(error)),
     }
 }
@@ -2681,17 +2696,17 @@ pub(crate) fn read_doc_with(
 ///
 /// Returns [`DocError::Precondition`] with the typed class and the named
 /// recovery call when the versions do not match.
-pub fn validate_version(doc: &Doc, expected_version: &str) -> Result<(), DocError> {
-    let target = doc_recovery_target(doc);
+pub fn validate_version(vault: &Vault, doc: &Doc, expected_version: &str) -> Result<(), DocError> {
+    let target = doc_recovery_target(vault, doc);
     crate::mutation::check(&doc.version(), Some(expected_version), &target).map_err(DocError::from)
 }
 
 /// The recovery target of a doc: the frontmatter id when present (the
 /// canonical address), else the doc's path — what a rejected caller can
 /// pass back to `read` (the seam's [`crate::mutation::RecoveryCall`]).
-fn doc_recovery_target(doc: &Doc) -> String {
+fn doc_recovery_target(vault: &Vault, doc: &Doc) -> String {
     doc.field_str("id")
-        .unwrap_or_else(|| doc.path.display().to_string())
+        .unwrap_or_else(|| crate::graph::vault_relative_path(vault, &doc.path))
 }
 
 /// One parsed-but-not-nask doc: listed with an ephemeral index-only id
@@ -3063,7 +3078,7 @@ pub fn delete_doc_checked(
         ));
     }
     let current = read_doc(vault, id_or_path)?;
-    validate_version(&current, expected_version)?;
+    validate_version(vault, &current, expected_version)?;
     trash_move(vault, &current.path, Some(expected_version))
 }
 
@@ -3084,12 +3099,12 @@ fn trash_move(
     let _file_lock = crate::edit_batch::lock_target_path(vault, path)?;
     if let Some(expected) = expected_version {
         let current = read_doc_file(path)?;
-        validate_version(&current, expected)?;
+        validate_version(vault, &current, expected)?;
     }
     fs::create_dir_all(&trash)?;
     let file_name = path.file_name().and_then(OsStr::to_str).unwrap_or("doc.md");
     let stem = path.file_stem().and_then(OsStr::to_str).unwrap_or("doc");
-    let target = free_collision_target(&trash, file_name, stem)?;
+    let target = free_collision_target(vault, &trash, file_name, stem)?;
     fs::rename(path, &target)?;
     Ok(target)
 }
@@ -3106,6 +3121,7 @@ const MAX_NAME_EXTENSIONS: usize = 100;
 /// the last candidate — and is never converted into an overwrite.
 /// `<stamp>` is the [`issue::now_rfc3339`] `:`-to-`-` form.
 fn free_collision_target(
+    vault: &Vault,
     dir: &Path,
     preferred: &str,
     fallback_base: &str,
@@ -3130,7 +3146,9 @@ fn free_collision_target(
             return Ok(target);
         }
     }
-    Err(DocError::Exists(target))
+    Err(DocError::Exists(crate::graph::vault_relative_path(
+        vault, &target,
+    )))
 }
 
 /// The original stem of a trashed doc file: a stem ending in the exact
@@ -3302,7 +3320,7 @@ fn restore_doc_inner(vault: &Vault, id_or_stem: &str) -> Result<PathBuf, Restore
             id_matches.len(),
             id_matches
                 .iter()
-                .map(|p| p.display().to_string())
+                .map(|p| crate::graph::vault_relative_path(vault, p))
                 .collect::<Vec<_>>()
                 .join(", ")
         )));
@@ -3313,7 +3331,7 @@ fn restore_doc_inner(vault: &Vault, id_or_stem: &str) -> Result<PathBuf, Restore
             "restore {wanted:?} is ambiguous: {}",
             stem_matches
                 .iter()
-                .map(|p| p.display().to_string())
+                .map(|p| crate::graph::vault_relative_path(vault, p))
                 .collect::<Vec<_>>()
                 .join(", ")
         )));
@@ -3329,7 +3347,7 @@ fn restore_doc_inner(vault: &Vault, id_or_stem: &str) -> Result<PathBuf, Restore
     };
     let file_name = path.file_name().and_then(OsStr::to_str).unwrap_or("doc.md");
     let stem = path.file_stem().and_then(OsStr::to_str).unwrap_or("doc");
-    let target = free_collision_target(&docs, file_name, trashed_base_stem(stem))?;
+    let target = free_collision_target(vault, &docs, file_name, trashed_base_stem(stem))?;
     fs::rename(&path, &target)?;
     Ok(target)
 }
@@ -3463,7 +3481,7 @@ fn write_doc_text_with_version_lockheld_with(
 ) -> Result<Doc, DocError> {
     let current = read_doc_at(path)?;
     if let Some(expected_version) = expected_version {
-        validate_version(&current, expected_version)?;
+        validate_version(vault, &current, expected_version)?;
     }
     let current_text = current.doc.to_markdown();
     let updated = prepare_doc_text_with(vault, &current.path, &current_text, text, register)?;
@@ -3479,9 +3497,11 @@ fn write_doc_text_with_version_lockheld_with(
                 // The lock-held re-check is the guard form of the one
                 // check: the caller's token against the bytes
                 // that won the race.
-                if let Err(precondition) =
-                    crate::mutation::check(&actual, Some(expected), &path.display().to_string())
-                {
+                if let Err(precondition) = crate::mutation::check(
+                    &actual,
+                    Some(expected),
+                    &crate::graph::vault_relative_path(vault, path),
+                ) {
                     return Err(DocError::Precondition(precondition));
                 }
             }
@@ -3806,7 +3826,7 @@ pub fn write_doc_body_checked(
     body: &str,
 ) -> Result<Doc, DocError> {
     let current = read_doc(vault, id_or_path)?;
-    validate_version(&current, expected_version)?;
+    validate_version(vault, &current, expected_version)?;
     let _lock = crate::edit_batch::lock_target_path(vault, &current.path)?;
     write_doc_body_checked_lockheld(vault, &current.path, expected_version, body)
 }
@@ -3836,7 +3856,7 @@ fn write_doc_body_checked_lockheld_with(
     register: Option<&crate::target::RegisterSnapshot>,
 ) -> Result<Doc, DocError> {
     let current = read_doc_at(path)?;
-    validate_version(&current, expected_version)?;
+    validate_version(vault, &current, expected_version)?;
     let mut parsed = current.doc;
     parsed.body = body.to_string();
     write_doc_text_with_version_lockheld_with(
@@ -4166,14 +4186,16 @@ fn import_doc_with_probe(
     if !is_importable_path(vault, path) {
         return Err(DocError::NotFound(format!(
             "path is not an importable markdown file under docs/: {}",
-            path.display()
+            crate::graph::vault_relative_path(vault, path)
         )));
     }
     // A missing file is NotFound, named — not a bare I/O error (the
     // per-file import report and the MCP tool both surface the error
     // without the CLI's path wrapper).
     if !path.is_file() {
-        return Err(DocError::NotFound(path.display().to_string()));
+        return Err(DocError::NotFound(crate::graph::vault_relative_path(
+            vault, path,
+        )));
     }
     let text = fs::read_to_string(path)?;
     let doc = Document::parse(&text)?;
@@ -4533,8 +4555,8 @@ fn import_relocation_target(
     let relative = base.strip_prefix(vault.docs_dir()).map_err(|_| {
         DocError::Config(format!(
             "the declared placement {} does not resolve under the docs root {}",
-            base.display(),
-            vault.docs_dir().display()
+            crate::graph::vault_relative_path(vault, &base),
+            crate::graph::vault_relative_path(vault, &vault.docs_dir())
         ))
     })?;
     let docs_root = docs_route_root(vault)?;
@@ -4600,7 +4622,7 @@ fn adr_import_identity(
     let name = source
         .file_name()
         .and_then(OsStr::to_str)
-        .ok_or_else(|| DocError::NotFound(source.display().to_string()))?;
+        .ok_or_else(|| DocError::NotFound(crate::graph::vault_relative_path(vault, source)))?;
     let text = fs::read_to_string(source)?;
     let document = Document::parse(&text)?;
     let field_raw = document
@@ -4645,7 +4667,7 @@ fn adr_import_identity(
                     "claims ADR number {}, which {} already holds: give this document a \
                      number no other document claims, {}",
                     adr_number_label(number),
-                    vault_relative_display(vault, &holder.path),
+                    crate::graph::vault_relative_path(vault, &holder.path),
                     movement.retry()
                 ),
             ));
@@ -4668,7 +4690,7 @@ fn adr_import_identity(
         let stem = source
             .file_stem()
             .and_then(OsStr::to_str)
-            .ok_or_else(|| DocError::NotFound(source.display().to_string()))?;
+            .ok_or_else(|| DocError::NotFound(crate::graph::vault_relative_path(vault, source)))?;
         format!("{canonical}-{stem}.md")
     };
     let writes_field = field_raw.as_deref() != Some(canonical.as_str());
@@ -4714,7 +4736,7 @@ impl PreparedRelocation {
         };
         let target_parent = planned
             .parent()
-            .ok_or_else(|| DocError::NotFound(planned.display().to_string()))?
+            .ok_or_else(|| DocError::NotFound(crate::graph::vault_relative_path(vault, &planned)))?
             .to_path_buf();
         // The destination directory's lock comes FIRST. An ADR number is
         // allocated by a scan-then-write over the whole docs tree while
@@ -4730,7 +4752,9 @@ impl PreparedRelocation {
         // An occupied destination refuses before the plan; the authoritative
         // check runs again under the transaction's locks.
         if target.exists() {
-            return Err(DocError::Exists(target));
+            return Err(DocError::Exists(crate::graph::vault_relative_path(
+                vault, &target,
+            )));
         }
         let register = crate::target::RegisterSnapshot::load(vault);
         let old_rel = graph_normalize_path(vault, source);
@@ -4738,7 +4762,9 @@ impl PreparedRelocation {
         let plan = plan_inbound_rewrites(vault, &register, &old_rel, &new_rel)?;
         let locks = lock_move_transaction(vault, source, &target, &plan)?;
         if target.exists() {
-            return Err(DocError::Exists(target));
+            return Err(DocError::Exists(crate::graph::vault_relative_path(
+                vault, &target,
+            )));
         }
         let _ = new_rel;
         Ok(Some(Self {
@@ -4800,7 +4826,7 @@ impl PreparedRelocation {
         .map_err(|error| inbound_batch_error(vault, &source, &target, planned, error))?;
         let target_parent = target
             .parent()
-            .ok_or_else(|| DocError::NotFound(target.display().to_string()))?;
+            .ok_or_else(|| DocError::NotFound(crate::graph::vault_relative_path(vault, &target)))?;
         let inbound = InboundProgress {
             written: planned,
             planned,
@@ -4827,7 +4853,7 @@ impl PreparedRelocation {
                 &target,
                 inbound,
                 completed,
-                DocError::Exists(target.clone()),
+                DocError::Exists(crate::graph::vault_relative_path(vault, &target)),
             ));
         }
         fs::rename(&source, &target).map_err(|cause| {
@@ -4920,10 +4946,12 @@ pub fn import_doc_opts_with_schema_checked(
             let current = read_doc(vault, &path.display().to_string())?;
             if expected_version.is_empty() {
                 return Err(DocError::Precondition(
-                    crate::mutation::PreconditionError::required(&path.display().to_string()),
+                    crate::mutation::PreconditionError::required(
+                        &crate::graph::vault_relative_path(vault, path),
+                    ),
                 ));
             }
-            validate_version(&current, expected_version)?;
+            validate_version(vault, &current, expected_version)?;
         }
     }
     // Delegate to the canonical writer.
@@ -4952,7 +4980,7 @@ pub fn import_frontmatter_entry(
 ) -> Result<ImportOutcome, DocError> {
     if requested_type.is_some() {
         return Err(DocError::ImportTypeRoute {
-            path: vault_relative_display(vault, path),
+            path: crate::graph::vault_relative_path(vault, path),
         });
     }
     import_doc_opts_with_schema_checked(vault, path, opts, expected_version)
@@ -5096,7 +5124,7 @@ fn resolve_import_file(vault: &Vault, input: &str) -> Result<PathBuf, DocError> 
     match (root_exists, docs_exists) {
         (true, true) if !same_entry(&root_candidate, &docs_candidate) => Err(refuse(format!(
             "names two files: {relative} and {} — name one by its path",
-            vault_relative_display(vault, &docs_candidate)
+            crate::graph::vault_relative_path(vault, &docs_candidate)
         ))),
         (true, _) => Ok(root_candidate),
         (false, true) => Ok(docs_candidate),
@@ -5109,7 +5137,7 @@ fn resolve_import_file(vault: &Vault, input: &str) -> Result<PathBuf, DocError> 
         // miss names the spellings that were tried and nothing else.
         (false, false) => Err(DocError::NotFound(format!(
             "no file at {relative} or {}",
-            vault_relative_display(vault, &docs_candidate)
+            crate::graph::vault_relative_path(vault, &docs_candidate)
         ))),
     }
 }
@@ -5150,14 +5178,6 @@ fn same_entry(left: &Path, right: &Path) -> bool {
             (fs::canonicalize(left), fs::canonicalize(right)),
             (Ok(left), Ok(right)) if left == right
         )
-}
-
-/// The vault-relative, `/`-separated spelling of `path`, for messages.
-fn vault_relative_display(vault: &Vault, path: &Path) -> String {
-    path.strip_prefix(&vault.root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace(std::path::MAIN_SEPARATOR, "/")
 }
 
 /// The register key a path inside the vault derives: the canonical,
@@ -5263,7 +5283,7 @@ impl ImportRouteRefusal {
 
 /// The route `path` takes, or the refusal that says why it takes none.
 fn import_route_for(vault: &Vault, path: &Path, input: &str) -> Result<ImportRoute, DocError> {
-    let relative = vault_relative_display(vault, path);
+    let relative = crate::graph::vault_relative_path(vault, path);
     if let Some(component) = rejected_entry_component(vault, &relative) {
         return Err(ImportRouteRefusal::Storage(component).into_error(input));
     }
@@ -5295,7 +5315,7 @@ fn rejected_entry_component(vault: &Vault, relative: &str) -> Option<&'static st
 /// Why an entry-creation path failed one of the boundary clauses.
 fn entry_refusal(vault: &Vault, path: &Path, reason: String) -> DocError {
     DocError::EntryPath {
-        path: vault_relative_display(vault, path),
+        path: crate::graph::vault_relative_path(vault, path),
         reason,
     }
 }
@@ -5714,7 +5734,8 @@ fn stem_collision(
     // One spelling for every path the report names: the register key the
     // path derives, which is what a reader can type on any platform.
     let spelling = |path: &Path| {
-        entry_key_from_path(vault, path).unwrap_or_else(|| vault_relative_display(vault, path))
+        entry_key_from_path(vault, path)
+            .unwrap_or_else(|| crate::graph::vault_relative_path(vault, path))
     };
     let mut register: Vec<String> = tier.register.iter().map(|path| spelling(path)).collect();
     if prospective && !register.iter().any(|existing| existing == key) {
@@ -6079,7 +6100,7 @@ fn set_doc_category_with(
         .path
         .file_name()
         .and_then(OsStr::to_str)
-        .ok_or_else(|| DocError::NotFound(doc.path.display().to_string()))?;
+        .ok_or_else(|| DocError::NotFound(crate::graph::vault_relative_path(vault, &doc.path)))?;
     let target = target_dir.join(file_name);
     // Compute the category-updated candidate BEFORE any side effect: the
     // frontmatter rewrite can be refused (a lossy render), and a refusal
@@ -6087,7 +6108,7 @@ fn set_doc_category_with(
     // candidate serves the in-place arm; the move path recomputes it from
     // the re-read under the file-key pass.
     if target == doc.path {
-        let text = read_move_source_text(&doc.path)?;
+        let text = read_move_source_text(vault, &doc.path)?;
         let with_category = parse::set_frontmatter_key(&text, "category", string(category))?;
         // The file already sits at the category's home: the op is
         // complete only when the frontmatter agrees. A stale or absent
@@ -6127,11 +6148,13 @@ fn set_doc_category_with(
         });
     }
     if target.exists() {
-        return Err(DocError::Exists(target));
+        return Err(DocError::Exists(crate::graph::vault_relative_path(
+            vault, &target,
+        )));
     }
     let target_parent = target
         .parent()
-        .ok_or_else(|| DocError::NotFound(target.display().to_string()))?;
+        .ok_or_else(|| DocError::NotFound(crate::graph::vault_relative_path(vault, &target)))?;
     // Rewrite the inbound links BEFORE the move, through the same
     // all-or-nothing cycle the rename uses: every file that names the
     // old path (in any accepted form) is repointed at the moved file's
@@ -6162,7 +6185,7 @@ fn set_doc_category_with(
     // Re-read the source under its held key so the move binds to the
     // file the pass guards; a concurrent move of the source surfaces as a
     // loud miss before any rewrite commits.
-    let doc = read_move_source(&doc.path)?;
+    let doc = read_move_source(vault, &doc.path)?;
     // Pre-flight against the re-read: the frontmatter render can be
     // refused (a lossy frontmatter), and a refusal must leave the vault
     // untouched — no inbound rewrite, no move. The text this arm writes is
@@ -6179,7 +6202,9 @@ fn set_doc_category_with(
     // does not exclude that, because a move of the landed file holds the
     // directory key of its own destination.
     if target.exists() {
-        return Err(DocError::Exists(target));
+        return Err(DocError::Exists(crate::graph::vault_relative_path(
+            vault, &target,
+        )));
     }
     let planned = rewrites.len();
     apply_inbound_rewrites_locked(
@@ -6229,7 +6254,7 @@ fn set_doc_category_with(
         )
     })?;
     if target.exists() {
-        let cause = DocError::Exists(target.clone());
+        let cause = DocError::Exists(crate::graph::vault_relative_path(vault, &target));
         return Err(partial_move_error(
             vault, &doc.path, &target, inbound, completed, cause,
         ));
@@ -6397,7 +6422,7 @@ fn set_doc_category_checked_inner(
         RegisteredRelocation::Category,
         &doc_target(&doc),
     )?;
-    validate_version(&doc, expected_version)?;
+    validate_version(vault, &doc, expected_version)?;
     // The move lands in `research/<category>`: acquire the destination
     // directory's flock first (the name namespace the file lands in —
     // directory keys precede file keys). The category is validated first
@@ -6413,7 +6438,7 @@ fn set_doc_category_checked_inner(
         .path
         .file_name()
         .and_then(OsStr::to_str)
-        .ok_or_else(|| DocError::NotFound(doc.path.display().to_string()))?;
+        .ok_or_else(|| DocError::NotFound(crate::graph::vault_relative_path(vault, &doc.path)))?;
     let target = target_dir.join(file_name);
     // Compute the category-updated candidate BEFORE any side effect: the
     // frontmatter rewrite can be refused (a lossy render), and a refusal
@@ -6423,7 +6448,7 @@ fn set_doc_category_checked_inner(
     // post-batch refusal can never leave rewritten inbound links behind.
     // The landed text is still derived from the bytes the inbound batch
     // wrote.
-    let text = read_move_source_text(&doc.path)?;
+    let text = read_move_source_text(vault, &doc.path)?;
     let with_category = parse::set_frontmatter_key(&text, "category", string(category))?;
     if target == doc.path {
         // The file already sits at the category's home: the op is
@@ -6470,11 +6495,13 @@ fn set_doc_category_checked_inner(
         });
     }
     if target.exists() {
-        return Err(DocError::Exists(target));
+        return Err(DocError::Exists(crate::graph::vault_relative_path(
+            vault, &target,
+        )));
     }
     let target_parent = target
         .parent()
-        .ok_or_else(|| DocError::NotFound(target.display().to_string()))?;
+        .ok_or_else(|| DocError::NotFound(crate::graph::vault_relative_path(vault, &target)))?;
     // Rewrite the inbound links first, through the same all-or-nothing
     // cycle the rename uses: every file that names the old path (in any
     // accepted form) is repointed at the moved file's own relative
@@ -6499,8 +6526,8 @@ fn set_doc_category_checked_inner(
     // Re-read and revalidate the source under its held key: the plan was
     // built without the file keys, so the version check and the move bind
     // to the same file the pass guards.
-    let doc = read_move_source(&doc.path)?;
-    validate_version(&doc, expected_version)?;
+    let doc = read_move_source(vault, &doc.path)?;
+    validate_version(vault, &doc, expected_version)?;
     // The destination checks bind under the destination directory's key
     // and the destination file's key. Re-checking before the batch keeps
     // an occupied destination from committing rewrites first. The
@@ -6512,7 +6539,9 @@ fn set_doc_category_checked_inner(
     // does not exclude that, because a move of the landed file holds the
     // directory key of its own destination.
     if target.exists() {
-        return Err(DocError::Exists(target));
+        return Err(DocError::Exists(crate::graph::vault_relative_path(
+            vault, &target,
+        )));
     }
     let planned = rewrites.len();
     apply_inbound_rewrites_locked(
@@ -6624,7 +6653,7 @@ fn land_category_checked(
         )
     })?;
     if target.exists() {
-        let cause = DocError::Exists(target.to_path_buf());
+        let cause = DocError::Exists(crate::graph::vault_relative_path(vault, target));
         return Err(partial_move_error(
             vault, source, target, inbound, completed, cause,
         ));
@@ -7125,8 +7154,8 @@ pub(crate) fn placement_directory(
     let relative = base.strip_prefix(vault.docs_dir()).map_err(|_| {
         DocError::Config(format!(
             "the declared placement {} does not resolve under the docs root {}",
-            base.display(),
-            vault.docs_dir().display()
+            crate::graph::vault_relative_path(vault, &base),
+            crate::graph::vault_relative_path(vault, &vault.docs_dir())
         ))
     })?;
     let docs_root = docs_route_root(vault)?;
@@ -7300,12 +7329,12 @@ pub(crate) fn adr_explicit_path_identity(
     let dest_name = destination
         .file_name()
         .and_then(OsStr::to_str)
-        .ok_or_else(|| DocError::NotFound(destination.display().to_string()))?;
+        .ok_or_else(|| DocError::NotFound(crate::graph::vault_relative_path(vault, destination)))?;
     let dest_marker = adr_number_from_file_name(dest_name);
     let source_name = source
         .file_name()
         .and_then(OsStr::to_str)
-        .ok_or_else(|| DocError::NotFound(source.display().to_string()))?;
+        .ok_or_else(|| DocError::NotFound(crate::graph::vault_relative_path(vault, source)))?;
     let text = fs::read_to_string(source)?;
     let document = Document::parse(&text)?;
     let field_raw = document
@@ -7345,7 +7374,7 @@ pub(crate) fn adr_explicit_path_identity(
                 format!(
                     "claims ADR number {expected}, which {} already holds: give this \
                          document a number no other document claims, then rename it again",
-                    vault_relative_display(vault, &holder.path)
+                    crate::graph::vault_relative_path(vault, &holder.path)
                 ),
             ));
         }
@@ -7395,7 +7424,7 @@ pub(crate) fn adr_explicit_path_identity(
                 format!(
                     "claims ADR number {label}, which {} already holds: give this \
                          document a number no other document claims, then rename it again",
-                    vault_relative_display(vault, &holder.path)
+                    crate::graph::vault_relative_path(vault, &holder.path)
                 ),
             ));
         }
@@ -7594,7 +7623,7 @@ fn doc_rename_checked_inner_full(
             crate::mutation::PreconditionError::required(id_or_path),
         ));
     }
-    validate_version(&current, expected_version)?;
+    validate_version(vault, &current, expected_version)?;
     // The move's source address is the graph's, computed once and used by
     // the plan and by the depth this destination preserves.
     let old_rel = graph_address(vault, &current.path);
@@ -7676,7 +7705,7 @@ fn doc_rename_checked_inner_full(
             // of the register boundary.
             let docs_root = docs_route_root(vault)?;
             if !destination.starts_with(&docs_root) {
-                let display = vault_relative_display(vault, destination);
+                let display = crate::graph::vault_relative_path(vault, destination);
                 return Err(DocError::EntryPath {
                     path: display.clone(),
                     reason: format!("{display} does not resolve under the docs root"),
@@ -7691,10 +7720,9 @@ fn doc_rename_checked_inner_full(
                     ImportRoute::Frontmatter,
                 ));
             }
-            let directory = destination
-                .parent()
-                .map(Path::to_path_buf)
-                .ok_or_else(|| DocError::NotFound(destination.display().to_string()))?;
+            let directory = destination.parent().map(Path::to_path_buf).ok_or_else(|| {
+                DocError::NotFound(crate::graph::vault_relative_path(vault, destination))
+            })?;
             (destination.to_path_buf(), directory)
         }
     };
@@ -7802,8 +7830,8 @@ fn doc_rename_checked_inner_full(
     // Re-read and revalidate the source under its held key: the plan was
     // built without the file keys, so the bytes the caller's token
     // described are re-checked before any rewrite commits.
-    let current = read_move_source(&current.path)?;
-    validate_version(&current, expected_version)?;
+    let current = read_move_source(vault, &current.path)?;
+    validate_version(vault, &current, expected_version)?;
     // The destination checks bind under the destination directory's key
     // and the destination file's key. Re-checking before the batch keeps
     // an occupied destination from committing rewrites first. The
@@ -7814,7 +7842,9 @@ fn doc_rename_checked_inner_full(
     // makes the set correct for the category arms, whose destination
     // directory key does not cover the path they land on.
     if new_path.exists() {
-        return Err(DocError::Exists(new_path));
+        return Err(DocError::Exists(crate::graph::vault_relative_path(
+            vault, &new_path,
+        )));
     }
 
     // Step 5: commit the inbound-link rewrites through the lock-held
@@ -7852,7 +7882,7 @@ fn doc_rename_checked_inner_full(
     // existing destination, and only a writer that bypasses the vault's
     // locks can create the destination after the pass above.
     if new_path.exists() {
-        let cause = DocError::Exists(new_path.clone());
+        let cause = DocError::Exists(crate::graph::vault_relative_path(vault, &new_path));
         return Err(partial_move_error(
             vault,
             &current.path,
@@ -8324,10 +8354,7 @@ fn repair_verification_error(error: DocError, new_rel: &str) -> DocError {
 /// `build_vault_graph` uses for node paths. Symlinks are not resolved
 /// (the rename seam works on the canonical paths already).
 fn graph_normalize_path(vault: &Vault, path: &Path) -> String {
-    path.strip_prefix(&vault.root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace(std::path::MAIN_SEPARATOR, "/")
+    crate::graph::vault_relative_path(vault, path)
 }
 
 /// A document's graph address: the spelling the content walk reports,
@@ -9469,7 +9496,7 @@ fn read_inbound_source(
             })
         }
         Some(_) if !context.owns_managed_sections() => {
-            let source_doc = read_move_source(source_os)?;
+            let source_doc = read_move_source(vault, source_os)?;
             Ok(InboundRead {
                 address: InboundRewrite::PlainMarkdown(source_os.to_path_buf()),
                 body: source_doc.doc.body.clone(),
@@ -9478,7 +9505,7 @@ fn read_inbound_source(
             })
         }
         _ => {
-            let source_doc = read_move_source(source_os)?;
+            let source_doc = read_move_source(vault, source_os)?;
             Ok(InboundRead {
                 address: InboundRewrite::Doc(source_os.to_path_buf()),
                 body: source_doc.doc.body.clone(),
@@ -9723,7 +9750,7 @@ fn apply_inbound_rewrites_body(
                 // Use the exact-path alias so duplicate-stem inbound
                 // files bind to the right sibling.
                 let current = read_doc_at(path).map_err(InboundBatchError::Preflight)?;
-                validate_version(&current, version).map_err(InboundBatchError::Preflight)?;
+                validate_version(vault, &current, version).map_err(InboundBatchError::Preflight)?;
             }
             InboundRewrite::PlainMarkdown(path) => {
                 let current_text = fs::read_to_string(path)
@@ -9731,7 +9758,7 @@ fn apply_inbound_rewrites_body(
                 crate::mutation::check(
                     &crate::edit_batch::version_for(&current_text),
                     Some(version.as_str()),
-                    &path.display().to_string(),
+                    &crate::graph::vault_relative_path(vault, path),
                 )
                 .map_err(DocError::from)
                 .map_err(InboundBatchError::Preflight)?;
@@ -9785,7 +9812,7 @@ fn apply_inbound_rewrites_body(
                     .map(|_landed| ())
             }
             InboundRewrite::PlainMarkdown(path) => {
-                write_plain_markdown_checked_lockheld(path, version, body)
+                write_plain_markdown_checked_lockheld(vault, path, version, body)
             }
             InboundRewrite::Issue(id) => {
                 // Re-read the issue so the write binds to the current
@@ -9826,12 +9853,13 @@ fn apply_inbound_rewrites_body(
 /// [`DocError::Io`] on filesystem errors; [`DocError::Precondition`] when
 /// the caller's token is absent or not current.
 fn write_plain_markdown_checked_lockheld(
+    vault: &Vault,
     path: &Path,
     expected_version: &str,
     text: &str,
 ) -> Result<(), DocError> {
     let current_text = fs::read_to_string(path)?;
-    let target = path.display().to_string();
+    let target = crate::graph::vault_relative_path(vault, path);
     crate::mutation::check(
         &crate::edit_batch::version_for(&current_text),
         Some(expected_version),
@@ -14746,7 +14774,7 @@ mod forward_target_report_tests {
             vec!["docs/third.md: it was moved or deleted".to_string()],
             "the report names the target and the reason"
         );
-        let notice = rename_verification_notice(&outcome.path, &report)
+        let notice = rename_verification_notice(&vault, &outcome.path, &report)
             .expect("an unresolved report carries a notice");
         assert!(
             notice.contains("docs/third.md"),
@@ -14807,7 +14835,7 @@ mod forward_target_report_tests {
             vec!["docs/research/cat-src/third.md: it was moved or deleted".to_string()],
             "the report names the target and the reason"
         );
-        let notice = move_verification_notice(&change.to, &report)
+        let notice = move_verification_notice(&vault, &change.to, &report)
             .expect("an unresolved report carries a notice");
         assert!(
             notice.contains("docs/research/cat-src/third.md"),
@@ -15141,7 +15169,7 @@ mod rename_destination_tests {
         let DocError::Exists(path) = error else {
             panic!("an occupied destination is an `Exists`: {error:?}");
         };
-        assert_eq!(path, occupied);
+        assert_eq!(path, crate::graph::vault_relative_path(&vault, &occupied));
         assert_eq!(fs::read(&source)?, source_before, "the source is untouched");
         assert_eq!(
             fs::read(&occupied)?,
