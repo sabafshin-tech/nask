@@ -13,13 +13,20 @@
 //! - **Vocabulary**: every code-owned vocabulary — config keys,
 //!   conformance rules, section toggles, lint modes, doc types, template
 //!   names, query-DSL names, and the read views — appears on the page
-//!   that documents it (no narrative-coverage claim: the gate checks
-//!   tokens, not prose).
+//!   that documents it.
+//! - **Registry bindings**: authored claims are compared with the
+//!   code-owned registries by set or value equality — status machines,
+//!   issue types, doc types, templates, config defaults, environment
+//!   variables, query-DSL spellings, read views, element ops, lint rule
+//!   ids, the page map, and runtime navigation declarations — over
+//!   parsed structures rather than token presence. Free-text descriptions
+//!   remain ungated.
 #![expect(
     clippy::expect_used,
     reason = "tests exercise failure paths and expect freely"
 )]
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -27,6 +34,7 @@ use nask_core::config;
 use nask_core::guide::{self, PageSource, RuntimeBytes};
 use nask_core::resources;
 use nask_core::unified::ReadView;
+use nask_core::workflow::StatusMachine;
 
 /// The repository root (`crates/nask-core` → `../..`).
 fn repo_root() -> PathBuf {
@@ -111,6 +119,208 @@ fn prose_with_placeholders_for_links(text: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// The repository-relative file content.
+fn repo_file(relative: &str) -> String {
+    let path = repo_root().join(relative);
+    fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// The lines between `heading` and the next heading of the same or a
+/// higher level. The heading line must match exactly.
+fn section_text<'a>(markdown: &'a str, heading: &str) -> &'a str {
+    let mut offset = 0usize;
+    let mut body_start = None;
+    for line in markdown.split_inclusive('\n') {
+        if line.trim_end_matches(['\r', '\n']) == heading {
+            body_start = Some(offset + line.len());
+            break;
+        }
+        offset += line.len();
+    }
+    let body_start = body_start.unwrap_or_else(|| panic!("heading {heading:?} not found"));
+    let rest = &markdown[body_start..];
+    let level = heading.chars().take_while(|ch| *ch == '#').count();
+    let mut inner = 0usize;
+    for line in rest.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if let Some(after) = trimmed.strip_prefix('#') {
+            let next_level = 1 + after.chars().take_while(|ch| *ch == '#').count();
+            if next_level <= level {
+                return &rest[..inner];
+            }
+        }
+        inner += line.len();
+    }
+    rest
+}
+
+/// The body of the first fenced `yaml` block in `markdown`.
+fn fenced_yaml_blocks(markdown: &str) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut current = String::new();
+    let mut inside = false;
+    for line in markdown.lines() {
+        let trimmed = line.trim_start();
+        if inside {
+            if trimmed == "```" {
+                blocks.push(std::mem::take(&mut current));
+                inside = false;
+            } else {
+                current.push_str(line);
+                current.push('\n');
+            }
+        } else if trimmed == "```yaml" {
+            inside = true;
+            current.clear();
+        }
+    }
+    blocks
+}
+
+/// Split one GFM table row into trimmed cells.
+fn split_table_row(line: &str) -> Vec<String> {
+    line.trim()
+        .trim_matches('|')
+        .split('|')
+        .map(|cell| cell.trim().to_string())
+        .collect()
+}
+
+/// The data rows of the first GFM table in `section` (header and
+/// separator rows dropped).
+fn markdown_table_rows(section: &str) -> Vec<Vec<String>> {
+    let lines: Vec<&str> = section
+        .lines()
+        .filter(|line| line.trim_start().starts_with('|'))
+        .collect();
+    if lines.len() < 2 {
+        return Vec::new();
+    }
+    lines[2..]
+        .iter()
+        .map(|line| split_table_row(line))
+        .collect()
+}
+
+/// Every backticked token in `text`, in order of appearance.
+fn backticked(text: &str) -> Vec<String> {
+    text.split('`')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_string)
+        .collect()
+}
+
+/// A markdown link cell `[label](target)` split into its label and target.
+fn markdown_link(cell: &str) -> Option<(&str, &str)> {
+    let rest = cell.strip_prefix('[')?;
+    let (label, rest) = rest.split_once("](")?;
+    let target = rest.strip_suffix(')')?;
+    Some((label, target))
+}
+
+/// Strip balanced parenthetical groups from prose, preserving the text
+/// outside them.
+fn strip_parentheticals(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut depth = 0usize;
+    for ch in text.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            other if depth == 0 => out.push(other),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Every `<prefix><token>` token in `text`: characters after the prefix
+/// continue while they are uppercase letters, digits, or `extra`.
+fn prefix_tokens(text: &str, prefix: &str, extra: &[char]) -> BTreeSet<String> {
+    let mut tokens = BTreeSet::new();
+    let mut rest = text;
+    while let Some(position) = rest.find(prefix) {
+        let tail = &rest[position..];
+        let end = tail
+            .char_indices()
+            .skip(prefix.len())
+            .find(|(_, ch)| !(ch.is_ascii_uppercase() || ch.is_ascii_digit() || extra.contains(ch)))
+            .map_or(tail.len(), |(index, _)| index);
+        tokens.insert(tail[..end].to_string());
+        rest = &tail[end..];
+    }
+    tokens
+}
+
+/// Every `NASK_*` environment-variable name in `text`.
+fn env_names(text: &str) -> BTreeSet<String> {
+    prefix_tokens(text, "NASK_", &['_'])
+}
+
+/// The per-op bullet name: a line beginning ``- `name` —`` whose name is
+/// a `snake_case` op tag.
+fn bullet_op_name(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("- `")?;
+    let (name, _) = rest.split_once("` — ")?;
+    name.chars()
+        .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
+        .then(|| name.to_string())
+}
+
+/// The `config::REGISTRY` entry for `key`.
+fn registry_entry(key: &str) -> &'static config::ConfigEntry {
+    config::REGISTRY
+        .iter()
+        .find(|entry| entry.key == key)
+        .unwrap_or_else(|| panic!("missing registry key {key}"))
+}
+
+/// The on/off toggle sets a registry default phrase states.
+fn toggle_default_sets(default: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut on = BTreeSet::new();
+    let mut off = BTreeSet::new();
+    for clause in default.split(';') {
+        let (names, state) = clause
+            .trim()
+            .rsplit_once(' ')
+            .unwrap_or_else(|| panic!("toggle default clause has no state word: {clause:?}"));
+        let target = match state {
+            "on" => &mut on,
+            "off" => &mut off,
+            other => panic!("unexpected toggle default state {other:?}"),
+        };
+        for name in names.split('/') {
+            target.insert(name.to_string());
+        }
+    }
+    (on, off)
+}
+
+/// The `op` const values of a serialised `ElementOp` schema tree.
+fn collect_op_consts(value: &serde_json::Value, out: &mut Vec<String>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            if let Some(tag) = map
+                .get("op")
+                .and_then(|op| op.get("const"))
+                .and_then(serde_json::Value::as_str)
+            {
+                out.push(tag.to_string());
+            }
+            for child in map.values() {
+                collect_op_consts(child, out);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_op_consts(item, out);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[test]
@@ -755,16 +965,77 @@ fn reference_lint_serves_the_catalogue_and_exact_native_rule_ids() {
         ),
         "reference/lint ships as the hybrid runtime class"
     );
-    assert_eq!(
-        nask_core::lint::NATIVE_RULE_IDS.len(),
-        31,
-        "the native rule id set is pinned"
-    );
     let body = served_body(page);
     for id in nask_core::lint::NATIVE_RULE_IDS {
         assert!(
             body.contains(&format!("`{id}`")),
             "the lint reference must name the native rule `{id}`:\n{body}"
+        );
+    }
+    // The authored fragment's tables are set-equal to the code-owned
+    // rule registries; the count derives from the sets.
+    let fragment = repo_file("crates/nask-core/resources/guides/fragments/reference-lint.md");
+    let disabled_rows = markdown_table_rows(section_text(&fragment, "## The default rule set"));
+    let disabled: BTreeSet<String> = disabled_rows
+        .iter()
+        .map(|row| {
+            backticked(&row[0])
+                .into_iter()
+                .next()
+                .expect("a disabled-rule cell is backticked")
+        })
+        .collect();
+    let expected_disabled: BTreeSet<String> = nask_core::lint::NASK_DEFAULT_DISABLE
+        .iter()
+        .map(|id| (*id).to_string())
+        .collect();
+    assert_eq!(
+        disabled, expected_disabled,
+        "the lint reference's disabled-rules table must equal NASK_DEFAULT_DISABLE"
+    );
+
+    let native_rows = markdown_table_rows(section_text(&fragment, "## Native rules"));
+    let native: BTreeSet<String> = native_rows
+        .iter()
+        .map(|row| {
+            backticked(&row[0])
+                .into_iter()
+                .next()
+                .expect("a native-rule cell is backticked")
+        })
+        .collect();
+    let mut expected_native: BTreeSet<String> = nask_core::lint::NATIVE_RULE_IDS
+        .iter()
+        .map(|id| (*id).to_string())
+        .collect();
+    expected_native.insert("SECTIONS".to_string());
+    expected_native.insert("FRONTMATTER".to_string());
+    assert_eq!(
+        native, expected_native,
+        "the lint reference's native-rules table must equal NATIVE_RULE_IDS plus the conformance pair"
+    );
+
+    let managed: BTreeSet<String> = prefix_tokens(&fragment, "MANAGED-", &['-']);
+    let expected_managed: BTreeSet<String> = config::MANAGED_RULE_IDS
+        .iter()
+        .map(|id| (*id).to_string())
+        .collect();
+    assert_eq!(
+        managed, expected_managed,
+        "the lint reference's managed-path paragraph must name exactly config::MANAGED_RULE_IDS"
+    );
+
+    let optin_rows = markdown_table_rows(section_text(&fragment, "## Curated opt-ins"));
+    assert!(!optin_rows.is_empty(), "the curated opt-ins table exists");
+    for row in optin_rows {
+        let rule = backticked(&row[0])
+            .into_iter()
+            .next()
+            .expect("an opt-in rule cell is backticked");
+        let catalogue_row = format!("[{rule}](https://rumdl.dev/{}/)", rule.to_lowercase());
+        assert!(
+            body.contains(&catalogue_row),
+            "the generated rumdl catalogue must carry the opt-in rule {rule}"
         );
     }
     // The generated catalogue comes from the pinned rumdl library.
@@ -795,5 +1066,729 @@ fn the_agents_page_documents_listing_metadata_and_completions() {
             body.contains(fragment),
             "the agents page must carry {fragment:?}:\n{body}"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Registry-binding gates
+// ---------------------------------------------------------------------------
+
+#[test]
+fn fsm_literal_block_in_workflows_page_matches_the_status_machines() {
+    let page = wiki_page("config/workflows.md");
+    let blocks = fenced_yaml_blocks(&page);
+    assert_eq!(
+        blocks.len(),
+        1,
+        "the workflows page carries one status-machine YAML block"
+    );
+    let machine =
+        StatusMachine::load_from_config(&blocks[0]).expect("the workflows YAML block loads");
+    let fsm = nask_core::workflow::default_fsm();
+    assert_eq!(machine.fsm, fsm.fsm, "the block selects the enforcing FSM");
+    assert_eq!(
+        machine.custom, fsm.custom,
+        "the block's status_custom must equal default_fsm"
+    );
+    assert_eq!(
+        machine.sequence, fsm.sequence,
+        "the block's status_sequence must equal default_fsm"
+    );
+    assert_eq!(
+        machine.exit_rules, fsm.exit_rules,
+        "the block's per-status exit-rule targets must equal default_fsm"
+    );
+
+    let modes = section_text(&page, "## Three modes");
+    let rows = markdown_table_rows(modes);
+    let simple_row = rows
+        .iter()
+        .find(|row| row[0].starts_with("`simple`"))
+        .expect("the simple-mode row");
+    assert_eq!(simple_row.len(), 3, "the mode table has three columns");
+    let behaviour = &simple_row[2];
+    let simple = nask_core::workflow::default_simple();
+    let stated_sequence: Vec<String> = backticked(
+        behaviour
+            .split_once(" forward path")
+            .expect("the simple row names its forward path")
+            .0,
+    );
+    let expected_sequence: Vec<String> = simple.sequence.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        stated_sequence, expected_sequence,
+        "the simple-machine forward path must equal default_simple's sequence"
+    );
+    let stated_custom: Vec<String> = backticked(
+        behaviour
+            .split_once(" plus ")
+            .expect("the simple row names its escape hatches")
+            .1
+            .split_once(" escape hatches")
+            .expect("the simple row names its escape hatches")
+            .0,
+    );
+    let expected_custom: Vec<String> = simple.custom.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        stated_custom, expected_custom,
+        "the simple-machine escape hatches must equal default_simple's custom statuses"
+    );
+    let stated_close: Vec<String> = backticked(
+        behaviour
+            .split_once("close from ")
+            .expect("the simple row names the close source")
+            .1,
+    );
+    let expected_close: Vec<String> = simple
+        .close_sources()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        stated_close, expected_close,
+        "the simple-machine close source must equal default_simple's close sources"
+    );
+}
+
+#[test]
+fn default_issue_type_map_in_authored_pages_matches_the_effective_workflow() {
+    let workflow = nask_core::workflow::EffectiveWorkflow::built_in_simple();
+    let default_names: BTreeSet<String> = workflow
+        .issue_types
+        .iter()
+        .map(|issue_type| issue_type.name.clone())
+        .collect();
+    assert!(
+        !default_names.is_empty(),
+        "the default type map is non-empty"
+    );
+
+    let fragment = repo_file("crates/nask-core/resources/guides/fragments/guide-issues.md");
+    let fragment = fragment.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (_, tail) = fragment
+        .split_once("the built-in default map is ")
+        .expect("the issues guide states the default type map");
+    let sentence = tail.split_once('.').map_or(tail, |(head, _)| head);
+    let stated: BTreeSet<String> = backticked(sentence).into_iter().collect();
+    assert_eq!(
+        stated, default_names,
+        "the issues guide's default type-map sentence must name exactly the effective workflow's types"
+    );
+
+    let default_map_claim = |anchor: &str| -> BTreeSet<String> {
+        let after = fragment
+            .split_once(anchor)
+            .unwrap_or_else(|| panic!("the issues guide lacks {anchor:?}"))
+            .1;
+        let before = after
+            .split_once(" in the default map)")
+            .unwrap_or_else(|| panic!("no default-map claim after {anchor:?}"))
+            .0;
+        let tail = before.rsplit_once('(').map_or(before, |(_, tail)| tail);
+        backticked(tail).into_iter().collect()
+    };
+    let leaf_types: BTreeSet<String> = workflow
+        .issue_types
+        .iter()
+        .filter(|issue_type| issue_type.leaf)
+        .map(|issue_type| issue_type.name.clone())
+        .collect();
+    assert_eq!(
+        default_map_claim("`leaf: true` type is child-only"),
+        leaf_types,
+        "the issues guide's leaf-type claim must name exactly the effective workflow's leaf types"
+    );
+    let rollup_types: BTreeSet<String> = workflow
+        .issue_types
+        .iter()
+        .filter(|issue_type| issue_type.done_when_children_done)
+        .map(|issue_type| issue_type.name.clone())
+        .collect();
+    assert_eq!(
+        default_map_claim("`done_when_children_done: true` type rolls"),
+        rollup_types,
+        "the issues guide's roll-up claim must name exactly the effective workflow's roll-up types"
+    );
+
+    let page = wiki_page("config/issue-types.md");
+    let types_section = section_text(&page, "## `types:` — per-type machines");
+    let blocks = fenced_yaml_blocks(types_section);
+    assert_eq!(
+        blocks.len(),
+        1,
+        "the types section carries one YAML example"
+    );
+    let example: serde_yaml::Value =
+        serde_yaml::from_str(&blocks[0]).expect("the types YAML example parses");
+    let mapping = example
+        .get("types")
+        .and_then(serde_yaml::Value::as_mapping)
+        .expect("the types example declares a types mapping");
+    assert!(!mapping.is_empty(), "the types example is non-empty");
+    let derived: BTreeMap<&str, &nask_core::workflow::EffectiveIssueType> = workflow
+        .issue_types
+        .iter()
+        .map(|issue_type| (issue_type.name.as_str(), issue_type))
+        .collect();
+    for (key, value) in mapping {
+        let name = key.as_str().expect("type names are strings");
+        let expected = derived.get(name).unwrap_or_else(|| {
+            panic!(
+                "wiki/config/issue-types.md example names `{name}`, which is not in the default type map"
+            )
+        });
+        let entry = value.as_mapping().expect("a type entry is a mapping");
+        for (field, raw) in entry {
+            let field = field.as_str().expect("type keys are strings");
+            match field {
+                "leaf" => assert_eq!(
+                    raw.as_bool(),
+                    Some(expected.leaf),
+                    "types.{name}.leaf example must equal the effective workflow flag"
+                ),
+                "initial" => assert_eq!(
+                    raw.as_str(),
+                    Some(expected.initial.as_str()),
+                    "types.{name}.initial example must equal the effective workflow status"
+                ),
+                other => panic!("the types example carries an unexpected field {other:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn builtin_doc_type_and_template_name_sets_match_across_registries_and_pages() {
+    let schema: serde_yaml::Value =
+        serde_yaml::from_str(resources::DEFAULT_SCHEMA_YAML).expect("the default schema parses");
+    let manifest_types: BTreeSet<String> = schema
+        .get("doc_types")
+        .and_then(serde_yaml::Value::as_mapping)
+        .expect("the default schema declares doc_types")
+        .keys()
+        .map(|key| {
+            key.as_str()
+                .expect("doc type names are strings")
+                .to_string()
+        })
+        .collect();
+    let template_names_vec = nask_core::template::builtin_doc_template_names();
+    let template_names: BTreeSet<String> = template_names_vec
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect();
+    assert_eq!(
+        template_names.len(),
+        template_names_vec.len(),
+        "built-in doc template names are unique"
+    );
+    assert_eq!(
+        manifest_types, template_names,
+        "default.yaml doc_types and BUILTIN_TEMPLATES must name the same set"
+    );
+
+    let page = wiki_page("reference/doc-types.md");
+    let built_in = section_text(&page, "## Built-in types");
+    let mut documented = BTreeSet::new();
+    for group in built_in.split("\n### ").skip(1) {
+        let (_, body) = group.split_once('\n').unwrap_or(("", group));
+        let paragraph = body.split("\n\n").next().unwrap_or(body);
+        let stripped = strip_parentheticals(paragraph);
+        let listed = stripped.split(" — ").next().unwrap_or(&stripped);
+        documented.extend(backticked(listed));
+    }
+    assert_eq!(
+        documented, manifest_types,
+        "wiki/reference/doc-types.md must list exactly the manifest's built-in doc types"
+    );
+}
+
+#[test]
+fn builtin_issue_template_names_match_the_authored_pages() {
+    let expected_vec = nask_core::template::builtin_issue_template_names();
+    let expected: BTreeSet<String> = expected_vec
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect();
+    assert_eq!(
+        expected.len(),
+        expected_vec.len(),
+        "built-in issue template names are unique"
+    );
+    let fragment = repo_file("crates/nask-core/resources/guides/fragments/guide-issues.md");
+    let templates_page = wiki_page("config/templates.md");
+    for (label, text) in [
+        ("wiki/guide/issues.md authored fragment", fragment.as_str()),
+        ("wiki/config/templates.md", templates_page.as_str()),
+    ] {
+        let (_, tail) = text
+            .split_once("The bundled issue templates are ")
+            .unwrap_or_else(|| panic!("{label} states the bundled issue templates"));
+        let sentence = tail.split_once('.').map_or(tail, |(head, _)| head);
+        let stated: BTreeSet<String> = backticked(sentence).into_iter().collect();
+        assert_eq!(
+            stated, expected,
+            "{label} must name exactly the built-in issue templates"
+        );
+    }
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the curated default assertions read as one checklist across the config pages"
+)]
+fn authored_config_pages_state_the_registry_defaults() {
+    // Only defaults the authored pages actually state are compared;
+    // absence is editorial, and free-text effect descriptions are not
+    // gated.
+    let conformance = wiki_page("config/conformance.md");
+    for heading in ["### Severity rules", "### Non-severity keys"] {
+        let rows = markdown_table_rows(section_text(&conformance, heading));
+        assert!(!rows.is_empty(), "{heading} carries a defaults table");
+        for row in rows {
+            let key = backticked(&row[0])
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| panic!("{heading}: key cell is backticked: {row:?}"));
+            let stated = row[1].trim().trim_matches('`');
+            let expected = registry_entry(&key).default.unwrap_or("—");
+            assert_eq!(
+                stated, expected,
+                "wiki/config/conformance.md states the default of {key}"
+            );
+        }
+    }
+
+    let toggle_rows = markdown_table_rows(section_text(
+        &conformance,
+        "## `doc_sections:` — auto sections",
+    ));
+    assert!(!toggle_rows.is_empty(), "the doc_sections table exists");
+    let mut stated_on = BTreeSet::new();
+    let mut stated_off = BTreeSet::new();
+    for row in toggle_rows {
+        let toggle = backticked(&row[0])
+            .into_iter()
+            .next()
+            .expect("a doc_sections toggle name");
+        match row[1].trim() {
+            "on" => {
+                stated_on.insert(toggle);
+            }
+            "off" => {
+                stated_off.insert(toggle);
+            }
+            other => panic!("unexpected doc_sections default word {other:?}"),
+        }
+    }
+    let registry_toggles = registry_entry("doc_sections.default.<toggle>")
+        .default
+        .expect("doc_sections.default.<toggle> states its default");
+    let (expected_on, expected_off) = toggle_default_sets(registry_toggles);
+    assert_eq!(
+        stated_on, expected_on,
+        "wiki/config/conformance.md's doc_sections on toggles must equal the registry default"
+    );
+    assert_eq!(
+        stated_off, expected_off,
+        "wiki/config/conformance.md's doc_sections off toggles must equal the registry default"
+    );
+
+    let block_rows = markdown_table_rows(section_text(&conformance, "## `lint.blocks`"));
+    let marked: Vec<&Vec<String>> = block_rows
+        .iter()
+        .filter(|row| row[0].contains("(default)"))
+        .collect();
+    assert_eq!(
+        marked.len(),
+        1,
+        "exactly one lint.blocks value carries the default marker"
+    );
+    let stated_block = backticked(&marked[0][0])
+        .into_iter()
+        .next()
+        .expect("the default lint.blocks value is backticked");
+    assert_eq!(
+        stated_block,
+        registry_entry("lint.blocks")
+            .default
+            .expect("lint.blocks default"),
+        "wiki/config/conformance.md states the default lint.blocks value"
+    );
+
+    let issue_types = wiki_page("config/issue-types.md");
+    let type_rows = markdown_table_rows(section_text(
+        &issue_types,
+        "## `types:` — per-type machines",
+    ));
+    assert!(!type_rows.is_empty(), "the types defaults table exists");
+    for row in type_rows {
+        let key = backticked(&row[0]).into_iter().next().expect("a types key");
+        let stated = row[1].trim().trim_matches('`');
+        let expected = registry_entry(&key).default.unwrap_or("—");
+        assert_eq!(
+            stated, expected,
+            "wiki/config/issue-types.md states the default of {key}"
+        );
+    }
+
+    let gating = wiki_page("config/gating.md");
+    let (_, tail) = gating
+        .split_once("Default preset: `")
+        .expect("the gating page states the default preset");
+    let (stated_preset, _) = tail
+        .split_once('`')
+        .expect("the stated preset is backticked");
+    assert_eq!(
+        stated_preset,
+        registry_entry("tools.preset")
+            .default
+            .expect("tools.preset default"),
+        "wiki/config/gating.md states the default tools.preset"
+    );
+
+    let paths = wiki_page("config/paths.md");
+    let (_, tail) = paths
+        .split_once("By default docs live at `")
+        .expect("the paths page states the default docs root");
+    let (stated_docs, tail) = tail
+        .split_once("` and issues at `")
+        .expect("the paths page states the default issues root");
+    let (stated_issues, _) = tail
+        .split_once('`')
+        .expect("the stated issues root is backticked");
+    assert_eq!(
+        stated_docs,
+        registry_entry("paths.docs")
+            .default
+            .expect("paths.docs default"),
+        "wiki/config/paths.md states the default paths.docs"
+    );
+    assert_eq!(
+        stated_issues,
+        registry_entry("paths.issues")
+            .default
+            .expect("paths.issues default"),
+        "wiki/config/paths.md states the default paths.issues"
+    );
+
+    let workflows = wiki_page("config/workflows.md");
+    let (_, tail) = workflows
+        .split_once("`archive.archive_statuses` defaults to `")
+        .expect("the workflows page states the archive status default");
+    let (stated_archive, _) = tail
+        .split_once('`')
+        .expect("the stated archive status list is backticked");
+    assert_eq!(
+        stated_archive,
+        registry_entry("archive.archive_statuses")
+            .default
+            .expect("archive.archive_statuses default"),
+        "wiki/config/workflows.md states the default archive.archive_statuses"
+    );
+}
+
+#[test]
+fn environment_page_lists_exactly_the_env_shadow_set() {
+    let expected: BTreeSet<String> = config::ENV_SHADOWS
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect();
+    let page = wiki_page("config/environment.md");
+    let rows = markdown_table_rows(section_text(&page, "## The variables nask reads"));
+    assert!(!rows.is_empty(), "the environment variable table exists");
+    let listed: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            backticked(&row[0])
+                .into_iter()
+                .next()
+                .expect("a variable cell is backticked")
+        })
+        .collect();
+    assert_eq!(
+        listed.len(),
+        expected.len(),
+        "the environment table lists each variable once"
+    );
+    assert_eq!(
+        listed.iter().cloned().collect::<BTreeSet<_>>(),
+        expected,
+        "wiki/config/environment.md must list exactly config::ENV_SHADOWS"
+    );
+
+    // Other carriers may name a subset only; every named variable must
+    // still be a member of the code-owned set.
+    let carriers = [
+        ("wiki/config/overview.md", wiki_page("config/overview.md")),
+        ("wiki/config/paths.md", wiki_page("config/paths.md")),
+        ("wiki/guide/mcp.md", wiki_page("guide/mcp.md")),
+        (
+            "resources/prompts/vault-guide.md",
+            resources::PROMPT_VAULT_GUIDE.to_string(),
+        ),
+        (
+            "resources/misc/init-config-full.tmpl",
+            resources::INIT_CONFIG_FULL.to_string(),
+        ),
+    ];
+    for (label, text) in carriers {
+        for name in env_names(&text) {
+            assert!(
+                expected.contains(&name),
+                "{label} names {name}, which is not in config::ENV_SHADOWS"
+            );
+        }
+    }
+}
+
+#[test]
+fn query_dsl_reference_set_equals_aliases_and_state_predicates() {
+    let page = wiki_page("reference/query-dsl.md");
+    let rows = markdown_table_rows(section_text(&page, "## Fields"));
+    assert!(!rows.is_empty(), "the query-DSL fields table exists");
+    let mut actual = BTreeSet::new();
+    for row in &rows {
+        actual.extend(backticked(&row[0]));
+        actual.extend(backticked(&row[1]));
+    }
+    let mut expected = BTreeSet::new();
+    for &(name, aliases) in nask_core::query::DSL_FIELD_ALIASES {
+        expected.insert(name.to_string());
+        for &alias in aliases {
+            expected.insert(alias.to_string());
+        }
+    }
+    for predicate in nask_core::oslc::StatePredicate::ALL {
+        expected.insert(predicate.wire_name().to_string());
+    }
+    assert_eq!(
+        actual, expected,
+        "wiki/reference/query-dsl.md's field and alias table must equal DSL_FIELD_ALIASES plus StatePredicate::ALL"
+    );
+    let predicate_row = rows
+        .iter()
+        .find(|row| {
+            nask_core::oslc::StatePredicate::ALL
+                .iter()
+                .all(|predicate| row[0].contains(&format!("`{}`", predicate.wire_name())))
+        })
+        .expect("the query-DSL reference carries one state-predicate row");
+    assert!(
+        predicate_row[3].contains("reserved"),
+        "the state-predicate row notes the reserved names: {:?}",
+        predicate_row[3]
+    );
+}
+
+#[test]
+fn read_reference_table_lists_exactly_readview_all() {
+    let page = wiki_page("reference/read.md");
+    let rows = markdown_table_rows(section_text(&page, "## Views"));
+    let listed: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            backticked(&row[0])
+                .into_iter()
+                .next()
+                .expect("a view cell is backticked")
+        })
+        .collect();
+    let expected: Vec<String> = ReadView::ALL
+        .iter()
+        .map(|view| view.wire_name().to_string())
+        .collect();
+    assert_eq!(
+        listed.len(),
+        expected.len(),
+        "the read reference lists each view once"
+    );
+    assert_eq!(
+        listed.iter().cloned().collect::<BTreeSet<_>>(),
+        expected.iter().cloned().collect::<BTreeSet<_>>(),
+        "wiki/reference/read.md's view table must equal ReadView::ALL"
+    );
+}
+
+#[test]
+fn element_op_reference_lists_exactly_the_serialised_op_tags() {
+    let schema = serde_json::to_value(schemars::schema_for!(nask_core::element_ops::ElementOp))
+        .expect("the ElementOp schema serializes");
+    let mut tags = Vec::new();
+    collect_op_consts(&schema, &mut tags);
+    let schema_tags: BTreeSet<String> = tags.into_iter().collect();
+    assert!(!schema_tags.is_empty(), "the schema emits op const tags");
+
+    let page = wiki_page("reference/op.md");
+    let listed: BTreeSet<String> = page.lines().filter_map(bullet_op_name).collect();
+    let mut element_tags = listed;
+    assert!(
+        element_tags.remove("search_replace"),
+        "the prose fast-follow op is documented on the reference page"
+    );
+    assert_eq!(
+        element_tags, schema_tags,
+        "wiki/reference/op.md's per-op bullets must equal the serialised ElementOp const tags"
+    );
+    let prose_ops: BTreeSet<String> = section_text(&page, "## Prose replacement (docs AND issues)")
+        .lines()
+        .filter_map(bullet_op_name)
+        .collect();
+    assert_eq!(
+        prose_ops,
+        BTreeSet::from(["search_replace".to_string()]),
+        "the prose-replacement section documents the single non-ElementOp fast-follow op"
+    );
+}
+
+#[test]
+fn guide_page_map_matches_the_page_registry() {
+    let page = wiki_page("guide/README.md");
+    let rows = markdown_table_rows(section_text(&page, "## Page map"));
+    assert_eq!(
+        rows.len(),
+        guide::PAGES.len(),
+        "the page map carries one row per registry page"
+    );
+    let mut seen = BTreeSet::new();
+    for row in &rows {
+        assert_eq!(
+            row.len(),
+            4,
+            "a page-map row has Page | Served URI | Covers | Audience: {row:?}"
+        );
+        let uri = backticked(&row[1])
+            .into_iter()
+            .next()
+            .expect("a served URI cell is backticked");
+        let registry_page = guide::page_by_uri(&uri)
+            .unwrap_or_else(|| panic!("the page map names unknown URI {uri}"));
+        assert!(
+            seen.insert(uri.clone()),
+            "the page map repeats the URI {uri}"
+        );
+        assert!(
+            !row[2].trim().is_empty(),
+            "the page map's Covers cell is non-empty for {uri}"
+        );
+        let audience_word = match registry_page.audience {
+            guide::PageAudience::Both => "both",
+            guide::PageAudience::HumanFirst => "human",
+            guide::PageAudience::AgentFirst => "agent",
+        };
+        assert_eq!(
+            row[3].trim(),
+            audience_word,
+            "the page map's audience word for {uri} must equal the registry audience"
+        );
+        match markdown_link(&row[0]) {
+            Some((label, target)) => {
+                assert_eq!(
+                    label, registry_page.title,
+                    "the page map's link text for {uri} must equal the registry title"
+                );
+                let resolved = guide::resolve_link("guide/README.md", target)
+                    .unwrap_or_else(|error| panic!("the page map's link for {uri}: {error}"))
+                    .unwrap_or_else(|| {
+                        panic!("the page map's link for {uri} must be a relative page link")
+                    });
+                assert_eq!(
+                    resolved, registry_page.uri,
+                    "the page map's link target for {uri} must name its wiki_path"
+                );
+            }
+            None => assert!(
+                registry_page.index,
+                "only the index page row omits a page link: {row:?}"
+            ),
+        }
+    }
+    assert_eq!(
+        seen.len(),
+        guide::PAGES.len(),
+        "the page map covers every registry page"
+    );
+}
+
+#[test]
+fn runtime_navigation_declarations_target_served_pages() {
+    let mut runtime_pages = 0usize;
+    for page in guide::PAGES {
+        let PageSource::Runtime { bytes } = &page.source else {
+            continue;
+        };
+        runtime_pages += 1;
+        let see_also = match bytes {
+            RuntimeBytes::Generated { see_also, .. } | RuntimeBytes::Hybrid { see_also, .. } => {
+                *see_also
+            }
+        };
+        for entry in see_also {
+            let target = guide::resolve_link(page.wiki_path, entry.target)
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "{}: See-also target {:?} does not resolve: {error}",
+                        page.uri, entry.target
+                    )
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{}: See-also target {:?} is not a relative page link",
+                        page.uri, entry.target
+                    )
+                });
+            let target_page = guide::page_by_uri(&target).unwrap_or_else(|| {
+                panic!(
+                    "{}: See-also target resolves to the unserved URI {target}",
+                    page.uri
+                )
+            });
+            assert_eq!(
+                entry.label, target_page.title,
+                "{}: the See-also label must equal the target page's registry title",
+                page.uri
+            );
+        }
+    }
+    assert!(
+        runtime_pages > 0,
+        "the registry keeps at least one runtime-rendered page"
+    );
+}
+
+#[test]
+fn readme_documentation_links_resolve_to_wiki_pages() {
+    let readme = repo_file("README.md");
+    let documentation = section_text(&readme, "## Documentation");
+    let targets = guide::link_targets(documentation);
+    assert!(
+        !targets.is_empty(),
+        "the README Documentation section carries links"
+    );
+    for target in targets {
+        if target.starts_with('#')
+            || target.starts_with("http://")
+            || target.starts_with("https://")
+            || target.starts_with("mailto:")
+        {
+            continue;
+        }
+        let path = target.split('#').next().unwrap_or(&target);
+        let full = repo_root().join(path);
+        assert!(
+            full.exists(),
+            "README Documentation link target must exist: {target}"
+        );
+        if let Some(wiki_path) = path.strip_prefix("wiki/")
+            && Path::new(wiki_path)
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+        {
+            assert!(
+                guide::page_by_wiki_path(wiki_path).is_some(),
+                "README Documentation target {target} must name a registry page"
+            );
+        }
     }
 }

@@ -168,7 +168,7 @@ change.
 | `status_exit_rules` | rules | — | set | fatal | Allowed targets per status (overrides the sequence) |
 | `status_oslc_state.<status>` | string | the core mapping | file | fatal | OSLC-CM State individual each nask status refines (fixed by the core) |
 
-Env shadows (`NASK_DOCS_DIR` / `NASK_ISSUES_DIR` / `NASK_ACTOR` / `NASK_VAULT`)
+Env shadows (`NASK_VAULT` / `NASK_DOCS_DIR` / `NASK_ISSUES_DIR` / `NASK_ACTOR`)
 win over the file; `nask config where` lists the ones in effect.
 
 ## See also

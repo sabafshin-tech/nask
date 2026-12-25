@@ -95,7 +95,7 @@ use unicode_width::UnicodeWidthStr;
 fn main() {
     if let Err(error) = real_main() {
         eprintln!("Error: {error:?}");
-        std::process::exit(2);
+        std::process::exit(nask::EXIT_ERROR);
     }
 }
 

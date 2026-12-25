@@ -456,6 +456,16 @@ pub const REGISTRY: &[ConfigEntry] = &[
     entry("id_length", ConfigDomain::Vault, ConfigKind::Int, None, ConfigStrictness::Fatal, ConfigSetAbility::Rejected, "Rejected: ids are always 6 chars; remove the key"),
 ];
 
+/// The environment variables nask reads: three shadow a config key
+/// (`paths.docs`, `paths.issues`, `author`) and `NASK_VAULT` pins vault
+/// discovery before configuration is read.
+pub const ENV_SHADOWS: [&str; 4] = [
+    "NASK_VAULT",
+    "NASK_DOCS_DIR",
+    "NASK_ISSUES_DIR",
+    "NASK_ACTOR",
+];
+
 /// Where a resolved value came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigValueSource {
@@ -1162,15 +1172,10 @@ fn effective_tools(
 /// [`ConfigError::Io`] when the config file exists but cannot be read.
 pub fn where_is(vault: &Vault) -> Result<ConfigWhere, ConfigError> {
     let file = config_path(vault);
-    let env = [
-        "NASK_VAULT",
-        "NASK_DOCS_DIR",
-        "NASK_ISSUES_DIR",
-        "NASK_ACTOR",
-    ]
-    .into_iter()
-    .filter_map(|name| env_value(name).map(|value| (name.to_string(), value)))
-    .collect();
+    let env = ENV_SHADOWS
+        .into_iter()
+        .filter_map(|name| env_value(name).map(|value| (name.to_string(), value)))
+        .collect();
     Ok(ConfigWhere {
         root: vault.root.clone(),
         exists: file.is_file(),
@@ -1847,6 +1852,29 @@ pub enum ManagedPathRepair {
     /// Report-only: no automatic repair exists.
     None,
 }
+
+const MANAGED_ANCESTOR: &str = "MANAGED-ANCESTOR";
+const MANAGED_CASE: &str = "MANAGED-CASE";
+const MANAGED_DIRECTORY: &str = "MANAGED-DIRECTORY";
+const MANAGED_FRONTMATTER: &str = "MANAGED-FRONTMATTER";
+const MANAGED_GITIGNORED: &str = "MANAGED-GITIGNORED";
+const MANAGED_INSPECT: &str = "MANAGED-INSPECT";
+const MANAGED_STALE: &str = "MANAGED-STALE";
+const MANAGED_SYMLINK: &str = "MANAGED-SYMLINK";
+const MANAGED_UNKNOWN_TYPE: &str = "MANAGED-UNKNOWN-TYPE";
+
+/// Every managed-path register finding rule id, sorted.
+pub const MANAGED_RULE_IDS: [&str; 9] = [
+    MANAGED_ANCESTOR,
+    MANAGED_CASE,
+    MANAGED_DIRECTORY,
+    MANAGED_FRONTMATTER,
+    MANAGED_GITIGNORED,
+    MANAGED_INSPECT,
+    MANAGED_STALE,
+    MANAGED_SYMLINK,
+    MANAGED_UNKNOWN_TYPE,
+];
 
 /// One register-versus-tree finding: the filesystem half of the load.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2847,7 +2875,7 @@ fn entry_findings(
                     Ok(metadata) => metadata,
                     Err(error) => {
                         findings.push(entry.finding(
-                            "MANAGED-INSPECT",
+                            MANAGED_INSPECT,
                             false,
                             format!("cannot inspect the registered path: {error}"),
                         ));
@@ -2860,7 +2888,7 @@ fn entry_findings(
             }
             Err(error) => {
                 findings.push(entry.finding(
-                    "MANAGED-INSPECT",
+                    MANAGED_INSPECT,
                     false,
                     format!("cannot inspect the registered path: {error}"),
                 ));
@@ -2870,7 +2898,7 @@ fn entry_findings(
         if metadata.file_type().is_symlink() {
             let resolved = fs::canonicalize(&candidate).unwrap_or_else(|_| candidate.clone());
             findings.push(entry.finding(
-                "MANAGED-SYMLINK",
+                MANAGED_SYMLINK,
                 false,
                 format!(
                     "the path has a symlinked component {relative} (resolving to {}); \
@@ -2890,12 +2918,12 @@ fn entry_findings(
             } else {
                 "the key's last component is a directory, not a Markdown file".to_string()
             };
-            findings.push(entry.finding("MANAGED-DIRECTORY", false, message));
+            findings.push(entry.finding(MANAGED_DIRECTORY, false, message));
             return findings;
         }
         if !last && !metadata.is_dir() {
             findings.push(entry.finding(
-                "MANAGED-ANCESTOR",
+                MANAGED_ANCESTOR,
                 false,
                 format!("the key's ancestor {relative} is not a directory"),
             ));
@@ -2903,7 +2931,7 @@ fn entry_findings(
         }
         if is_variant && last && !metadata.is_file() {
             findings.push(entry.finding(
-                "MANAGED-INSPECT",
+                MANAGED_INSPECT,
                 false,
                 format!("the case-variant last component {used} is not a regular Markdown file"),
             ));
@@ -2922,7 +2950,7 @@ fn entry_findings(
     if frontmatter_at_byte_zero(&current) {
         findings.push(
             entry.finding(
-                "MANAGED-FRONTMATTER",
+                MANAGED_FRONTMATTER,
                 false,
                 "registered document carries a frontmatter block at byte 0: that is a second \
              identity — remove the block and register the file in place, or keep the document in \
@@ -2933,7 +2961,7 @@ fn entry_findings(
     }
     if let Some(reason) = gitignored_reason(vault, &entry.key) {
         findings.push(entry.finding_with(
-            "MANAGED-GITIGNORED",
+            MANAGED_GITIGNORED,
             true,
             format!(
                 "the path is gitignored ({reason}); the register is committed and the file is \
@@ -2946,7 +2974,7 @@ fn entry_findings(
         && !declared_types.contains(&entry.declared_type)
     {
         findings.push(entry.finding(
-            "MANAGED-UNKNOWN-TYPE",
+            MANAGED_UNKNOWN_TYPE,
             false,
             format!(
                 "declares type {}, which is not a declared doc type: the file keeps rendering, \
@@ -2964,7 +2992,7 @@ impl ManagedPathEntry {
     /// restore-or-remove guidance and the moved-file remedy.
     fn stale_finding(&self) -> ManagedPathFinding {
         self.finding_with(
-            "MANAGED-STALE",
+            MANAGED_STALE,
             false,
             format!(
                 "registered document is missing (declared type {0}); restore the file at this \
@@ -3038,7 +3066,7 @@ impl ManagedPathEntry {
                 ManagedPathRepair::None,
             )
         };
-        self.finding_with("MANAGED-CASE", true, message, repair)
+        self.finding_with(MANAGED_CASE, true, message, repair)
     }
 }
 
@@ -3679,9 +3707,10 @@ pub fn reference_page() -> String {
         }
         out.push('\n');
     }
-    out.push_str(
-        "Env shadows (`NASK_DOCS_DIR` / `NASK_ISSUES_DIR` / `NASK_ACTOR` / `NASK_VAULT`)\n\
-         win over the file; `nask config where` lists the ones in effect.\n",
+    let _ = writeln!(
+        out,
+        "Env shadows (`{}`)\nwin over the file; `nask config where` lists the ones in effect.",
+        ENV_SHADOWS.join("` / `")
     );
     out
 }

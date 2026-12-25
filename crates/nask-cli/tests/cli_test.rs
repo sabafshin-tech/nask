@@ -35106,3 +35106,69 @@ fn cli_result_target_paths_are_vault_relative_across_the_surface() {
 
     fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn representative_commands_observe_the_documented_exit_code_contract() {
+    assert_eq!(
+        (nask::EXIT_SUCCESS, nask::EXIT_NEGATIVE, nask::EXIT_ERROR),
+        (0, 1, 2),
+        "the three documented exit-code classes"
+    );
+    let dir = temp_dir("exit-contract");
+    init_ok(&dir);
+
+    let ok = nask()
+        .current_dir(&dir)
+        .args(["vault", "info"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        ok.status.code(),
+        Some(nask::EXIT_SUCCESS),
+        "success exits 0: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+
+    let miss = nask()
+        .current_dir(&dir)
+        .args(["search", "no-such-term-exit-contract"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        miss.status.code(),
+        Some(nask::EXIT_NEGATIVE),
+        "search no-match exits 1"
+    );
+
+    create_doc_with_body(
+        &dir,
+        "doc",
+        "Heading Skip",
+        "# Heading Skip\n\n### Skipped H2\n",
+    );
+    let lint = nask()
+        .current_dir(&dir)
+        .args(["vault", "lint"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        lint.status.code(),
+        Some(nask::EXIT_NEGATIVE),
+        "lint findings exit 1: {}",
+        String::from_utf8_lossy(&lint.stderr)
+    );
+
+    let error = nask()
+        .current_dir(&dir)
+        .args(["search", "term", "--status", "bogus"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        error.status.code(),
+        Some(nask::EXIT_ERROR),
+        "an error exits 2: {}",
+        String::from_utf8_lossy(&error.stderr)
+    );
+
+    fs::remove_dir_all(&dir).ok();
+}

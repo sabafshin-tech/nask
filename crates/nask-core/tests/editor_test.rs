@@ -397,6 +397,45 @@ fn registry_coverage_is_schema_representable() {
 }
 
 #[test]
+fn default_issue_type_map_is_schema_representable() {
+    let schema = nask_yaml_json_schema();
+    let workflow = nask_core::workflow::EffectiveWorkflow::built_in_simple();
+    let mut types = serde_json::Map::new();
+    for issue_type in &workflow.issue_types {
+        let exit_rules = issue_type
+            .exit_rules
+            .iter()
+            .map(|rule| format!("{}:{}", rule.from, rule.to.join(",")))
+            .collect::<Vec<_>>()
+            .join(";");
+        types.insert(
+            issue_type.name.clone(),
+            serde_json::json!({
+                "initial": issue_type.initial,
+                "sequence": issue_type.sequence.join(","),
+                "exit_rules": exit_rules,
+                "leaf": issue_type.leaf,
+                "done_when_children_done": issue_type.done_when_children_done,
+            }),
+        );
+    }
+    let instance = serde_json::json!({ "types": types });
+    let validator = jsonschema::validator_for(&schema).expect("the emitted schema is valid");
+    let errors: Vec<String> = validator
+        .iter_errors(&instance)
+        .map(|error| error.to_string())
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "the default issue type map must be an instance of the schema's open `types` map: {errors:?}"
+    );
+    assert!(
+        schema["properties"]["types"].get("properties").is_none(),
+        "`types` stays an open map keyed by user-chosen names, not a closed enumeration"
+    );
+}
+
+#[test]
 fn additional_properties_false_sites_are_the_strict_blocks() {
     // The claim in `editor.rs` — the schema is strict at the top level
     // and in every namespace-closed block — pinned as an inventory:

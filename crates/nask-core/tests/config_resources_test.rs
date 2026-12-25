@@ -76,3 +76,18 @@ fn unknown_uri_message_names_the_config_family() {
     let rendered = error.to_string();
     assert!(rendered.contains("nask://config/reference"), "{rendered}");
 }
+
+#[test]
+fn reference_page_env_footer_renders_the_env_shadow_set() {
+    let page = config::reference_page();
+    let footer = page.rsplit("\n\n").next().unwrap_or(&page);
+    let expected = format!(
+        "Env shadows (`{}`)\nwin over the file; `nask config where` lists the ones in effect.",
+        config::ENV_SHADOWS.join("` / `")
+    );
+    assert_eq!(
+        footer.trim(),
+        expected,
+        "the footer is rendered from config::ENV_SHADOWS"
+    );
+}
