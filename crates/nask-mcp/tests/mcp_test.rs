@@ -16130,6 +16130,335 @@ async fn list_default_limit_caps_the_doc_listing_at_twenty() -> anyhow::Result<(
     Ok(())
 }
 
+/// The `search` result carries truncation truth: the applied `limit`, the
+/// pre-limit `total` match count, and `truncated` (true iff more matches
+/// exist than the returned hits) — pinned on a partial page, a full page,
+/// and a limit larger than the corpus. The hit carries its identity
+/// fields only: no score, null status omitted, `archived` omitted when
+/// false.
+#[tokio::test]
+async fn search_reports_truncation_truth_and_lean_hits() -> anyhow::Result<()> {
+    let (server_handle, client) =
+        spawn_server(Vault::init(&temp_vault("search-truncation"), "TEST")?).await;
+    for i in 0..3 {
+        create_doc(
+            &client,
+            "doc",
+            &format!("Zebra {i}"),
+            "zebra migration body",
+        )
+        .await?;
+    }
+
+    // Partial page: 2 of 3 matches.
+    let partial = client
+        .call_tool(CallToolRequestParams::new("search").with_arguments(args(
+            &json!({"query": "zebra", "limit": 2, "scope": "docs"}),
+        )))
+        .await?;
+    assert!(
+        !partial.is_error.unwrap_or(false),
+        "{}",
+        first_text(&partial)
+    );
+    let partial_json = partial.structured_content.expect("structured content");
+    let hits = partial_json["hits"].as_array().expect("hits array");
+    assert_eq!(hits.len(), 2, "{partial_json}");
+    assert_eq!(partial_json["limit"], 2, "{partial_json}");
+    assert_eq!(partial_json["truncated"], true, "{partial_json}");
+    assert_eq!(partial_json["total"], 3, "{partial_json}");
+    for hit in hits {
+        for field in ["path", "title", "doc_type"] {
+            assert!(hit.get(field).is_some(), "missing {field}: {hit}");
+        }
+        assert!(hit.get("score").is_none(), "score must be dropped: {hit}");
+        assert!(hit.get("status").is_none(), "null status omitted: {hit}");
+        assert!(
+            hit.get("archived").is_none(),
+            "archived false omitted: {hit}"
+        );
+    }
+
+    // Full page: limit == total returns every match, not truncated.
+    let full = client
+        .call_tool(CallToolRequestParams::new("search").with_arguments(args(
+            &json!({"query": "zebra", "limit": 3, "scope": "docs"}),
+        )))
+        .await?;
+    assert!(!full.is_error.unwrap_or(false), "{}", first_text(&full));
+    let full_json = full.structured_content.expect("structured content");
+    assert_eq!(full_json["limit"], 3, "{full_json}");
+    assert_eq!(full_json["truncated"], false, "{full_json}");
+    assert_eq!(full_json["total"], 3, "{full_json}");
+    assert_eq!(full_json["hits"].as_array().map(Vec::len), Some(3));
+
+    // Limit larger than the corpus.
+    let wide = client
+        .call_tool(CallToolRequestParams::new("search").with_arguments(args(
+            &json!({"query": "zebra", "limit": 50, "scope": "docs"}),
+        )))
+        .await?;
+    assert!(!wide.is_error.unwrap_or(false), "{}", first_text(&wide));
+    let wide_json = wide.structured_content.expect("structured content");
+    assert_eq!(wide_json["limit"], 50, "{wide_json}");
+    assert_eq!(wide_json["truncated"], false, "{wide_json}");
+    assert_eq!(wide_json["total"], 3, "{wide_json}");
+    assert_eq!(wide_json["hits"].as_array().map(Vec::len), Some(3));
+
+    // limit 0 rejects loudly.
+    let zero = client
+        .call_tool(
+            CallToolRequestParams::new("search")
+                .with_arguments(args(&json!({"query": "zebra", "limit": 0}))),
+        )
+        .await?;
+    assert!(
+        zero.is_error.unwrap_or(false),
+        "limit 0 must error loudly: {}",
+        first_text(&zero)
+    );
+    assert!(
+        first_text(&zero).contains("limit"),
+        "the rejection names the limit: {}",
+        first_text(&zero)
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+/// A search hit keeps `status` when present and carries `archived: true`
+/// for a compacted closed-issue record; the false flag stays omitted.
+#[tokio::test]
+async fn search_hit_keeps_status_and_archived_flag_when_set() -> anyhow::Result<()> {
+    let (server_handle, client) =
+        spawn_server(Vault::init(&temp_vault("search-hit-signals"), "TEST")?).await;
+    create_issue(&client, "Zebra open task", "zebra signal").await?;
+    let archived_id = create_issue(&client, "Zebra archived task", "zebra signal").await?;
+
+    let step = client
+        .call_tool(
+            CallToolRequestParams::new("issue_update").with_arguments(args(&json!({
+                "id": archived_id,
+                "status": "in_progress",
+                "expect_version": mcp_issue_version(&client, &archived_id).await,
+            }))),
+        )
+        .await?;
+    assert!(!step.is_error.unwrap_or(false), "{}", first_text(&step));
+    let closed = client
+        .call_tool(
+            CallToolRequestParams::new("issue_update").with_arguments(args(&json!({
+                "id": archived_id,
+                "close": "done",
+                "expect_version": mcp_issue_version(&client, &archived_id).await,
+            }))),
+        )
+        .await?;
+    assert!(!closed.is_error.unwrap_or(false), "{}", first_text(&closed));
+
+    let found = client
+        .call_tool(CallToolRequestParams::new("search").with_arguments(args(
+            &json!({"query": "zebra", "limit": 10, "scope": "issues"}),
+        )))
+        .await?;
+    assert!(!found.is_error.unwrap_or(false), "{}", first_text(&found));
+    let found_json = found.structured_content.expect("structured content");
+    let hits = found_json["hits"].as_array().expect("hits array");
+    assert_eq!(hits.len(), 2, "{found_json}");
+
+    let open_hit = hits
+        .iter()
+        .find(|hit| hit["title"] == "Zebra open task")
+        .expect("open hit");
+    assert_eq!(open_hit["status"], "open", "{open_hit}");
+    assert!(
+        open_hit.get("archived").is_none(),
+        "archived false omitted: {open_hit}"
+    );
+    assert!(open_hit.get("score").is_none(), "score dropped: {open_hit}");
+
+    let archived_hit = hits
+        .iter()
+        .find(|hit| hit["title"] == "Zebra archived task")
+        .expect("archived hit");
+    assert_eq!(archived_hit["archived"], true, "{archived_hit}");
+    assert_eq!(archived_hit["status"], "closed", "{archived_hit}");
+    assert!(
+        archived_hit["path"]
+            .as_str()
+            .is_some_and(|path| path.starts_with("issues/.archive/closed.jsonl#")),
+        "the archived record path: {archived_hit}"
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+/// The unified `list` result carries the applied window and the
+/// pre-window total for every kind: a partial page derives its
+/// continuation from `offset + rows.len() < total`, a full page carries
+/// the window and total with no continuation, and an offset past the end
+/// is an empty page with `total` intact.
+#[tokio::test]
+async fn list_reports_page_info_on_partial_full_and_past_end_pages() -> anyhow::Result<()> {
+    let (server_handle, client) =
+        spawn_server(Vault::init(&temp_vault("list-page-info"), "TEST")?).await;
+    for i in 0..7 {
+        create_doc(&client, "doc", &format!("Paged {i}"), "body").await?;
+    }
+
+    // Partial page: 5 of 7 rows; the continuation starts at offset 5.
+    let first = client
+        .call_tool(
+            CallToolRequestParams::new("list")
+                .with_arguments(args(&json!({"kind": "doc", "limit": 5}))),
+        )
+        .await?;
+    assert!(!first.is_error.unwrap_or(false), "{}", first_text(&first));
+    let first_json = first.structured_content.expect("structured content");
+    assert_eq!(first_json["kind"], "doc", "{first_json}");
+    assert_eq!(first_json["limit"], 5, "{first_json}");
+    assert_eq!(first_json["offset"], 0, "{first_json}");
+    assert_eq!(first_json["total"], 7, "{first_json}");
+    let first_rows = first_json["docs"].as_array().expect("docs array");
+    assert_eq!(first_rows.len(), 5, "{first_json}");
+    let next_offset = first_json["offset"].as_u64().expect("offset")
+        + u64::try_from(first_rows.len()).expect("row count");
+    assert_eq!(next_offset, 5, "the continuation starts at offset 5");
+    assert!(
+        next_offset < first_json["total"].as_u64().expect("total"),
+        "a partial page carries a continuation: {first_json}"
+    );
+
+    // Tail page: offset 5 serves the last 2 rows, no continuation.
+    let tail = client
+        .call_tool(
+            CallToolRequestParams::new("list")
+                .with_arguments(args(&json!({"kind": "doc", "limit": 5, "offset": 5}))),
+        )
+        .await?;
+    assert!(!tail.is_error.unwrap_or(false), "{}", first_text(&tail));
+    let tail_json = tail.structured_content.expect("structured content");
+    assert_eq!(tail_json["limit"], 5, "{tail_json}");
+    assert_eq!(tail_json["offset"], 5, "{tail_json}");
+    assert_eq!(tail_json["total"], 7, "{tail_json}");
+    let tail_rows = tail_json["docs"].as_array().expect("docs array");
+    assert_eq!(tail_rows.len(), 2, "{tail_json}");
+    assert_eq!(
+        tail_json["offset"].as_u64().expect("offset")
+            + u64::try_from(tail_rows.len()).expect("row count"),
+        7,
+        "the tail page reaches the total: no continuation"
+    );
+
+    // Full page: limit >= total carries the window and total.
+    let full = client
+        .call_tool(
+            CallToolRequestParams::new("list")
+                .with_arguments(args(&json!({"kind": "doc", "limit": 10}))),
+        )
+        .await?;
+    assert!(!full.is_error.unwrap_or(false), "{}", first_text(&full));
+    let full_json = full.structured_content.expect("structured content");
+    assert_eq!(full_json["limit"], 10, "{full_json}");
+    assert_eq!(full_json["offset"], 0, "{full_json}");
+    assert_eq!(full_json["total"], 7, "{full_json}");
+    assert_eq!(full_json["docs"].as_array().map(Vec::len), Some(7));
+
+    // Offset past the end: an empty page with total intact.
+    let past = client
+        .call_tool(
+            CallToolRequestParams::new("list")
+                .with_arguments(args(&json!({"kind": "doc", "limit": 5, "offset": 99}))),
+        )
+        .await?;
+    assert!(!past.is_error.unwrap_or(false), "{}", first_text(&past));
+    let past_json = past.structured_content.expect("structured content");
+    assert_eq!(past_json["limit"], 5, "{past_json}");
+    assert_eq!(past_json["offset"], 99, "{past_json}");
+    assert_eq!(past_json["total"], 7, "{past_json}");
+    assert_eq!(past_json["docs"].as_array().map(Vec::len), Some(0));
+
+    // limit 0 still rejects loudly.
+    let zero = client
+        .call_tool(
+            CallToolRequestParams::new("list")
+                .with_arguments(args(&json!({"kind": "doc", "limit": 0}))),
+        )
+        .await?;
+    assert!(
+        zero.is_error.unwrap_or(false),
+        "limit 0 must error loudly: {}",
+        first_text(&zero)
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+/// The issue arm carries the window and total on a tail page:
+/// `list {kind: "issue", limit: 5, offset: 55}` on a 57-issue vault
+/// returns the last two rows with `offset: 55` and `total: 57`; the ready
+/// arm carries the same page facts.
+#[tokio::test]
+async fn list_issue_tail_page_on_57_issue_vault() -> anyhow::Result<()> {
+    let root = temp_vault("list-issue-tail");
+    let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
+    let dir = root.join("issues/open");
+    fs::create_dir_all(&dir)?;
+    for i in 0..57 {
+        let id = format!("TEST-a{i:05}");
+        fs::write(
+            dir.join(format!("{id}.md")),
+            format!(
+                "---\nid: \"{id}\"\ntitle: \"Issue {i:02}\"\ntype: \"task\"\nstatus: \"open\"\n\
+                 priority: PriorityUnassigned\nlabels: []\ncreated_at: \"2026-08-01T10:00:00Z\"\n\
+                 updated_at: \"2026-08-01T10:00:00Z\"\n---\n\n## Description\n\nbody\n"
+            ),
+        )?;
+    }
+
+    let page = client
+        .call_tool(
+            CallToolRequestParams::new("list")
+                .with_arguments(args(&json!({"kind": "issue", "limit": 5, "offset": 55}))),
+        )
+        .await?;
+    assert!(!page.is_error.unwrap_or(false), "{}", first_text(&page));
+    let page_json = page.structured_content.expect("structured content");
+    assert_eq!(page_json["kind"], "issue", "{page_json}");
+    assert_eq!(page_json["limit"], 5, "{page_json}");
+    assert_eq!(page_json["offset"], 55, "{page_json}");
+    assert_eq!(page_json["total"], 57, "{page_json}");
+    assert_eq!(
+        page_json["issues"].as_array().map(Vec::len),
+        Some(2),
+        "{page_json}"
+    );
+
+    let ready = client
+        .call_tool(
+            CallToolRequestParams::new("list")
+                .with_arguments(args(&json!({"kind": "ready", "limit": 5, "offset": 55}))),
+        )
+        .await?;
+    assert!(!ready.is_error.unwrap_or(false), "{}", first_text(&ready));
+    let ready_json = ready.structured_content.expect("structured content");
+    assert_eq!(ready_json["kind"], "ready", "{ready_json}");
+    assert_eq!(ready_json["limit"], 5, "{ready_json}");
+    assert_eq!(ready_json["offset"], 55, "{ready_json}");
+    assert_eq!(ready_json["total"], 57, "{ready_json}");
+    assert_eq!(
+        ready_json["issues"].as_array().map(Vec::len),
+        Some(2),
+        "{ready_json}"
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn list_kind_issue_loud_validations_and_kind_mismatches() -> anyhow::Result<()> {
     let (server_handle, client) =

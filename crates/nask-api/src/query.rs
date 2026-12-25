@@ -14,18 +14,25 @@ pub struct QueryHit {
     /// Frontmatter `type`, or `doc` / `issue` inferred from the
     /// containing directory.
     pub doc_type: String,
-    /// Frontmatter `status`, when present.
+    /// Frontmatter `status`, when present; omitted when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     /// Whether the hit is a compacted (archived) issue record rather
-    /// than a markdown file.
+    /// than a markdown file; omitted when false.
+    #[serde(default, skip_serializing_if = "nask_core::warning::is_false")]
     pub archived: bool,
-    /// BM25-style relevance score.
-    pub score: f32,
 }
 
 /// Result of the `search` tool (any scope) and the CLI query verbs.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct QueryResult {
-    /// Hits ranked by relevance, highest score first.
+    /// Hits ranked by relevance, highest relevance first.
     pub hits: Vec<QueryHit>,
+    /// The applied result limit: at most `limit` hits are returned.
+    pub limit: usize,
+    /// Whether more matches exist than the returned hits (`total` exceeds
+    /// the returned hit count).
+    pub truncated: bool,
+    /// The match count before the limit.
+    pub total: usize,
 }

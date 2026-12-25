@@ -92,6 +92,15 @@ and [the read surface](./read.md); the remaining result shapes omit:
   `subtasks` when absent, `labels` when empty, and `priority` when it
   is `PriorityUnassigned`; `DocSummary` omits `status` when absent.
   `version` always rides on a row.
+- **Search hits.** `QueryHit` omits `status` when absent and `archived`
+  when false; the result always carries the applied `limit`, `truncated`
+  (true when more matches exist than the returned hits), and `total`
+  (the match count before the limit).
+- **Listings.** `DocListResult`, `IssueListResult`, and the MCP `list`
+  result carry `limit`, `offset`, and `total` — the applied window and
+  the pre-window row count. The CLI list faces have no `--offset` flag
+  (`offset` is 0) and default to unbounded, so `limit` is the effective
+  window size (equal to `total` when no limit is applied).
 - **Doc import and listing.** `DocImportFileResult` omits `added` and
   `sections_added` when empty (and its optional fields — `relocated_from`,
   `expected_base`, `route`, `doc_type`, `error`, `collision`,
