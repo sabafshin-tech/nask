@@ -5,8 +5,8 @@
 //!
 //! The subtask toggle is an op of `issue_update`. The
 //! [`IssueListResult`] envelope is the CLI `--json` face of the listing
-//! (the MCP face is the unified `list` tool's issue arm; the envelope
-//! keeps `issue list --json` byte-stable).
+//! (the MCP face is the unified `list` tool's issue and ready arms; the
+//! envelope keeps `issue list --json` byte-stable).
 
 use serde::Serialize;
 

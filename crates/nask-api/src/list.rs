@@ -1,11 +1,12 @@
 // Copyright 2026 Afshin Sabahi (sabafshin)
 // SPDX-License-Identifier: Apache-2.0
 
-//! The unified `list` result: ONE kind-discriminated union over the two
-//! corpora, beside the shared pagination facts. The per-row shapes
-//! ([`DocSummary`], [`UnimportedDocSummary`], [`DocListError`],
-//! [`IssueSummary`]) live in the corpus modules; the union owns only the
-//! tool-level envelope.
+//! The unified `list` result: the [`ListResult`] envelope pairs the
+//! kind-tagged [`ListBody`] union over the two corpora with the shared
+//! [`PageInfo`] window. The per-row shapes ([`DocSummary`],
+//! [`UnimportedDocSummary`], [`DocListError`], [`IssueSummary`]) live in
+//! the corpus modules; the body owns the kind-tagged rows and the
+//! envelope only the tool-level page facts.
 
 use serde::Serialize;
 

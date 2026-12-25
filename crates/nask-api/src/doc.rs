@@ -7,10 +7,10 @@
 //! `nask_core::unified`. The CLI-shared TOC/links shapes are re-exported
 //! here; the CLI `--json` output is byte-stable.
 //!
-//! The unified `list` tool's kind-discriminated union
-//! ([`crate::list::ListResult`]) carries the doc-listing arm; the per-row
-//! shapes ([`DocSummary`], [`UnimportedDocSummary`], [`DocListError`])
-//! are the shared row types.
+//! The unified `list` tool's [`crate::list::ListResult`] envelope carries
+//! the kind-tagged [`crate::list::ListBody`] body, whose doc arm holds
+//! the doc listing; the per-row shapes ([`DocSummary`],
+//! [`UnimportedDocSummary`], [`DocListError`]) are the shared row types.
 
 pub use nask_core::unified::{DocLinksResult, DocTocEntry, DocTocResult, MetaSource};
 
