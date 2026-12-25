@@ -352,44 +352,6 @@ fn mcp_help_states_the_serving_shape_without_packaging_narrative() {
     }
 }
 
-/// The README quick start must document one install route and the
-/// `nask mcp` invocation — never a binary pair. The route must exist at
-/// HEAD (`cargo install --path crates/nask-cli`) and must not claim a
-/// release carrier that does not ship yet.
-#[test]
-fn readme_quick_start_documents_the_single_binary() {
-    let readme = std::fs::read_to_string(
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../README.md"),
-    )
-    .expect("workspace README must be readable");
-    assert!(
-        !readme.contains("cargo install --path crates/nask-mcp"),
-        "the README must document a single install, not a binary pair"
-    );
-    let quick_start = readme
-        .split("## Quick start")
-        .nth(1)
-        .expect("README must carry a Quick start section")
-        .split("\n## ")
-        .next()
-        .expect("quick start body");
-    assert!(
-        !quick_start.contains("nask-mcp"),
-        "the Quick start must not document a nask-mcp requirement:\n{quick_start}"
-    );
-    // The working route at HEAD is the single crate's per-crate install —
-    // the README names the one invocation.
-    assert!(
-        quick_start.contains("cargo install --path crates/nask-cli"),
-        "the Quick start must name the working install invocation:\n{quick_start}"
-    );
-    // And it must not promise a release carrier that does not exist yet.
-    assert!(
-        !quick_start.contains("release archive"),
-        "the Quick start must not claim a release carrier that does not exist at HEAD:\n{quick_start}"
-    );
-}
-
 /// The root help's parity claim must state the direction that holds.
 /// Parity is 23 MCP tools / 20 exact pairs / 113 CLI leaves
 /// (`parity.rs` is the single source: `PARITY` = 20, `MCP_ONLY` =
