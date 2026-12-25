@@ -1144,7 +1144,7 @@ fn read_target_issue(
         // `issue::read_issue`: it re-resolves through `find_issue_path`,
         // a stem matcher, so it can serve another file that shares the
         // id or fail on a renamed file.
-        TargetKind::LiveIssue => crate::issue::read_issue_at(target.path()),
+        TargetKind::LiveIssue => crate::issue::read_issue_at(vault, target.path()),
         // The archive record is keyed by id; `target.path()` names the
         // JSONL log, not a Markdown record.
         TargetKind::ArchivedIssue => {
@@ -2520,7 +2520,7 @@ fn issue_meta_view(
     path: &std::path::Path,
 ) -> Result<DocMetaResult, ReadViewError> {
     let text = std::fs::read_to_string(path)?;
-    let issue = crate::issue::parse_issue(&path.display().to_string(), &text)?;
+    let issue = crate::issue::parse_issue(&crate::graph::vault_relative_path(vault, path), &text)?;
     let fields = issue_frontmatter_fields(&text)?;
     let version = issue.version();
     Ok(DocMetaResult {
@@ -3271,6 +3271,7 @@ fn element_artifact_warnings(
     })?;
     let display_path = crate::graph::vault_relative_path(vault, target.path());
     let new_lint = crate::edit_batch::validate_produced_text(
+        Some(&vault.root),
         target.protection_context(vault),
         target,
         before,

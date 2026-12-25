@@ -2333,35 +2333,43 @@ pub fn rename_report(
 /// - the move changed nothing: the no-op is named and no commit is
 ///   claimed.
 ///
-/// `to` is the document's post-rename path.
+/// `to` is the document's post-rename path; the notice renders it
+/// vault-relative.
 #[must_use]
-pub fn rename_verification_notice(to: &Path, report: &RenameReport) -> Option<String> {
-    verification_notice("rename", to, report)
+pub fn rename_verification_notice(
+    vault: &Vault,
+    to: &Path,
+    report: &RenameReport,
+) -> Option<String> {
+    verification_notice(vault, "rename", to, report)
 }
 
 /// [`rename_verification_notice`] for a category relocation: the same
 /// contract and the same account, with the move named as what the caller
 /// ran.
 #[must_use]
-pub fn move_verification_notice(to: &Path, report: &RenameReport) -> Option<String> {
-    verification_notice("move", to, report)
+pub fn move_verification_notice(vault: &Vault, to: &Path, report: &RenameReport) -> Option<String> {
+    verification_notice(vault, "move", to, report)
 }
 
 /// The notice for a report that did not come back clean, or `None` when
 /// every planned inbound file was verified and resolves. `verb` names the
 /// move the caller ran. See [`rename_verification_notice`] for the four
 /// shapes.
-fn verification_notice(verb: &str, to: &Path, report: &RenameReport) -> Option<String> {
+fn verification_notice(
+    vault: &Vault,
+    verb: &str,
+    to: &Path,
+    report: &RenameReport,
+) -> Option<String> {
     if report.all_resolved {
         return None;
     }
+    let to = vault_relative_path(vault, to);
     let outcome = if report.changed {
-        format!("the {verb} committed: the document is at {}", to.display())
+        format!("the {verb} committed: the document is at {to}")
     } else {
-        format!(
-            "the {verb} made no change: the document is at {}",
-            to.display()
-        )
+        format!("the {verb} made no change: the document is at {to}")
     };
     if !report.stale_forward_targets.is_empty() {
         return Some(format!(
@@ -2396,13 +2404,22 @@ pub fn vault_relative_path(vault: &Vault, path: &Path) -> String {
 }
 
 /// [`vault_relative_path`] against an already-known vault root.
+///
+/// A path inside the vault is stripped against `root`; when the direct
+/// strip misses, the canonical root is tried as well, so a canonical
+/// target path under a symlinked vault root still projects. An
+/// out-of-vault path passes through as given.
 #[must_use]
 pub(crate) fn vault_relative_from_root(root: &Path, path: &Path) -> String {
-    match path.strip_prefix(root) {
-        Ok(relative) => relative
+    let relative = path.strip_prefix(root).ok().or_else(|| {
+        let canonical_root = std::fs::canonicalize(root).ok()?;
+        path.strip_prefix(&canonical_root).ok()
+    });
+    match relative {
+        Some(relative) => relative
             .to_string_lossy()
             .replace(std::path::MAIN_SEPARATOR, "/"),
-        Err(_) => path.to_string_lossy().into_owned(),
+        None => path.to_string_lossy().into_owned(),
     }
 }
 

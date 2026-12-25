@@ -441,7 +441,7 @@ fn doc_set_string_list(
     expected_version: &str,
 ) -> Result<(), LinksError> {
     let doc = doc::read_doc(vault, id)?;
-    doc::validate_version(&doc, expected_version)?;
+    doc::validate_version(vault, &doc, expected_version)?;
     let text = doc.doc.to_markdown();
     let seq: Vec<Value> = values
         .iter()
@@ -679,7 +679,7 @@ pub fn doc_related_add(
         ));
     }
     let doc = doc::read_doc(vault, id)?;
-    doc::validate_version(&doc, expected_version)?;
+    doc::validate_version(vault, &doc, expected_version)?;
     // The `## Related` section is config-gated (doc_sections config):
     // a doc type with `doc_sections.related: false` cannot receive
     // entries — the section would be created or extended against the
@@ -1001,7 +1001,7 @@ pub fn doc_related_remove(
         ));
     }
     let doc = doc::read_doc(vault, id)?;
-    doc::validate_version(&doc, expected_version)?;
+    doc::validate_version(vault, &doc, expected_version)?;
     let doc_id = doc_identity(vault, &doc);
     let self_target = crate::graph::vault_relative_path(vault, &doc.path);
     let (out, removed) =
@@ -1126,7 +1126,7 @@ pub fn doc_supersedes_add(
         ));
     }
     let source = doc::read_doc(vault, id)?;
-    doc::validate_version(&source, expected_version)?;
+    doc::validate_version(vault, &source, expected_version)?;
     let source_id = source
         .field_str("id")
         .ok_or_else(|| LinksError::NotFound(format!("doc {id} has no id field")))?;
@@ -1250,7 +1250,7 @@ pub fn doc_supersedes_remove(
         ));
     }
     let source = doc::read_doc(vault, id)?;
-    doc::validate_version(&source, expected_version)?;
+    doc::validate_version(vault, &source, expected_version)?;
     let source_id = source
         .field_str("id")
         .ok_or_else(|| LinksError::NotFound(format!("doc {id} has no id field")))?;

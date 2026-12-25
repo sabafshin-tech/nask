@@ -2728,7 +2728,7 @@ pub(crate) fn managed_paths_fatals(vault: &Vault, text: &str) -> Vec<String> {
             fatals.push(format!(
                 "key {key} sits inside the {label} content root ({}): one file must not have \
                  two identities",
-                root.display()
+                crate::graph::vault_relative_path(vault, &root)
             ));
             continue;
         }
@@ -2868,6 +2868,7 @@ fn entry_findings(
             }
         };
         if metadata.file_type().is_symlink() {
+            let resolved = fs::canonicalize(&candidate).unwrap_or_else(|_| candidate.clone());
             findings.push(entry.finding(
                 "MANAGED-SYMLINK",
                 false,
@@ -2875,10 +2876,7 @@ fn entry_findings(
                     "the path has a symlinked component {relative} (resolving to {}); \
                      a registered file and every directory between it and the vault root \
                      must be real, or one file would hold two keys through a linked parent",
-                    fs::canonicalize(&candidate).map_or_else(
-                        |_| candidate.display().to_string(),
-                        |path| path.display().to_string()
-                    )
+                    crate::graph::vault_relative_path(vault, &resolved)
                 ),
             ));
             return findings;
@@ -4145,8 +4143,14 @@ mod tests {
             );
             let message = &checked.fatals[0];
             assert!(
-                message.contains(key) && message.contains(root) && message.contains("content root"),
+                message.contains(key)
+                    && message.contains(&format!("content root ({root})"))
+                    && message.contains("content root"),
                 "{key:?}: {message}"
+            );
+            assert!(
+                !message.contains(&vault.root.display().to_string()),
+                "{key:?}: the content root is vault-relative: {message}"
             );
         }
     }
@@ -4354,8 +4358,12 @@ mod tests {
         let rendered = finding.to_string();
         assert!(rendered.contains("linked"), "{rendered}");
         assert!(
-            rendered.contains("real"),
-            "the canonical path is named: {rendered}"
+            rendered.contains("resolving to real)"),
+            "the canonical path is vault-relative: {rendered}"
+        );
+        assert!(
+            !rendered.contains(&vault.root.display().to_string()),
+            "the finding names no absolute root: {rendered}"
         );
 
         // The file itself as the symlink is the same class.
@@ -4366,7 +4374,12 @@ mod tests {
         let checked = check(&vault, &block(&[("README.md", "raw")]));
         assert_eq!(checked.findings.len(), 1, "{:?}", checked.findings);
         assert_eq!(checked.findings[0].rule, "MANAGED-SYMLINK");
-        assert!(checked.findings[0].to_string().contains("real.md"));
+        let rendered = checked.findings[0].to_string();
+        assert!(rendered.contains("resolving to real.md"), "{rendered}");
+        assert!(
+            !rendered.contains(&vault.root.display().to_string()),
+            "the finding names no absolute root: {rendered}"
+        );
     }
 
     #[test]

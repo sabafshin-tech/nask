@@ -2696,17 +2696,17 @@ pub(crate) fn read_doc_with(
 ///
 /// Returns [`DocError::Precondition`] with the typed class and the named
 /// recovery call when the versions do not match.
-pub fn validate_version(doc: &Doc, expected_version: &str) -> Result<(), DocError> {
-    let target = doc_recovery_target(doc);
+pub fn validate_version(vault: &Vault, doc: &Doc, expected_version: &str) -> Result<(), DocError> {
+    let target = doc_recovery_target(vault, doc);
     crate::mutation::check(&doc.version(), Some(expected_version), &target).map_err(DocError::from)
 }
 
 /// The recovery target of a doc: the frontmatter id when present (the
 /// canonical address), else the doc's path — what a rejected caller can
 /// pass back to `read` (the seam's [`crate::mutation::RecoveryCall`]).
-fn doc_recovery_target(doc: &Doc) -> String {
+fn doc_recovery_target(vault: &Vault, doc: &Doc) -> String {
     doc.field_str("id")
-        .unwrap_or_else(|| doc.path.display().to_string())
+        .unwrap_or_else(|| crate::graph::vault_relative_path(vault, &doc.path))
 }
 
 /// One parsed-but-not-nask doc: listed with an ephemeral index-only id
@@ -3078,7 +3078,7 @@ pub fn delete_doc_checked(
         ));
     }
     let current = read_doc(vault, id_or_path)?;
-    validate_version(&current, expected_version)?;
+    validate_version(vault, &current, expected_version)?;
     trash_move(vault, &current.path, Some(expected_version))
 }
 
@@ -3099,7 +3099,7 @@ fn trash_move(
     let _file_lock = crate::edit_batch::lock_target_path(vault, path)?;
     if let Some(expected) = expected_version {
         let current = read_doc_file(path)?;
-        validate_version(&current, expected)?;
+        validate_version(vault, &current, expected)?;
     }
     fs::create_dir_all(&trash)?;
     let file_name = path.file_name().and_then(OsStr::to_str).unwrap_or("doc.md");
@@ -3481,7 +3481,7 @@ fn write_doc_text_with_version_lockheld_with(
 ) -> Result<Doc, DocError> {
     let current = read_doc_at(path)?;
     if let Some(expected_version) = expected_version {
-        validate_version(&current, expected_version)?;
+        validate_version(vault, &current, expected_version)?;
     }
     let current_text = current.doc.to_markdown();
     let updated = prepare_doc_text_with(vault, &current.path, &current_text, text, register)?;
@@ -3826,7 +3826,7 @@ pub fn write_doc_body_checked(
     body: &str,
 ) -> Result<Doc, DocError> {
     let current = read_doc(vault, id_or_path)?;
-    validate_version(&current, expected_version)?;
+    validate_version(vault, &current, expected_version)?;
     let _lock = crate::edit_batch::lock_target_path(vault, &current.path)?;
     write_doc_body_checked_lockheld(vault, &current.path, expected_version, body)
 }
@@ -3856,7 +3856,7 @@ fn write_doc_body_checked_lockheld_with(
     register: Option<&crate::target::RegisterSnapshot>,
 ) -> Result<Doc, DocError> {
     let current = read_doc_at(path)?;
-    validate_version(&current, expected_version)?;
+    validate_version(vault, &current, expected_version)?;
     let mut parsed = current.doc;
     parsed.body = body.to_string();
     write_doc_text_with_version_lockheld_with(
@@ -4951,7 +4951,7 @@ pub fn import_doc_opts_with_schema_checked(
                     ),
                 ));
             }
-            validate_version(&current, expected_version)?;
+            validate_version(vault, &current, expected_version)?;
         }
     }
     // Delegate to the canonical writer.
@@ -6422,7 +6422,7 @@ fn set_doc_category_checked_inner(
         RegisteredRelocation::Category,
         &doc_target(&doc),
     )?;
-    validate_version(&doc, expected_version)?;
+    validate_version(vault, &doc, expected_version)?;
     // The move lands in `research/<category>`: acquire the destination
     // directory's flock first (the name namespace the file lands in —
     // directory keys precede file keys). The category is validated first
@@ -6527,7 +6527,7 @@ fn set_doc_category_checked_inner(
     // built without the file keys, so the version check and the move bind
     // to the same file the pass guards.
     let doc = read_move_source(vault, &doc.path)?;
-    validate_version(&doc, expected_version)?;
+    validate_version(vault, &doc, expected_version)?;
     // The destination checks bind under the destination directory's key
     // and the destination file's key. Re-checking before the batch keeps
     // an occupied destination from committing rewrites first. The
@@ -7623,7 +7623,7 @@ fn doc_rename_checked_inner_full(
             crate::mutation::PreconditionError::required(id_or_path),
         ));
     }
-    validate_version(&current, expected_version)?;
+    validate_version(vault, &current, expected_version)?;
     // The move's source address is the graph's, computed once and used by
     // the plan and by the depth this destination preserves.
     let old_rel = graph_address(vault, &current.path);
@@ -7831,7 +7831,7 @@ fn doc_rename_checked_inner_full(
     // built without the file keys, so the bytes the caller's token
     // described are re-checked before any rewrite commits.
     let current = read_move_source(vault, &current.path)?;
-    validate_version(&current, expected_version)?;
+    validate_version(vault, &current, expected_version)?;
     // The destination checks bind under the destination directory's key
     // and the destination file's key. Re-checking before the batch keeps
     // an occupied destination from committing rewrites first. The
@@ -9750,7 +9750,7 @@ fn apply_inbound_rewrites_body(
                 // Use the exact-path alias so duplicate-stem inbound
                 // files bind to the right sibling.
                 let current = read_doc_at(path).map_err(InboundBatchError::Preflight)?;
-                validate_version(&current, version).map_err(InboundBatchError::Preflight)?;
+                validate_version(vault, &current, version).map_err(InboundBatchError::Preflight)?;
             }
             InboundRewrite::PlainMarkdown(path) => {
                 let current_text = fs::read_to_string(path)
@@ -14774,7 +14774,7 @@ mod forward_target_report_tests {
             vec!["docs/third.md: it was moved or deleted".to_string()],
             "the report names the target and the reason"
         );
-        let notice = rename_verification_notice(&outcome.path, &report)
+        let notice = rename_verification_notice(&vault, &outcome.path, &report)
             .expect("an unresolved report carries a notice");
         assert!(
             notice.contains("docs/third.md"),
@@ -14835,7 +14835,7 @@ mod forward_target_report_tests {
             vec!["docs/research/cat-src/third.md: it was moved or deleted".to_string()],
             "the report names the target and the reason"
         );
-        let notice = move_verification_notice(&change.to, &report)
+        let notice = move_verification_notice(&vault, &change.to, &report)
             .expect("an unresolved report carries a notice");
         assert!(
             notice.contains("docs/research/cat-src/third.md"),

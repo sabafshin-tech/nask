@@ -20636,14 +20636,17 @@ fn doc_category_set_reports_the_moved_document_unresolved_with_the_exact_notice(
         stdout.contains("files: 0 resolved, 1 unresolved"),
         "the moved document is counted once, downwards: {stdout}"
     );
-    let expected = format!(
-        "the move committed: the document is at {}; these files still carry a reference the move \
-         could not rewrite: docs/research/projects/forward-note.md",
-        landed.display()
+    let expected = "the move committed: the document is at \
+                    docs/research/projects/forward-note.md; these files still carry a \
+                    reference the move could not rewrite: \
+                    docs/research/projects/forward-note.md";
+    assert!(
+        stderr.contains(expected),
+        "the notice is exact and direction-neutral: {stderr}"
     );
     assert!(
-        stderr.contains(&expected),
-        "the notice is exact and direction-neutral: {stderr}"
+        !stderr.contains(&landed.display().to_string()),
+        "the notice names no absolute path: {stderr}"
     );
     let text = fs::read_to_string(&landed).unwrap();
     assert!(
@@ -33158,7 +33161,7 @@ fn c16b_a_category_move_on_a_missing_source_answers_the_typed_not_found() {
 fn declared_placement_is_visible_and_steers_create() {
     let dir = temp_dir("declared-placement");
     init_ok(&dir);
-    // `doc create` prints the created file's absolute path.
+    // `doc create` prints the created file's vault-relative path.
     let created_path = |relative: &str| relative.to_string();
 
     // The built-in family is the row's default, visible before the key is

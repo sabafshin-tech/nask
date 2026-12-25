@@ -53,7 +53,7 @@ fn doc_validate_version_folds_into_the_seam() {
     doc::create_doc(&vault, "doc", "Target", None).unwrap();
     let current = doc::read_doc(&vault, "target").unwrap();
 
-    let stale = doc::validate_version(&current, "sha256:stale").unwrap_err();
+    let stale = doc::validate_version(&vault, &current, "sha256:stale").unwrap_err();
     let DocError::Precondition(PreconditionError::Failed {
         sent,
         current: reported,
@@ -69,7 +69,7 @@ fn doc_validate_version_folds_into_the_seam() {
     assert_eq!(recovery.target, current.field_str("id").unwrap());
     assert_eq!(recovery.view, "full");
 
-    let missing = doc::validate_version(&current, "").unwrap_err();
+    let missing = doc::validate_version(&vault, &current, "").unwrap_err();
     assert!(
         matches!(
             missing,
@@ -302,6 +302,112 @@ fn links_stale_token_folds_the_doc_precondition() {
             ))
         ),
         "a stale token folds the doc precondition through the links seam: {error:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// A precondition failure names its target and recovery target the same
+/// way the read surfaces do: a plain-Markdown or register target has no
+/// id, so the path fallback is vault-relative on both seams.
+#[test]
+fn precondition_recovery_targets_project_id_less_paths_vault_relative() {
+    fn register_raw(vault: &Vault, key: &str) {
+        use std::fmt::Write as _;
+
+        let config_path = vault.root.join(".nask/nask.yaml");
+        let mut config = fs::read_to_string(&config_path).unwrap();
+        if !config.ends_with('\n') {
+            config.push('\n');
+        }
+        let _ = write!(config, "managed_paths:\n  {key}: raw\n");
+        fs::write(&config_path, config).unwrap();
+    }
+
+    let vault = init_vault("recovery-relative");
+
+    // Plain Markdown: the snapshot and unified preflight both name the
+    // vault-relative path.
+    let plain_path = vault.root.join("notes/plain.md");
+    fs::create_dir_all(plain_path.parent().unwrap()).unwrap();
+    fs::write(&plain_path, "# Plain\n\nbody\n").unwrap();
+    let plain = target::resolve(&vault, "notes/plain.md").unwrap();
+    assert!(matches!(plain, Target::PlainMarkdown { .. }));
+    let snapshot = Snapshot::read(&vault, &plain).unwrap();
+    assert_eq!(snapshot.recovery_target(), "notes/plain.md");
+    let error = unified::validate_version(&snapshot, "sha256:stale").unwrap_err();
+    let UnifiedEditError::Precondition(PreconditionError::Failed {
+        target, recovery, ..
+    }) = &error
+    else {
+        panic!("a stale unified preflight folds to Failed: {error:?}");
+    };
+    assert_eq!(target, "notes/plain.md");
+    assert_eq!(recovery.target, "notes/plain.md");
+    assert!(!target.contains(&vault.root.display().to_string()));
+
+    let error = unified::line_edit(&vault, "notes/plain.md", "sha256:stale", &[]).unwrap_err();
+    let UnifiedEditError::Precondition(PreconditionError::Failed {
+        target, recovery, ..
+    }) = &error
+    else {
+        panic!("a stale line edit folds to Failed: {error:?}");
+    };
+    assert_eq!(target, "notes/plain.md");
+    assert_eq!(recovery.target, "notes/plain.md");
+
+    // Registered doc: the snapshot and the doc seam both project the
+    // register key path.
+    let readme = vault.root.join("README.md");
+    fs::write(&readme, "# Readme\n\nAuthored body.\n").unwrap();
+    register_raw(&vault, "README.md");
+    let registered = target::resolve(&vault, "README.md").unwrap();
+    assert!(matches!(registered, Target::ImportedDoc { .. }));
+    let snapshot = Snapshot::read(&vault, &registered).unwrap();
+    assert_eq!(snapshot.recovery_target(), "README.md");
+    let error = unified::validate_version(&snapshot, "sha256:stale").unwrap_err();
+    let UnifiedEditError::Precondition(PreconditionError::Failed {
+        target, recovery, ..
+    }) = &error
+    else {
+        panic!("a stale unified preflight folds to Failed: {error:?}");
+    };
+    assert_eq!(target, "README.md");
+    assert_eq!(recovery.target, "README.md");
+    assert!(!target.contains(&vault.root.display().to_string()));
+
+    let doc = doc::read_doc(&vault, "README.md").unwrap();
+    let error = doc::validate_version(&vault, &doc, "sha256:stale").unwrap_err();
+    let DocError::Precondition(PreconditionError::Failed {
+        target, recovery, ..
+    }) = &error
+    else {
+        panic!("a stale doc preflight folds to Failed: {error:?}");
+    };
+    assert_eq!(target, "README.md");
+    assert_eq!(recovery.target, "README.md");
+    assert!(!target.contains(&vault.root.display().to_string()));
+
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Parse errors raised through a vault-aware seam name the vault-relative
+/// context path, never the absolute vault root.
+#[test]
+fn issue_parse_errors_name_the_vault_relative_context_path() {
+    let vault = init_vault("parse-context-relative");
+    let bad = vault.issues_dir().join("open/NASK-bad.md");
+    fs::create_dir_all(bad.parent().unwrap()).unwrap();
+    fs::write(&bad, "not an issue\n").unwrap();
+
+    let error = issue::read_issue_at(&vault, &bad).unwrap_err();
+    let rendered = error.to_string();
+    assert!(
+        rendered.contains("issues/open/NASK-bad.md"),
+        "the parse context is vault-relative: {rendered}"
+    );
+    assert!(
+        !rendered.contains(&vault.root.display().to_string()),
+        "the parse context names no absolute root: {rendered}"
     );
     fs::remove_dir_all(&vault.root).ok();
 }

@@ -997,7 +997,16 @@ fn compaction_rejects_corrupt_pre_existing_line_loudly() {
 
     let err = archive::compact_closed_log(&vault, &global_closed_log(&vault))
         .expect_err("corrupt line must reject compaction");
-    assert!(err.to_string().contains("invalid archive record"), "{err}");
+    let rendered = err.to_string();
+    assert!(rendered.contains("invalid archive record"), "{rendered}");
+    assert!(
+        rendered.contains("issues/.archive/closed.jsonl"),
+        "the log path is vault-relative: {rendered}"
+    );
+    assert!(
+        !rendered.contains(&vault.root.display().to_string()),
+        "the log path names no absolute root: {rendered}"
+    );
     let text = archive_text(&vault, "closed.jsonl");
     assert!(text.contains("{not json"), "no silent corruption cleanup");
     fs::remove_dir_all(&vault.root).ok();
@@ -2128,7 +2137,16 @@ fn write_archived_rejects_corrupt_line_without_touching_healthy_records() {
         .add_comment("post-corruption", "alice", "2026-08-07T02:00:00Z", None)
         .unwrap();
     let err = archive::write_archived(&vault, &record).expect_err("corrupt log line");
-    assert!(err.to_string().contains("invalid archive record"), "{err}");
+    let rendered = err.to_string();
+    assert!(rendered.contains("invalid archive record"), "{rendered}");
+    assert!(
+        rendered.contains("issues/.archive/closed.jsonl"),
+        "the log path is vault-relative: {rendered}"
+    );
+    assert!(
+        !rendered.contains(&vault.root.display().to_string()),
+        "the log path names no absolute root: {rendered}"
+    );
     // The corrupt line is still physically present (no silent repair).
     let text = archive_text(&vault, "closed.jsonl");
     assert!(text.contains("{not json"), "no silent record loss");
@@ -2298,7 +2316,16 @@ fn corrupt_archive_line_rejected_loudly_under_lock() {
     let line = nask_core::archive::archive_line(&issue).expect("archive line");
     let err = nask_core::edit_batch::append_archive_line(&vault, &archive_path, &line)
         .expect_err("corrupt line must be rejected under the lock");
-    assert!(err.to_string().contains("invalid archive record"), "{err}");
+    let rendered = err.to_string();
+    assert!(rendered.contains("invalid archive record"), "{rendered}");
+    assert!(
+        rendered.contains("issues/.archive/closed.jsonl"),
+        "the log path is vault-relative: {rendered}"
+    );
+    assert!(
+        !rendered.contains(&vault.root.display().to_string()),
+        "the log path names no absolute root: {rendered}"
+    );
     let text = archive_text(&vault, "closed.jsonl");
     assert!(text.contains("{not json"), "no silent record loss");
     fs::remove_dir_all(&vault.root).ok();

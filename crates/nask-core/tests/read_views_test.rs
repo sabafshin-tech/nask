@@ -3635,3 +3635,129 @@ fn map_view_lists_concrete_templated_heading_never_the_declaration() {
     );
     fs::remove_dir_all(&vault.root).ok();
 }
+
+/// Under a symlinked vault root the resolver canonicalizes target paths,
+/// while the vault keeps the link spelling; every read view still reports
+/// the canonical target vault-relative, and a wrong-kind refusal names it
+/// the same way.
+#[cfg(unix)]
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture walks every read view under the symlinked root"
+)]
+fn read_views_and_wrong_kind_project_canonical_paths_under_a_symlinked_root() {
+    use std::os::unix::fs::symlink;
+
+    let vault = temp_vault("symlinked-root");
+    write_doc(&vault, "docs/views.md", &views_doc());
+    let issue = create_issue(&vault, "Tracked");
+    let link = vault.root.with_file_name(format!(
+        "{}-link",
+        vault.root.file_name().unwrap().to_string_lossy()
+    ));
+    if symlink(&vault.root, &link).is_err() {
+        fs::remove_dir_all(&vault.root).ok();
+        return;
+    }
+    let linked = Vault::discover(&link).expect("discover through the link");
+    let doc_path = std::path::PathBuf::from("docs/views.md");
+
+    // Slice first: after a full read the same span would serve the
+    // unchanged stub instead of the slice payload.
+    let slice_options = ReadViewOptions {
+        section: vec!["Views".to_string(), "Data".to_string()],
+        ..ReadViewOptions::default()
+    };
+    let slice =
+        match read_view(&linked, "views", ReadView::Slice, &slice_options).expect("slice view") {
+            ReadViewResult::Slice(slice) => slice,
+            other => panic!("expected slice view, got {other:?}"),
+        };
+    assert_eq!(slice.path, doc_path);
+    assert!(!slice.path.is_absolute(), "{}", slice.path.display());
+
+    let full = match read_view(
+        &linked,
+        "views",
+        ReadView::Full,
+        &ReadViewOptions::default(),
+    )
+    .expect("full view")
+    {
+        ReadViewResult::Full(full) => full,
+        other => panic!("expected full view, got {other:?}"),
+    };
+    assert_eq!(full.read.path, doc_path);
+    assert!(
+        !full.read.path.is_absolute(),
+        "{}",
+        full.read.path.display()
+    );
+
+    let stub = match read_view(
+        &linked,
+        "views",
+        ReadView::Full,
+        &ReadViewOptions::default(),
+    )
+    .expect("repeated full view")
+    {
+        ReadViewResult::FileUnchanged(stub) => stub,
+        other => panic!("expected unchanged stub, got {other:?}"),
+    };
+    assert_eq!(stub.path, doc_path);
+    assert!(!stub.path.is_absolute(), "{}", stub.path.display());
+
+    let map = match read_view(&linked, "views", ReadView::Map, &ReadViewOptions::default())
+        .expect("map view")
+    {
+        ReadViewResult::Map(map) => map,
+        other => panic!("expected map view, got {other:?}"),
+    };
+    assert_eq!(map.path, doc_path);
+    assert!(!map.path.is_absolute(), "{}", map.path.display());
+
+    let meta = match read_view(
+        &linked,
+        "views",
+        ReadView::Meta,
+        &ReadViewOptions::default(),
+    )
+    .expect("meta view")
+    {
+        ReadViewResult::Meta(meta) => meta,
+        other => panic!("expected meta view, got {other:?}"),
+    };
+    assert_eq!(meta.path, "docs/views.md");
+
+    let integrity = match read_view(
+        &linked,
+        "views",
+        ReadView::Integrity,
+        &ReadViewOptions::default(),
+    )
+    .expect("integrity view")
+    {
+        ReadViewResult::Integrity(integrity) => integrity,
+        other => panic!("expected integrity view, got {other:?}"),
+    };
+    assert_eq!(integrity.path, doc_path);
+    assert!(
+        !integrity.path.is_absolute(),
+        "{}",
+        integrity.path.display()
+    );
+
+    let error = nask_core::target::resolve_doc(&linked, &issue.id).unwrap_err();
+    let nask_core::target::TargetError::WrongKind { path, .. } = error else {
+        panic!("a doc surface refuses an issue by kind: {error:?}");
+    };
+    assert_eq!(
+        path,
+        std::path::PathBuf::from(format!("issues/open/{}-{}.md", issue.id, issue.slug))
+    );
+    assert!(!path.is_absolute(), "{}", path.display());
+
+    fs::remove_dir_all(&vault.root).ok();
+}

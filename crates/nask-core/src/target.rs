@@ -1310,7 +1310,8 @@ pub(crate) fn target_from_markdown_path_with(
 ) -> Result<Target, TargetError> {
     if path.starts_with(vault.issues_dir())
         && let Ok(text) = fs::read_to_string(path)
-        && let Ok(parsed) = issue::parse_issue(&path.display().to_string(), &text)
+        && let Ok(parsed) =
+            issue::parse_issue(&crate::graph::vault_relative_path(vault, path), &text)
     {
         return Ok(Target::LiveIssue {
             path: path.to_path_buf(),
@@ -1726,8 +1727,9 @@ fn issue_file_candidates(
         }
         let canonical = canonical_target_path(vault, path, false)?;
         let text = fs::read_to_string(&canonical)?;
-        let parsed = issue::parse_issue(&canonical.display().to_string(), &text)
-            .map_err(|error| TargetError::Source(error.to_string()))?;
+        let parsed =
+            issue::parse_issue(&crate::graph::vault_relative_path(vault, &canonical), &text)
+                .map_err(|error| TargetError::Source(error.to_string()))?;
         // The frontmatter-id guard applies to PREFIX matches only,
         // where the needle is a bare id and a mismatched frontmatter id would
         // be a stale-copy false positive. An EXACT stem match (`stem ==

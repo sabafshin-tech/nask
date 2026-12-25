@@ -40,12 +40,13 @@ pub(crate) struct EditResultPayload {
 /// the structured payload — never the `applied:false` envelope, which would
 /// claim nothing was written.
 fn edit_success(
+    vault: &Vault,
     result: UnifiedEditResult,
     move_report: Option<(std::path::PathBuf, nask_core::graph::RenameReport)>,
 ) -> Result<rmcp::model::CallToolResult, crate::tools::ToolError> {
     let notice = move_report
         .as_ref()
-        .and_then(|(path, report)| nask_core::graph::move_verification_notice(path, report));
+        .and_then(|(path, report)| nask_core::graph::move_verification_notice(vault, path, report));
     let payload = EditResultPayload {
         result,
         verification: move_report.map(|(_, report)| report),
@@ -305,7 +306,7 @@ impl NaskServer {
                     args.dry_run,
                     args.include_text,
                 ) {
-                    Ok(result) => edit_success(result, None),
+                    Ok(result) => edit_success(&self.vault, result, None),
                     Err(error) => Err(crate::tools::ToolError::envelope(edit_rejection_json(
                         rejection_of(error),
                         &self.vault,
@@ -322,7 +323,7 @@ impl NaskServer {
                 args.dry_run,
                 args.include_text,
             ) {
-                Ok(result) => edit_success(result, None),
+                Ok(result) => edit_success(&self.vault, result, None),
                 Err(error) => Err(crate::tools::ToolError::envelope(edit_rejection_json(
                     rejection_of(error),
                     &self.vault,
@@ -353,7 +354,11 @@ impl NaskServer {
                         path,
                         verification,
                     } = outcome;
-                    edit_success(result, verification.map(|report| (path, report)))
+                    edit_success(
+                        &self.vault,
+                        result,
+                        verification.map(|report| (path, report)),
+                    )
                 }
                 // A committed-but-incomplete move is a partial effect: its
                 // typed payload rides an `isError` result, never the
@@ -390,7 +395,7 @@ impl NaskServer {
             include_text: args.include_text,
         };
         match nask_core::unified::edit(&self.vault, &request) {
-            Ok(result) => edit_success(result, None),
+            Ok(result) => edit_success(&self.vault, result, None),
             // ONE envelope for every tool-level edit failure — the
             // error text is the structured rejection JSON
             // (applied:false + per-op verdicts + snapshot version),
@@ -509,7 +514,10 @@ impl NaskServer {
                             ..DocImportFileResult::empty()
                         });
                     }
-                    Err(error) => files.push(import_error(input, &error.to_string())),
+                    Err(error) => files.push(import_error(
+                        &nask_core::graph::vault_relative_path(&self.vault, &target.path),
+                        &error.to_string(),
+                    )),
                 }
                 continue;
             }
@@ -681,7 +689,11 @@ impl NaskServer {
         // claiming the mutation was not applied would be false, and the
         // unresolved files it names are what the caller acts on.
         Ok(
-            match nask_core::graph::rename_verification_notice(&new_path, &result.verification) {
+            match nask_core::graph::rename_verification_notice(
+                &self.vault,
+                &new_path,
+                &result.verification,
+            ) {
                 Some(notice) => crate::tools::committed_with_findings(&notice, payload),
                 None => rmcp::model::CallToolResult::structured(payload),
             },

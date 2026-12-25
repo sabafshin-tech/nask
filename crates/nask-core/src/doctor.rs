@@ -482,9 +482,12 @@ fn doctor_run_with_hooks(
         let Ok(text) = fs::read_to_string(path) else {
             continue;
         };
-        match issue::parse_issue(&path.display().to_string(), &text) {
+        match issue::parse_issue(&crate::graph::vault_relative_path(vault, path), &text) {
             Ok(parsed) => parsed_issues.push((path.clone(), parsed)),
-            Err(error) => parse_errors.push(format!("{}: {error}", path.display())),
+            Err(error) => parse_errors.push(format!(
+                "{}: {error}",
+                crate::graph::vault_relative_path(vault, path)
+            )),
         }
     }
     let archive_records = if full {
@@ -2958,7 +2961,7 @@ fn plan_archive_repairs(
         // run compacts, the file as it stands otherwise.
         let mut projected: Option<String> = None;
         if log.due() {
-            match crate::archive::project_compaction_in_log(&log.log) {
+            match crate::archive::project_compaction_in_log(vault, &log.log) {
                 Ok(projection) => {
                     for plan in &projection.plans {
                         b.push_repair(

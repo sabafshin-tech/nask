@@ -3167,7 +3167,7 @@ fn cmd_doc_rename(
     // A failed link check here is a contract violation, not a partial
     // rename: the plan proved its coverage and destinations before the
     // move committed. The notice says so and names what to look at.
-    if let Some(notice) = nask_core::graph::rename_verification_notice(&new_path, &report) {
+    if let Some(notice) = nask_core::graph::rename_verification_notice(&vault, &new_path, &report) {
         anyhow::bail!("{notice}");
     }
     Ok(())
@@ -3280,7 +3280,7 @@ fn cmd_doc_category(command: DocCategoryCommands) -> anyhow::Result<()> {
             if let Some(report) = &outcome.verification {
                 print_move_report(report, &outcome.result.version);
                 if let Some(notice) =
-                    nask_core::graph::move_verification_notice(&outcome.path, report)
+                    nask_core::graph::move_verification_notice(&vault, &outcome.path, report)
                 {
                     anyhow::bail!("{notice}");
                 }

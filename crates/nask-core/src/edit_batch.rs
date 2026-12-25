@@ -81,6 +81,10 @@ pub struct Snapshot {
     /// `type`. Resolved when the snapshot is built, so every read of it
     /// attributes the same type.
     named_type: Option<String>,
+    /// The vault root when the snapshot was read from a vault, used to
+    /// project a path recovery target vault-relative. `None` for a
+    /// text-only snapshot with no vault to project against.
+    vault_root: Option<PathBuf>,
 }
 
 impl Snapshot {
@@ -101,7 +105,7 @@ impl Snapshot {
     /// Returns an error when the source cannot be parsed as the target's
     /// Markdown representation.
     pub fn from_text(target: Target, text: &str) -> Result<Self, SnapshotError> {
-        validate_source(&target, text)?;
+        validate_source(None, &target, text)?;
         let context = ProtectionContext::new(target.kind(), RegisterMembership::Unregistered);
         let protected_ranges = crate::target::protected_ranges(text, context)
             .map_err(|error| SnapshotError::Source(error.to_string()))?;
@@ -113,6 +117,7 @@ impl Snapshot {
             protected_ranges,
             frontmatter_classes,
             frontmatter_str(text, "type"),
+            None,
         )
     }
 
@@ -159,7 +164,7 @@ impl Snapshot {
                 SnapshotError::Io(error)
             }
         })?;
-        validate_source(&safe_target, &text)?;
+        validate_source(Some(&vault.root), &safe_target, &text)?;
         let context = safe_target.protection_context(vault);
         let protected_ranges =
             crate::target::protected_ranges_in(vault, &safe_target, context, &text)
@@ -177,6 +182,7 @@ impl Snapshot {
             protected_ranges,
             frontmatter_classes,
             named_type,
+            Some(vault.root.clone()),
         )
     }
 
@@ -205,13 +211,17 @@ impl Snapshot {
         self.target.identifier()
     }
 
-    /// The seam's recovery target: the stable identifier when
-    /// the target has one, else the canonical path — what a rejected
+    /// The seam's recovery target: the stable identifier when the target
+    /// has one, else the path — vault-relative when the snapshot was read
+    /// from a vault, otherwise the stored path as given. What a rejected
     /// caller passes back to `read`.
     #[must_use]
     pub fn recovery_target(&self) -> String {
         self.identifier().map_or_else(
-            || self.path().display().to_string(),
+            || match &self.vault_root {
+                Some(root) => crate::graph::vault_relative_from_root(root, self.path()),
+                None => self.path().display().to_string(),
+            },
             std::string::ToString::to_string,
         )
     }
@@ -337,6 +347,7 @@ impl Snapshot {
         protected_ranges: Vec<ProtectedRange>,
         frontmatter_classes: BTreeMap<String, crate::target::FieldClass>,
         named_type: Option<String>,
+        vault_root: Option<PathBuf>,
     ) -> Result<Self, SnapshotError> {
         let body_start = parse::parse_frontmatter(text)
             .map_err(|error| SnapshotError::Source(error.to_string()))?
@@ -390,6 +401,7 @@ impl Snapshot {
             protected_ranges,
             frontmatter_classes,
             named_type,
+            vault_root,
         })
     }
 
@@ -811,7 +823,10 @@ pub struct NumberedRead {
     /// The target's identity: the frontmatter id when it has one; absent
     /// for a register entry, whose register key is its identity.
     pub id: Option<String>,
-    /// Vault-relative `/`-separated path of the target file.
+    /// Vault-relative `/`-separated path of the target file on the unified
+    /// read surface (the read seam projects it); a direct
+    /// [`Snapshot::numbered_read`] call carries the snapshot's stored
+    /// canonical path.
     pub path: PathBuf,
     /// The doc type the target names: the register entry's declared type
     /// for a registered file, else the frontmatter `type`.
@@ -1454,6 +1469,7 @@ pub(crate) fn apply_batch_with_rules(
     // The delta rides the result as structured warnings; the strict mode
     // refuses instead.
     let new_lint = validate_produced_text(
+        snapshot.vault_root.as_deref(),
         snapshot.protection_context(),
         &snapshot.target,
         &snapshot.text,
@@ -1532,7 +1548,7 @@ pub fn apply_batch_to_target(
         .map_err(|error| EditBatchError::Persist(error.to_string()))?;
     let text =
         fs::read_to_string(&path).map_err(|error| EditBatchError::Snapshot(error.to_string()))?;
-    validate_source(&safe_target, &text)
+    validate_source(Some(&vault.root), &safe_target, &text)
         .map_err(|error| EditBatchError::Snapshot(error.to_string()))?;
     // Re-derive the context under the lock: the version check guards the
     // bytes, not the register, and a protection answer must come from the
@@ -1554,6 +1570,7 @@ pub fn apply_batch_to_target(
         protected_ranges,
         frontmatter_classes,
         named_type,
+        Some(vault.root.clone()),
     )
     .map_err(|error| EditBatchError::Snapshot(error.to_string()))?;
     let recovery_target = snapshot.recovery_target();
@@ -1637,9 +1654,11 @@ pub(crate) fn finalise_batch_artifact(
             written.doc.to_markdown()
         }
         TargetKind::LiveIssue => {
-            let mut parsed =
-                crate::issue::parse_issue(&snapshot.path().display().to_string(), &result.text)
-                    .map_err(|error| EditBatchError::Persist(error.to_string()))?;
+            let mut parsed = crate::issue::parse_issue(
+                &crate::graph::vault_relative_path(vault, snapshot.path()),
+                &result.text,
+            )
+            .map_err(|error| EditBatchError::Persist(error.to_string()))?;
             let action = format!("batch edit: {} operation(s)", result.operation_count);
             parsed.record_change(&crate::issue::now_rfc3339(), &action);
             let rendered = crate::issue::render_issue(&parsed);
@@ -1803,7 +1822,8 @@ pub(crate) fn finalise_archived_artifact(
     display_path: &str,
 ) -> Result<FinalisedArchivedArtifact, EditBatchError> {
     let action = format!("batch edit: {} operation(s)", result.operation_count);
-    let (corrected, route) = corrected_archived_record(before_record, snapshot, result, &action)?;
+    let (corrected, route) =
+        corrected_archived_record(vault, before_record, snapshot, result, &action)?;
     let rendered = crate::issue::render_issue(&corrected);
     let warnings = final_artifact_warnings(
         vault,
@@ -1835,6 +1855,7 @@ pub(crate) fn finalise_archived_artifact(
 /// entry is appended — so the caller can render the corrected record and
 /// describe it in the payload before anything is persisted.
 fn corrected_archived_record(
+    vault: &Vault,
     before_record: &crate::issue::Issue,
     current: &Snapshot,
     result: &BatchResult,
@@ -1846,13 +1867,18 @@ fn corrected_archived_record(
     // the in-place re-append must never de-name the record. Every other
     // struct field round-trips through the render (including the `extra`
     // passthrough and `linked_commits`), so slug is the only carry-over.
-    let mut record = crate::issue::parse_issue(&current.path().display().to_string(), &result.text)
-        .map_err(|error| EditBatchError::Persist(error.to_string()))?;
+    let mut record = crate::issue::parse_issue(
+        &crate::graph::vault_relative_path(vault, current.path()),
+        &result.text,
+    )
+    .map_err(|error| EditBatchError::Persist(error.to_string()))?;
     record.slug.clone_from(&before_record.slug);
     // The pre-edit body for change detection (the snapshot's markdown).
-    let before_body =
-        crate::issue::parse_issue(&current.path().display().to_string(), current.text())
-            .map_or_default(|parsed| parsed.body);
+    let before_body = crate::issue::parse_issue(
+        &crate::graph::vault_relative_path(vault, current.path()),
+        current.text(),
+    )
+    .map_or_default(|parsed| parsed.body);
     let route = if record.body == before_body {
         ArchivedPersist::Reappended
     } else {
@@ -2541,13 +2567,21 @@ const fn ranges_overlap(
     }
 }
 
-fn validate_source(target: &Target, text: &str) -> Result<(), SnapshotError> {
+fn validate_source(
+    vault_root: Option<&Path>,
+    target: &Target,
+    text: &str,
+) -> Result<(), SnapshotError> {
     match target.kind() {
         TargetKind::ImportedDoc | TargetKind::PlainMarkdown => {
             Document::parse(text).map_err(|error| SnapshotError::Source(error.to_string()))?;
         }
         TargetKind::LiveIssue | TargetKind::ArchivedIssue => {
-            crate::issue::parse_issue(&target.path().display().to_string(), text)
+            let context = vault_root.map_or_else(
+                || target.path().display().to_string(),
+                |root| crate::graph::vault_relative_from_root(root, target.path()),
+            );
+            crate::issue::parse_issue(&context, text)
                 .map_err(|error| SnapshotError::Source(error.to_string()))?;
         }
     }
@@ -2666,7 +2700,13 @@ pub(crate) struct ProducedTextAddressing<'a> {
 /// under the target's span ownership: a kind that owns no managed span
 /// (plain Markdown) lints its user `## Comments` region as ordinary
 /// content, so findings introduced there are seen and reported.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the gate threads the vault root, context, target, texts, rules, mode, and \
+              addressing; one wrapper struct would only rename the arguments"
+)]
 pub(crate) fn validate_produced_text(
+    vault_root: Option<&Path>,
     context: ProtectionContext,
     target: &Target,
     before: &str,
@@ -2675,7 +2715,7 @@ pub(crate) fn validate_produced_text(
     mode: crate::conformance::ConformanceWrites,
     addressing: &ProducedTextAddressing<'_>,
 ) -> Result<Vec<crate::lint::Finding>, SnapshotError> {
-    validate_source(target, text)?;
+    validate_source(vault_root, target, text)?;
     refuse_register_frontmatter(context, text).map_err(SnapshotError::Source)?;
     let span = crate::edit_ops::SpanOwnership::for_context(context);
     lint_output_checked(before, text, rules, span, mode, addressing).map_err(SnapshotError::Source)
@@ -2783,6 +2823,7 @@ pub(crate) fn final_artifact_warnings(
     display_path: &str,
 ) -> Result<Vec<crate::warning::Warning>, EditBatchError> {
     let new_lint = validate_produced_text(
+        Some(&vault.root),
         target.protection_context(vault),
         target,
         before,

@@ -431,7 +431,7 @@ fn validate_output(
     //    under the same delta rule the edit seam applies. A registered
     //    target's output additionally carries no frontmatter block at
     //    byte 0 — the register invariant every write path enforces.
-    parse_output(target, after)?;
+    parse_output(vault, target, after)?;
     edit_batch::refuse_register_frontmatter(target.protection_context(vault), after)?;
     edit_batch::validate_effective_schema(vault, target, before, after)
         .map_err(|error| format!("schema validation failed: {error}"))?;
@@ -481,13 +481,14 @@ fn validate_output(
 
 /// Parse the fixed output as the target kind requires: an issue must
 /// parse as an issue, a doc or plain markdown as a document.
-fn parse_output(target: &Target, text: &str) -> Result<(), String> {
+fn parse_output(vault: &Vault, target: &Target, text: &str) -> Result<(), String> {
     match target.kind() {
-        TargetKind::LiveIssue | TargetKind::ArchivedIssue => {
-            issue::parse_issue(&target.path().display().to_string(), text)
-                .map(|_| ())
-                .map_err(|error| format!("the fixed output does not parse as an issue: {error}"))
-        }
+        TargetKind::LiveIssue | TargetKind::ArchivedIssue => issue::parse_issue(
+            &crate::graph::vault_relative_path(vault, target.path()),
+            text,
+        )
+        .map(|_| ())
+        .map_err(|error| format!("the fixed output does not parse as an issue: {error}")),
         TargetKind::ImportedDoc | TargetKind::PlainMarkdown => Document::parse(text)
             .map(|_| ())
             .map_err(|error| format!("the fixed output does not parse: {error}")),
@@ -561,7 +562,7 @@ fn non_convergence_reason(pass: &FixPass) -> String {
 /// for a register entry — two classifiers for one path.
 fn classify_target(vault: &Vault, path: &Path, text: &str) -> Result<Target, String> {
     if path.starts_with(vault.issues_dir()) {
-        let parsed = issue::parse_issue(&path.display().to_string(), text)
+        let parsed = issue::parse_issue(&crate::graph::vault_relative_path(vault, path), text)
             .map_err(|error| format!("the issue does not parse: {error}"))?;
         return Ok(Target::LiveIssue {
             path: path.to_path_buf(),

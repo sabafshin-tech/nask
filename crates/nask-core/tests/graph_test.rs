@@ -3675,7 +3675,7 @@ fn a_degraded_report_names_no_unresolved_files() {
         !report.all_resolved,
         "a degraded report never claims a clean move"
     );
-    let notice = nask_core::graph::rename_verification_notice(&new_path, &report)
+    let notice = nask_core::graph::rename_verification_notice(&vault, &new_path, &report)
         .expect("a degraded report carries a notice");
     assert!(
         notice.contains("could not be completed"),
@@ -3731,7 +3731,7 @@ fn a_noop_report_never_claims_a_commit() {
         report.verification_incomplete.is_some(),
         "the graph failure degrades the report: {report:?}"
     );
-    let notice = nask_core::graph::rename_verification_notice(&same_path, &report)
+    let notice = nask_core::graph::rename_verification_notice(&vault, &same_path, &report)
         .expect("a degraded report carries a notice");
     assert!(
         !notice.contains("committed"),
@@ -4156,7 +4156,7 @@ fn rename_report_counts_a_skipped_path_unresolved_and_never_touches_it() {
         "a skipped file was not touched"
     );
     assert!(
-        nask_core::graph::rename_verification_notice(&new_path, &report)
+        nask_core::graph::rename_verification_notice(&vault, &new_path, &report)
             .is_some_and(|notice| notice.contains("docs/knowledge/span-only-linker.md")),
         "the notice names the skipped file"
     );
@@ -4205,7 +4205,7 @@ fn the_post_commit_notice_states_that_the_rename_committed() {
         "the report names the file that still points at the old path"
     );
 
-    let notice = nask_core::graph::rename_verification_notice(&new_path, &report)
+    let notice = nask_core::graph::rename_verification_notice(&vault, &new_path, &report)
         .expect("a report that fails the link check produces a notice");
     assert!(
         notice.contains("the rename committed"),
@@ -4214,6 +4214,10 @@ fn the_post_commit_notice_states_that_the_rename_committed() {
     assert!(
         notice.contains("docs/anchor-new.md"),
         "the notice names the new path: {notice}"
+    );
+    assert!(
+        !notice.contains(&vault.root.display().to_string()),
+        "the notice names no absolute vault root: {notice}"
     );
     assert!(
         notice.contains("docs/phantom.md"),
@@ -4245,7 +4249,8 @@ fn rename_verification_notice_is_absent_when_clean(
         nask_core::graph::RenameCoverage::rewritten_only(&[]),
         &anchor.doc.to_markdown(),
     );
-    report.all_resolved && nask_core::graph::rename_verification_notice(new_path, &report).is_none()
+    report.all_resolved
+        && nask_core::graph::rename_verification_notice(vault, new_path, &report).is_none()
 }
 
 #[test]

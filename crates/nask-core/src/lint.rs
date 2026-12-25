@@ -1623,7 +1623,8 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
                 });
             }
         }
-        let parsed_issue = issue::parse_issue(&path.display().to_string(), text);
+        let parsed_issue =
+            issue::parse_issue(&crate::graph::vault_relative_path(input.vault, path), text);
         if let Ok(parsed_issue) = parsed_issue {
             if parsed_issue.status == issue::IssueStatus::Closed
                 && let Some(items) = subtask::subtasks(&parsed_issue.body)
@@ -3116,7 +3117,7 @@ pub fn lint_context(vault: &Vault) -> Result<LintContextData, LintError> {
         .into_iter()
         .filter_map(|path| {
             let text = std::fs::read_to_string(&path).ok()?;
-            issue::parse_issue(&path.display().to_string(), &text).ok()
+            issue::parse_issue(&crate::graph::vault_relative_path(vault, &path), &text).ok()
         })
         .collect();
     let trashed = crate::archive::trash_effective_records(vault)

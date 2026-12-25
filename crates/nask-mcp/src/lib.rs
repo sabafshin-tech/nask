@@ -217,8 +217,9 @@ fn list_issues_on_disk(vault: &Vault) -> Result<Vec<issue::Issue>, crate::tools:
         .map_err(crate::tools::ToolError::rejection)?
     {
         let text = fs::read_to_string(&path).map_err(crate::tools::ToolError::rejection)?;
-        let parsed = issue::parse_issue(&path.display().to_string(), &text)
-            .map_err(crate::tools::ToolError::rejection)?;
+        let parsed =
+            issue::parse_issue(&nask_core::graph::vault_relative_path(vault, &path), &text)
+                .map_err(crate::tools::ToolError::rejection)?;
         issues.push(parsed);
     }
     Ok(issues)

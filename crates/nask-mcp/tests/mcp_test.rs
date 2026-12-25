@@ -4196,15 +4196,18 @@ async fn edit_category_set_names_the_moved_document_unresolved_with_the_exact_no
     );
     assert_eq!(report["all_resolved"], json!(false), "{report}");
     let landed = vault.docs_dir().join("research/projects/forward-note.md");
-    let expected = format!(
-        "the move committed: the document is at {}; these files still carry a reference the move \
-         could not rewrite: docs/research/projects/forward-note.md",
-        landed.display()
-    );
+    let expected = "the move committed: the document is at \
+                    docs/research/projects/forward-note.md; these files still carry a \
+                    reference the move could not rewrite: \
+                    docs/research/projects/forward-note.md";
     assert_eq!(
         first_text(&set),
         expected,
         "the notice is exact and direction-neutral"
+    );
+    assert!(
+        !first_text(&set).contains(&vault.root.display().to_string()),
+        "the notice names no absolute vault root"
     );
     let text = fs::read_to_string(&landed)?;
     assert!(

@@ -71,6 +71,10 @@ exceptions are:
   rule: the config file is `.nask/nask.yaml`, and archive logs are
   `issues/.archive/closed.jsonl` (or a sealed segment) and
   `issues/.archive/trash.jsonl`.
+- Error and precondition messages name resolved vault targets
+  vault-relative, including a precondition failure's `recovery.target`.
+  A text-only snapshot built without a vault (`Snapshot::from_text`)
+  echoes the path given as its parse-error context.
 
 Only the spelling changes: the reported set, order, input path handling,
 and behaviour are unchanged.
