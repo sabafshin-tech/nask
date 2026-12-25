@@ -1853,15 +1853,15 @@ pub enum ManagedPathRepair {
     None,
 }
 
-const MANAGED_ANCESTOR: &str = "MANAGED-ANCESTOR";
-const MANAGED_CASE: &str = "MANAGED-CASE";
-const MANAGED_DIRECTORY: &str = "MANAGED-DIRECTORY";
-const MANAGED_FRONTMATTER: &str = "MANAGED-FRONTMATTER";
-const MANAGED_GITIGNORED: &str = "MANAGED-GITIGNORED";
-const MANAGED_INSPECT: &str = "MANAGED-INSPECT";
-const MANAGED_STALE: &str = "MANAGED-STALE";
-const MANAGED_SYMLINK: &str = "MANAGED-SYMLINK";
-const MANAGED_UNKNOWN_TYPE: &str = "MANAGED-UNKNOWN-TYPE";
+pub(crate) const MANAGED_ANCESTOR: &str = "MANAGED-ANCESTOR";
+pub(crate) const MANAGED_CASE: &str = "MANAGED-CASE";
+pub(crate) const MANAGED_DIRECTORY: &str = "MANAGED-DIRECTORY";
+pub(crate) const MANAGED_FRONTMATTER: &str = "MANAGED-FRONTMATTER";
+pub(crate) const MANAGED_GITIGNORED: &str = "MANAGED-GITIGNORED";
+pub(crate) const MANAGED_INSPECT: &str = "MANAGED-INSPECT";
+pub(crate) const MANAGED_STALE: &str = "MANAGED-STALE";
+pub(crate) const MANAGED_SYMLINK: &str = "MANAGED-SYMLINK";
+pub(crate) const MANAGED_UNKNOWN_TYPE: &str = "MANAGED-UNKNOWN-TYPE";
 
 /// Every managed-path register finding rule id, sorted.
 pub const MANAGED_RULE_IDS: [&str; 9] = [

@@ -182,11 +182,11 @@ fn real_main() -> anyhow::Result<()> {
                              remove the gate in .nask/nask.yaml to enable it",
                             path.join(" ")
                         );
-                        std::process::exit(2);
+                        std::process::exit(nask::EXIT_ERROR);
                     }
                     Cli::from_arg_matches_mut(&mut matches).unwrap_or_else(|e| {
                         eprintln!("{e}");
-                        std::process::exit(2);
+                        std::process::exit(nask::EXIT_ERROR);
                     })
                 }
                 Ok(_) => {
@@ -196,7 +196,7 @@ fn real_main() -> anyhow::Result<()> {
                 }
                 Err(e) => {
                     eprintln!("nask: tools config error: {e}");
-                    std::process::exit(2);
+                    std::process::exit(nask::EXIT_ERROR);
                 }
             }
         }
@@ -606,7 +606,7 @@ fn cmd_config(command: ConfigCommands) -> anyhow::Result<()> {
             if !result.ok {
                 // Exit 1: the clean defined negative (findings), the
                 // `lint`/query convention — errors keep exit 2.
-                std::process::exit(1);
+                std::process::exit(nask::EXIT_NEGATIVE);
             }
             Ok(())
         }
@@ -1528,7 +1528,7 @@ fn cmd_unified_edit(args: &UnifiedEditArgs<'_>) -> anyhow::Result<()> {
                 print_verdict_rows(&rejection.ops, &mut std::io::stderr());
                 eprintln!("{}", rejection.error);
             }
-            std::process::exit(2);
+            std::process::exit(nask::EXIT_ERROR);
         }
         Err(error) => {
             // Loud, actionable errors: the batch and line errors carry
@@ -1546,7 +1546,7 @@ fn cmd_unified_edit(args: &UnifiedEditArgs<'_>) -> anyhow::Result<()> {
             } else {
                 eprintln!("Error: {error}");
             }
-            std::process::exit(2);
+            std::process::exit(nask::EXIT_ERROR);
         }
     }
 }
@@ -1698,7 +1698,7 @@ fn render_search_replace(
                 print_verdict_rows(&rejection.ops, &mut std::io::stderr());
                 eprintln!("{}", rejection.error);
             }
-            std::process::exit(2);
+            std::process::exit(nask::EXIT_ERROR);
         }
         Err(error) => {
             if json {
@@ -1706,7 +1706,7 @@ fn render_search_replace(
             } else {
                 eprintln!("Error: {error}");
             }
-            std::process::exit(2);
+            std::process::exit(nask::EXIT_ERROR);
         }
     }
 }
@@ -1761,7 +1761,7 @@ fn single_edit_op(args: &UnifiedEditArgs<'_>) -> anyhow::Result<nask_core::unifi
             eprintln!(
                 "Error: unknown edit kind {other:?}; expected insert, update, replace, delete, or search_replace"
             );
-            std::process::exit(2);
+            std::process::exit(nask::EXIT_ERROR);
         }
     };
     let text = match args.content {
@@ -1785,7 +1785,7 @@ fn single_edit_op(args: &UnifiedEditArgs<'_>) -> anyhow::Result<nask_core::unifi
         })
     } else {
         eprintln!("Error: an edit operation needs --range LO HI or --section PATH");
-        std::process::exit(2);
+        std::process::exit(nask::EXIT_ERROR);
     }
 }
 
@@ -2226,7 +2226,7 @@ fn run_doc_line_edit(
         } else {
             eprintln!("Error: {line_error}");
         }
-        std::process::exit(2);
+        std::process::exit(nask::EXIT_ERROR);
     }
     Ok(nask_core::unified::line_edit_with_op(
         vault,
@@ -2398,7 +2398,7 @@ fn cmd_doc_links(id: &str, json: bool) -> anyhow::Result<()> {
         Ok(doc) => doc,
         Err(doc::DocError::NotFound(_)) => {
             eprintln!("doc {id}: not found");
-            std::process::exit(1);
+            std::process::exit(nask::EXIT_NEGATIVE);
         }
         Err(error) => return Err(error.into()),
     };
@@ -2408,7 +2408,7 @@ fn cmd_doc_links(id: &str, json: bool) -> anyhow::Result<()> {
         Ok(cached) => cached.graph,
         Err(error) => {
             eprintln!("Error: {error}");
-            std::process::exit(2);
+            std::process::exit(nask::EXIT_ERROR);
         }
     };
     let path = nask_core::graph::vault_relative_path(&vault, &doc.path);
@@ -2437,7 +2437,7 @@ fn cmd_doc_links(id: &str, json: bool) -> anyhow::Result<()> {
     // "No links" (orphan) exits 1 — distinguishable from a missing doc
     // (also 1) via the printed report.
     if report.orphans {
-        std::process::exit(1);
+        std::process::exit(nask::EXIT_NEGATIVE);
     }
     Ok(())
 }
@@ -2546,7 +2546,7 @@ fn cmd_doc_create(
         // exit 2 (the error class).
         Err(error) => {
             eprintln!("Error: {error}");
-            std::process::exit(2);
+            std::process::exit(nask::EXIT_ERROR);
         }
     };
     println!(
@@ -2787,7 +2787,7 @@ fn cmd_doc_import(
         Ok(schema) => schema,
         Err(error) => {
             eprintln!("import: {error}");
-            std::process::exit(2);
+            std::process::exit(nask::EXIT_ERROR);
         }
     };
     let _ = schema; // the checked seam reloads per call; the load here is for fail-fast.
@@ -2824,7 +2824,7 @@ fn cmd_doc_import(
     }
     println!("imported {converted} file(s)");
     if failed > 0 {
-        std::process::exit(2);
+        std::process::exit(nask::EXIT_ERROR);
     }
     Ok(())
 }
@@ -4510,7 +4510,7 @@ fn cmd_query(params: &QueryParams<'_>) -> anyhow::Result<()> {
     // Reject limit = 0 early to avoid tantivy panic.
     if params.limit == 0 {
         eprintln!("Error: --limit must be at least 1");
-        std::process::exit(2);
+        std::process::exit(nask::EXIT_ERROR);
     }
 
     // If --explain, print the parsed DSL structure and exit (no search).
@@ -4522,7 +4522,7 @@ fn cmd_query(params: &QueryParams<'_>) -> anyhow::Result<()> {
             }
             Err(error) => {
                 eprintln!("Error: {error}");
-                std::process::exit(2);
+                std::process::exit(nask::EXIT_ERROR);
             }
         }
     }
@@ -4613,7 +4613,7 @@ fn cmd_query(params: &QueryParams<'_>) -> anyhow::Result<()> {
         Ok(found) => found,
         Err(error) => {
             eprintln!("Error: {error:?}");
-            std::process::exit(2);
+            std::process::exit(nask::EXIT_ERROR);
         }
     };
     let truncated = total > hits.len();
@@ -4628,7 +4628,7 @@ fn cmd_query(params: &QueryParams<'_>) -> anyhow::Result<()> {
         } else if !params.quiet {
             println!("(no matches)");
         }
-        std::process::exit(1);
+        std::process::exit(nask::EXIT_NEGATIVE);
     }
     if params.json {
         print_json(&QueryResult {
@@ -4876,7 +4876,7 @@ fn cmd_validate(
         Ok(run) => run,
         Err(error) => {
             eprintln!("Error: {error}");
-            std::process::exit(2);
+            std::process::exit(nask::EXIT_ERROR);
         }
     };
 
@@ -4942,7 +4942,7 @@ fn cmd_validate(
         }
     }
     if gate_failed {
-        std::process::exit(1);
+        std::process::exit(nask::EXIT_NEGATIVE);
     }
     Ok(())
 }
@@ -5037,7 +5037,7 @@ fn cmd_lint(paths: &[PathBuf], json: bool) -> anyhow::Result<()> {
         Ok(reports) => reports,
         Err(error) => {
             eprintln!("Error: {error:?}");
-            std::process::exit(2);
+            std::process::exit(nask::EXIT_ERROR);
         }
     };
 
@@ -5063,7 +5063,7 @@ fn cmd_lint(paths: &[PathBuf], json: bool) -> anyhow::Result<()> {
         }
     }
     if with_findings > 0 {
-        std::process::exit(1);
+        std::process::exit(nask::EXIT_NEGATIVE);
     }
     Ok(())
 }
@@ -5164,7 +5164,7 @@ fn cmd_fmt(paths: &[PathBuf], options: &fmt::FmtOptions, json: bool) -> anyhow::
         Ok(report) => report,
         Err(error) => {
             eprintln!("Error: {error:?}");
-            std::process::exit(2);
+            std::process::exit(nask::EXIT_ERROR);
         }
     };
 
@@ -5203,7 +5203,7 @@ fn cmd_fmt(paths: &[PathBuf], options: &fmt::FmtOptions, json: bool) -> anyhow::
     }
 
     if (check && report.changed > 0) || !report.conflicts.is_empty() {
-        std::process::exit(1);
+        std::process::exit(nask::EXIT_NEGATIVE);
     }
     Ok(())
 }
@@ -5290,7 +5290,7 @@ fn cmd_vault_doctor(json: bool, command: Option<VaultDoctorCommands>) -> anyhow:
         Ok(vault) => vault,
         Err(error) => {
             eprintln!("vault: missing ({error})");
-            std::process::exit(2);
+            std::process::exit(nask::EXIT_ERROR);
         }
     };
     let (fix, paths, only, dry_run, skeleton_only, json) = match command {
@@ -5325,7 +5325,7 @@ fn cmd_vault_doctor(json: bool, command: Option<VaultDoctorCommands>) -> anyhow:
         Ok(run) => run,
         Err(error) => {
             eprintln!("Error: {error}");
-            std::process::exit(2);
+            std::process::exit(nask::EXIT_ERROR);
         }
     };
     if json {
@@ -5361,7 +5361,7 @@ fn cmd_vault_doctor(json: bool, command: Option<VaultDoctorCommands>) -> anyhow:
         }
         Ok(())
     } else {
-        std::process::exit(1);
+        std::process::exit(nask::EXIT_NEGATIVE);
     }
 }
 
@@ -5713,7 +5713,7 @@ fn cmd_vault_archive_hydrate(
     // The clean defined negative: every requested id was already live
     // (`--if-missing` re-run) — nothing to do.
     if result.hydrated.is_empty() && !result.already_live.is_empty() {
-        std::process::exit(1);
+        std::process::exit(nask::EXIT_NEGATIVE);
     }
     Ok(())
 }
@@ -5746,7 +5746,7 @@ fn cmd_vault_archive_list(args: &ArchiveListArgs) -> anyhow::Result<()> {
             }
         }
         if result.logs.is_empty() {
-            std::process::exit(1);
+            std::process::exit(nask::EXIT_NEGATIVE);
         }
         return Ok(());
     }
@@ -5801,7 +5801,7 @@ fn cmd_vault_archive_list(args: &ArchiveListArgs) -> anyhow::Result<()> {
         );
     }
     if result.rows.is_empty() {
-        std::process::exit(1);
+        std::process::exit(nask::EXIT_NEGATIVE);
     }
     Ok(())
 }
@@ -5812,7 +5812,7 @@ fn cmd_vault_archive_inspect(id: &str, json: bool) -> anyhow::Result<()> {
     let vault = vault_from_cwd()?;
     let Some(report) = archive::inspect_archived(&vault, id)? else {
         eprintln!("archive record not found: {id}");
-        std::process::exit(1);
+        std::process::exit(nask::EXIT_NEGATIVE);
     };
     let result = ArchiveInspectResult::from_report(&vault, &report);
     if json {
@@ -5895,7 +5895,7 @@ fn cmd_vault_archive_verify(log: Option<&Path>, json: bool) -> anyhow::Result<()
         }
     }
     if !result.findings.is_empty() {
-        std::process::exit(1);
+        std::process::exit(nask::EXIT_NEGATIVE);
     }
     Ok(())
 }
@@ -6830,7 +6830,7 @@ fn cmd_issue_links(vault: &Vault, id: &str, json: bool) -> anyhow::Result<()> {
         Ok(c) => c,
         Err(e) => {
             eprintln!("nask: git links: {e}");
-            std::process::exit(2);
+            std::process::exit(nask::EXIT_ERROR);
         }
     };
     warn_truncated_walk(truncated);

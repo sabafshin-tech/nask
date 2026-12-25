@@ -837,8 +837,8 @@ fn effective_managed_key(key: &str, rekeyed: &[(String, String)]) -> String {
 /// The human reason a managed removal row carries.
 fn managed_removal_reason(rule: &str) -> &'static str {
     match rule {
-        "MANAGED-STALE" => "stale entry",
-        "MANAGED-GITIGNORED" => "gitignored path",
+        crate::config::MANAGED_STALE => "stale entry",
+        crate::config::MANAGED_GITIGNORED => "gitignored path",
         _ => "register finding",
     }
 }
