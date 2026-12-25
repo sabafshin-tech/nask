@@ -391,6 +391,10 @@
           "required": false
         },
         {
+          "name": "--include-text",
+          "required": false
+        },
+        {
           "name": "--json",
           "required": false
         },

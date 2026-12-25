@@ -249,7 +249,11 @@ pub enum Commands {
     /// its `elements` report keeps `changed: false` with no details note,
     /// and no `ops` verdict is synthesised; `--kind search_replace`
     /// rejects `--dry-run` with the op-0 rejection envelope carrying the
-    /// target's current version. The MCP counterpart is the `edit` tool.
+    /// target's current version. `--json` omits the resulting document
+    /// text by default (`text_omitted: true`); pass `--include-text` to
+    /// include it. The human rendering always prints the resulting text,
+    /// and under `--dry-run` `--include-text` returns the post-prepare
+    /// candidate. The MCP counterpart is the `edit` tool.
     ///
     /// Details: `nask://reference/op`
     #[command(after_long_help = r#"Examples:
@@ -331,6 +335,12 @@ pub enum Commands {
         /// Emit typed JSON (field names match the MCP `edit` tool).
         #[arg(long)]
         json: bool,
+        /// Include the resulting document text in `--json` output. By
+        /// default `--json` omits `text` and reports `text_omitted: true`
+        /// (the human output always prints the resulting text). With
+        /// `--dry-run`, the flag returns the post-prepare candidate.
+        #[arg(long)]
+        include_text: bool,
     },
     // The unified soft-delete face (the delete/restore pair). The token
     // on delete is mandatory.

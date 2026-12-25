@@ -33,8 +33,9 @@ pub struct VaultInfoResult {
     /// sources.
     pub index_stale: bool,
     /// The actionable rebuild hint when `index_stale` is true (the exact
-    /// line `doctor` prints, naming `nask vault index rebuild`); `None`
+    /// line `doctor` prints, naming `nask vault index rebuild`); omitted
     /// when fresh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index_hint: Option<String>,
     /// The effective workflow of this vault: the status machine (its
     /// statuses, transitions, exit rules, close sources, and escape
@@ -53,6 +54,8 @@ pub struct ReindexResult {
     /// Elapsed rebuild time in milliseconds.
     pub duration_ms: u64,
     /// Absolute paths of the source files skipped because they did not
-    /// parse (the index is still rebuilt; results may be incomplete).
+    /// parse (the index is still rebuilt; results may be incomplete);
+    /// omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<String>,
 }

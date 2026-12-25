@@ -22,6 +22,13 @@ only, no body lines).
 Version-returning target views (`full`, `map`, `slice`, `markdown`, `version`, `meta`, `section`, `table`, `toc`, `links`, `integrity`) serve the target's current token; the mutation's own result carries the new token, so an edit→edit chain needs no forced re-read. The full view matrix is [The read surface:
 views and parameters](nask://reference/read).
 
+Read payloads omit defaults: the full read carries no `metrics` object
+and no constant `mode` field, an absent `range` is omitted, and each
+section-map entry omits `protected` when false and `links` when empty.
+Absent means default; the numbered-line contract (`number`, `text`,
+`text_truncated`, `terminator`, `section`, `protected`) is unchanged.
+The full read shape is documented in [the read surface](nask://reference/read).
+
 ## Version tokens
 
 The write boundary compares your `expect_version` token against the
@@ -57,6 +64,15 @@ the line trio) are not simulated — each emits one structured
 details note, and no `ops` verdict is synthesised — and `search_replace`
 rejects `dry_run` loudly with the op-0 rejection envelope carrying the
 target's current version.
+
+On the CLI, `edit --json` omits the resulting document text by default
+and reports `text_omitted: true`; pass `--include-text` to include it,
+and the human rendering always prints the resulting text. Under
+`--dry-run --json` the candidate text is opt-in through
+`--include-text`; without it the result carries the verdicts, warnings,
+and pre-edit version. The same policy applies to `--kind
+search_replace`. Default-valued result fields are omitted (absent means
+default); the full field list is [Result shape](nask://reference/op#result-shape).
 
 The guard is per-op-class: each operation belongs to one class, and the
 class fixes the rule. Coordinate splices, index-addressed ops

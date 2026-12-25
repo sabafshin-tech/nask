@@ -97,8 +97,22 @@ frontmatter inventory, never the edge path.
 `terminator` rides only when the line does not end in LF, `protected`
 only when the line is a hidden protected line, and `section` only when
 it changes (absent keeps the previous value; the first line always
-carries it). Every `full` read carries bounded telemetry (`metrics`),
-and every result carries the `view` discriminator.
+carries it). The full read carries no `metrics` object and no constant
+`mode` field: its served and total line counts, truncation flag, and
+version token are the numbered-read fields (`lines_shown`,
+`total_lines`, `truncated`, `version`), and the `view` discriminator
+identifies the surface. `range` is omitted when no range was requested
+(absent means the whole document). In the section map, `protected` is
+omitted when false and `links` is omitted when empty; `path`, `level`,
+`start_line`, and `end_line` always ride.
+
+Absent means default throughout the read payloads: an omitted boolean
+is false, an omitted list is empty, and an omitted optional field has
+no value (for example `status` on the full/map/slice payloads, `hidden`,
+`hidden_hint`, `note`, and the view-specific optional fields omitted
+when absent). The numbered, map, and slice `id`/`doc_type` fields stay
+explicit `null` when the target carries none, as does `status` on the
+meta view.
 
 A repeated read of an unchanged body (same version, covered span)
 serves a `file_unchanged` stub — `unchanged: true` plus the version and

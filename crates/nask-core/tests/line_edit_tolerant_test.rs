@@ -428,33 +428,16 @@ fn unified_result_carries_match_kind_similarity_and_verify_hint() {
     let _fixture = nask_core::unified::UnifiedEditResult::default_fixture();
     // The fields exist and serialize as part of the result shape.
     let kind = nask_core::line_edit::MatchKind::Similarity;
-    let result = nask_core::unified::UnifiedEditResult {
-        target: nask_core::target::TargetKind::PlainMarkdown,
-        text: Some("x".to_string()),
-        text_omitted: false,
-        version: "sha256:0".to_string(),
-        changed: true,
-        operation_count: 1,
-        kinds: vec![nask_core::unified::UnifiedEditKind::Update],
-        ops: Vec::new(),
-        history_entry: None,
-        dry_run: false,
-        match_kind: kind,
-        similarity: Some(0.96),
-        verify_hint: Some("matched with 96% similarity — verify the edit"),
-        did_heal: false,
-        verify: Vec::new(),
-        elements: Vec::new(),
-        reparse_ok: true,
-        new_lint_findings: 0,
-        links_resolved: 0,
-        links_broken: 0,
-        links_verified: false,
-        warnings: Vec::new(),
-        warnings_count: 0,
-        warnings_truncated: false,
-        advisories: Vec::new(),
-    };
+    let mut result = nask_core::unified::UnifiedEditResult::default_fixture();
+    result.target = nask_core::target::TargetKind::PlainMarkdown;
+    result.text = Some("x".to_string());
+    result.version = "sha256:0".to_string();
+    result.changed = true;
+    result.operation_count = 1;
+    result.kinds = vec![nask_core::unified::UnifiedEditKind::Update];
+    result.match_kind = kind;
+    result.similarity = Some(0.96);
+    result.verify_hint = Some("matched with 96% similarity — verify the edit");
     let json = serde_json::to_value(&result).expect("serialize");
     assert_eq!(json["match_kind"], "similarity");
     assert_eq!(json["similarity"], 0.96);
@@ -468,23 +451,22 @@ fn unified_result_carries_match_kind_similarity_and_verify_hint() {
 
     // A whitespace match serializes as `whitespace` with a verify hint;
     // an exact match has no hint and no score.
-    let ws = nask_core::unified::UnifiedEditResult {
-        match_kind: nask_core::line_edit::MatchKind::Whitespace,
-        similarity: None,
-        verify_hint: Some("matched with whitespace normalization — verify the edit"),
-        ..result.clone()
-    };
+    let mut ws = result.clone();
+    ws.match_kind = nask_core::line_edit::MatchKind::Whitespace;
+    ws.similarity = None;
+    ws.verify_hint = Some("matched with whitespace normalization — verify the edit");
     let ws_json = serde_json::to_value(&ws).expect("serialize ws");
     assert_eq!(ws_json["match_kind"], "whitespace");
-    let exact = nask_core::unified::UnifiedEditResult {
-        match_kind: nask_core::line_edit::MatchKind::Exact,
-        similarity: None,
-        verify_hint: None,
-        ..result
-    };
+    let mut exact = result;
+    exact.match_kind = nask_core::line_edit::MatchKind::Exact;
+    exact.similarity = None;
+    exact.verify_hint = None;
     let exact_json = serde_json::to_value(&exact).expect("serialize exact");
-    assert_eq!(exact_json["match_kind"], "exact");
-    assert!(exact_json["verify_hint"].is_null(), "{exact_json}");
+    assert!(
+        exact_json.get("match_kind").is_none(),
+        "exact is the default and is omitted: {exact_json}"
+    );
+    assert!(exact_json.get("verify_hint").is_none(), "{exact_json}");
 }
 
 // ---------------------------------------------------------------------------

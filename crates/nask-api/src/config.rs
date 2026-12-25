@@ -24,22 +24,31 @@ pub struct ConfigEntryDto {
     /// The set-ability verdict label (`set` | `set-list` | `file` |
     /// `read-only` | `rejected`).
     pub set_ability: String,
-    /// The rendered default, when the row has one.
+    /// The rendered default, when the row has one; omitted when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<String>,
     /// One-line effect description.
     pub effect: String,
-    /// The env var that shadows the row, when one does.
+    /// The env var that shadows the row, when one does; omitted when
+    /// absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<String>,
-    /// Whether the key is present in the config file.
+    /// Whether the key is present in the config file; omitted when
+    /// false.
+    #[serde(default, skip_serializing_if = "nask_core::warning::is_false")]
     pub present: bool,
     /// Where the value came from (`default` | `file` | `env`).
     pub source: String,
     /// The resolved value (env value when shadowed, else the file
-    /// value); `None` when absent from both.
+    /// value); omitted when absent from both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
-    /// The raw YAML rendering of the file value (block style).
+    /// The raw YAML rendering of the file value (block style); omitted
+    /// when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw: Option<String>,
-    /// Whether the row has open-ended instances.
+    /// Whether the row has open-ended instances; omitted when false.
+    #[serde(default, skip_serializing_if = "nask_core::warning::is_false")]
     pub dynamic: bool,
 }
 
@@ -102,7 +111,9 @@ pub struct ConfigListResult {
     pub version: String,
     /// Every resolved registry row, registry order.
     pub entries: Vec<ConfigEntryDto>,
-    /// Top-level file keys the registry does not know.
+    /// Top-level file keys the registry does not know; omitted when
+    /// empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unrecognized: Vec<String>,
 }
 
@@ -140,7 +151,9 @@ pub struct ConfigArchiveDto {
     pub archive_statuses: Vec<String>,
     /// Statuses that may materialize on edit.
     pub hydrate_statuses: Vec<String>,
-    /// The dirty-ratio compaction trigger, when configured.
+    /// The dirty-ratio compaction trigger, when configured; omitted when
+    /// absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact_dirty_ratio: Option<f64>,
     /// The maximum size in bytes of any single closed-log file; `0`
     /// disables rotation.
@@ -150,7 +163,8 @@ pub struct ConfigArchiveDto {
 /// The resolved gating set.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct ConfigToolsDto {
-    /// The configured preset, when one is set.
+    /// The configured preset, when one is set; omitted when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
     /// Explicitly denied tool names.
     pub deny: Vec<String>,
@@ -206,7 +220,8 @@ pub struct ConfigWhereResult {
     pub file: String,
     /// Whether the config file exists.
     pub exists: bool,
-    /// Set env vars that shadow config keys.
+    /// Set env vars that shadow config keys; omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env: Vec<ConfigEnvVarDto>,
     /// The config file's current version token.
     pub version: String,
@@ -219,7 +234,8 @@ pub struct ConfigCheckResult {
     pub file: String,
     /// Whether every loader accepts the file (`findings` is empty).
     pub ok: bool,
-    /// The loader findings.
+    /// The loader findings; omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub findings: Vec<String>,
 }
 
@@ -231,13 +247,19 @@ pub struct ConfigSetResult {
     pub key: String,
     /// The op performed (`set` | `unset` | `add` | `remove`).
     pub op: String,
-    /// Whether the candidate differs from the current bytes.
+    /// Whether the candidate differs from the current bytes; omitted
+    /// when false.
+    #[serde(default, skip_serializing_if = "nask_core::warning::is_false")]
     pub changed: bool,
-    /// Whether this was a dry run (nothing written).
+    /// Whether this was a dry run (nothing written); omitted when false.
+    #[serde(default, skip_serializing_if = "nask_core::warning::is_false")]
     pub dry_run: bool,
-    /// The previous value, when the key existed.
+    /// The previous value, when the key existed; omitted when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub old: Option<String>,
-    /// The new value (the scalar or the list item), when applicable.
+    /// The new value (the scalar or the list item), when applicable;
+    /// omitted when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new: Option<String>,
     /// The version token after the write (the current token for a
     /// no-op or dry run).

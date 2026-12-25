@@ -14,6 +14,15 @@ use nask_core::archive::{
 };
 use serde::Serialize;
 
+/// `skip_serializing_if` helper: a zero ratio is the default.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if requires fn(&f64) -> bool"
+)]
+const fn is_zero_ratio(value: &f64) -> bool {
+    value.to_bits() == 0
+}
+
 /// One issue materialized by `archive hydrate`.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct ArchiveHydratedIssue {
@@ -25,7 +34,8 @@ pub struct ArchiveHydratedIssue {
     /// The record's stored status (hydrate never changes it).
     pub status: String,
     /// The live file's read-back version token (its raw bytes, the token
-    /// the unified read serves); empty on a dry run.
+    /// the unified read serves); omitted on a dry run (absent = empty).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub version: String,
 }
 
@@ -38,9 +48,12 @@ pub struct ArchiveHydrateResult {
     /// Ids materialized, in requested order (for a dry run: the ids that
     /// would materialize).
     pub hydrated: Vec<ArchiveHydratedIssue>,
-    /// Ids skipped because a live file already exists (`if_missing`).
+    /// Ids skipped because a live file already exists (`if_missing`);
+    /// omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub already_live: Vec<String>,
-    /// Whether this was a dry run (nothing written).
+    /// Whether this was a dry run (nothing written); omitted when false.
+    #[serde(default, skip_serializing_if = "nask_core::warning::is_false")]
     pub dry_run: bool,
 }
 
@@ -74,18 +87,23 @@ pub struct ArchiveListRow {
     pub title: String,
     /// The record's stored status.
     pub status: String,
-    /// The record's project, when it has one.
+    /// The record's project, when it has one; omitted when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     /// The effective `updated_at` (the fold's).
     pub updated_at: String,
     /// The carrying closed log.
     pub log: String,
     /// Snapshot lines for the id in the carrying log (including
-    /// superseded ones).
+    /// superseded ones); omitted when zero.
+    #[serde(default, skip_serializing_if = "nask_core::warning::is_zero")]
     pub snapshots: usize,
-    /// Delta lines folded onto the id's last snapshot.
+    /// Delta lines folded onto the id's last snapshot; omitted when zero.
+    #[serde(default, skip_serializing_if = "nask_core::warning::is_zero")]
     pub deltas: usize,
-    /// Whether a live markdown file exists for the id (shadowed record).
+    /// Whether a live markdown file exists for the id (shadowed record);
+    /// omitted when false.
+    #[serde(default, skip_serializing_if = "nask_core::warning::is_false")]
     pub shadowed: bool,
 }
 
@@ -133,17 +151,23 @@ pub struct ArchiveLogStatsResult {
     pub bytes: u64,
     /// Distinct ids with an effective record.
     pub ids: usize,
-    /// Legacy v2 snapshot lines (no `kind` key).
+    /// Legacy v2 snapshot lines (no `kind` key); omitted when zero.
+    #[serde(default, skip_serializing_if = "nask_core::warning::is_zero")]
     pub v2_snapshots: usize,
     /// v3 snapshot lines.
     pub snapshots: usize,
-    /// Delta lines.
+    /// Delta lines; omitted when zero.
+    #[serde(default, skip_serializing_if = "nask_core::warning::is_zero")]
     pub deltas: usize,
-    /// Lines that do not parse.
+    /// Lines that do not parse; omitted when zero.
+    #[serde(default, skip_serializing_if = "nask_core::warning::is_zero")]
     pub invalid: usize,
-    /// Effective records shadowed by a live markdown file.
+    /// Effective records shadowed by a live markdown file; omitted when
+    /// zero.
+    #[serde(default, skip_serializing_if = "nask_core::warning::is_zero")]
     pub shadowed: usize,
-    /// `(deltas + superseded snapshots) / lines`.
+    /// `(deltas + superseded snapshots) / lines`; omitted when zero.
+    #[serde(default, skip_serializing_if = "is_zero_ratio")]
     pub dirty_ratio: f64,
 }
 
@@ -216,12 +240,16 @@ pub struct ArchiveInspectResult {
     pub lines: Vec<ArchiveRecordLineResult>,
     /// The effective record's canonical snapshot-line digest.
     pub digest: String,
-    /// Whether a live markdown file shadows the record.
+    /// Whether a live markdown file shadows the record; omitted when
+    /// false.
+    #[serde(default, skip_serializing_if = "nask_core::warning::is_false")]
     pub shadowed: bool,
     /// The live markdown path when shadowed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub live_path: Option<String>,
-    /// The linked commits captured on the effective record.
+    /// The linked commits captured on the effective record; omitted when
+    /// empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub linked_commits: Vec<nask_core::git_links::LinkedCommit>,
 }
 
@@ -281,11 +309,16 @@ pub struct ArchiveVerifyFindingResult {
 pub struct ArchiveVerifyResult {
     /// Per-log statistics.
     pub logs: Vec<ArchiveLogStatsResult>,
-    /// Corruption-class findings in log/line order.
+    /// Corruption-class findings in log/line order; omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub findings: Vec<ArchiveVerifyFindingResult>,
-    /// Ids carrying more than one snapshot (informational).
+    /// Ids carrying more than one snapshot (informational); omitted when
+    /// empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub duplicate_ids: Vec<String>,
-    /// Ids present in both a closed and a trash log (informational).
+    /// Ids present in both a closed and a trash log (informational);
+    /// omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cross_log_ids: Vec<String>,
 }
 

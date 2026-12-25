@@ -97,50 +97,6 @@ pub struct UnifiedRead {
     pub read: crate::edit_batch::NumberedRead,
     /// The target kind that was read.
     pub target: TargetKind,
-    /// Bounded read telemetry: lines served, truncation,
-    /// cache-hit, version, duration, and outcome — carried on every
-    /// successful read payload (CLI `--json` and the MCP result).
-    pub metrics: ReadMetrics,
-}
-
-/// The outcome class of a completed read: `ok`; the field rides the
-/// wire so a partial/healed outcome slots in without a second
-/// migration (the healing precedent).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ReadOutcome {
-    /// The read completed and served its payload.
-    Ok,
-}
-
-/// Bounded read telemetry: the VS Code `readFileToolInvoked`
-/// shape — lines served and total, truncation, cache-hit, version,
-/// duration, and outcome. Bounded (counts + a token, never body or
-/// secret bytes) and carried on every successful read payload: the
-/// signal that tunes caps and detects agent thrash (repeated full reads
-/// of one doc are visible — the `mode:slice` suggestion is telemetry-
-/// driven, not hardcoded).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
-pub struct ReadMetrics {
-    /// Number of body lines the payload served (after caps and hidden
-    /// filtering — matches the numbered read's `lines_shown`).
-    pub lines_read: usize,
-    /// Total lines in the target (full-document coordinates).
-    pub lines_total: usize,
-    /// Whether the default 2,048-line cap truncated the served lines.
-    pub truncated: bool,
-    /// Whether this read served a cached (`file_unchanged`) result.
-    /// Always `false` for a fresh disk read — the `file_unchanged` stub
-    /// is the cache-hit signal, and hit-rate telemetry rides
-    /// [`read_cache_hits`].
-    pub cache_hit: bool,
-    /// The SHA-256 version token of the served state (redundant with the
-    /// payload's, grouped for telemetry).
-    pub version: String,
-    /// Wall-clock duration of the read, milliseconds (bounded, u64).
-    pub duration_ms: u64,
-    /// The outcome class (bounded enum; `ok` on a successful read).
-    pub outcome: ReadOutcome,
 }
 
 /// One entry of the canonical section map: a structural
@@ -160,12 +116,14 @@ pub struct SectionMapEntry {
     pub end_line: usize,
     /// Whether the section intersects a managed protected range
     /// (History/Comments and managed frontmatter) — edits inside are
-    /// rejected by the edit surface.
+    /// rejected by the edit surface. Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub protected: bool,
     /// The section's link inventory: every `[[wikilink]]` target and
     /// internal `[label](uri)` target referenced by the section, sorted
     /// and deduplicated. External URLs (http/https) are not vault
-    /// references and never appear.
+    /// references and never appear. Omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<String>,
 }
 
@@ -389,16 +347,17 @@ pub struct UnifiedEditRequest {
     /// would persist; the reported version stays the pre-edit snapshot
     /// token.
     pub dry_run: bool,
-    /// Response text policy: `false` (the wire
-    /// default) omits the full document from the result — the version
-    /// token and per-op verdicts suffice, and the agent re-reads on
-    /// demand; `true` echoes the resulting document (the CLI porcelain
-    /// default, where the text IS the primary output).
+    /// Response text policy: `false` (the wire default) omits the full
+    /// document from the result — the version token and per-op verdicts
+    /// suffice, and the agent re-reads on demand; `true` echoes the
+    /// resulting document (the CLI human rendering passes `true`, while
+    /// CLI `--json` opts in with `--include-text`).
     pub include_text: bool,
 }
 
-/// The result of a unified edit.
-#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
+/// The result of a unified edit. Default-valued fields are omitted on
+/// the wire; absence means the documented default.
+#[derive(Debug, Clone, PartialEq, schemars::JsonSchema)]
 // The bools are independent wire flags (omission/dry-run/healing/no-change
 // policy), not a state machine — folding them into an enum would reshape
 // the stable payload.
@@ -411,16 +370,16 @@ pub struct UnifiedEditResult {
     /// `doc | issue | archived | plain`).
     pub target: TargetKind,
     /// The resulting document text — present only when the caller asked
-    /// for it (`include_text`, Design A). The agent already
-    /// holds the pre-edit text it read to get the version token; the
-    /// full document rides the response only on explicit opt-in (the
-    /// CLI porcelain passes it by default). Re-read on demand is one
-    /// `read` call.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// for it (`include_text`). The agent already holds the pre-edit
+    /// text it read to get the version token; the full document rides
+    /// the response only on explicit opt-in (the CLI human rendering
+    /// passes `true`; CLI `--json` opts in with `--include-text`).
+    /// Re-read on demand is one `read` call.
     pub text: Option<String>,
     /// Whether [`Self::text`] was omitted by the text policy. `true`
     /// when the caller did not opt into the full document — the flag
     /// lets clients distinguish an omitted payload from a missing one.
+    /// Omitted when false.
     pub text_omitted: bool,
     /// For an applied edit, the SHA-256 version of the resulting
     /// document bytes (computed even when [`Self::text`] is omitted);
@@ -428,37 +387,39 @@ pub struct UnifiedEditResult {
     pub version: String,
     /// Whether the resulting bytes differ from the source snapshot.
     pub changed: bool,
-    /// Number of operations in the applied batch.
+    /// Number of operations in the applied batch. Omitted when it
+    /// duplicates a non-empty [`Self::ops`] verdict array; kept for
+    /// element and delegated batches whose `ops` is empty.
     pub operation_count: usize,
-    /// The operation kinds in caller order.
+    /// The operation kinds in caller order. Omitted when they duplicate
+    /// a non-empty [`Self::ops`] verdict array; kept for element and
+    /// delegated batches whose `ops` is empty.
     pub kinds: Vec<UnifiedEditKind>,
     /// One passing verdict per applied operation, in caller order.
     /// On a rejected batch the verdicts travel on
-    /// [`UnifiedEditError::Rejected`] instead.
+    /// [`UnifiedEditError::Rejected`] instead. Omitted when empty.
     pub ops: Vec<crate::edit_batch::OpVerdict>,
-    /// The canonical history action when persistence added one entry.
+    /// The canonical history action when persistence added one entry;
+    /// omitted when none.
     pub history_entry: Option<String>,
-    /// True when the request was a dry run (nothing was written).
+    /// True when the request was a dry run (nothing was written);
+    /// omitted when false.
     pub dry_run: bool,
     /// How the edit's target was matched: `exact | whitespace |
-    /// similarity`. `Exact` is the default and carries no
-    /// confidence flag; tolerant results carry [`Self::verify_hint`].
-    #[serde(default)]
+    /// similarity`. `Exact` is the default and is omitted; tolerant
+    /// results carry [`Self::verify_hint`].
     pub match_kind: crate::line_edit::MatchKind,
     /// The similarity score in `[0, 1]` when the similarity tier
     /// produced the match; `None` otherwise.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub similarity: Option<f64>,
     /// The "verify the edit" confidence hint: `Some(...)` for
     /// approximate (whitespace/similarity) matches, `None` for exact
     /// matches.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify_hint: Option<&'static str>,
     /// Whether the edit was repaired by the healing pass.
     /// RESERVED `false` until the capability-gated healing path lands —
     /// the field rides the payload so healing slots into the existing
     /// shape without a second migration.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub did_heal: bool,
     /// Deterministic re-parse/lint findings after the apply (HEJ-Robust
     /// contract, arXiv:2605.02215): a tolerant (whitespace/similarity)
@@ -466,33 +427,33 @@ pub struct UnifiedEditResult {
     /// can verify functionally, not just by similarity. Empty for exact
     /// matches and for the versioned-batch path (which resolves exact
     /// line coordinates, no tolerant tier).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub verify: Vec<VerifyFinding>,
     /// Per-op element outcome reports for folded element operations
     /// — details, keys, and category-move paths in input
     /// order. Empty for coordinate-only batches.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub elements: Vec<crate::element_ops::ElementOpReport>,
     /// The "bookkeeping compile check" report: whether the
     /// resulting text re-parses. Always computed for a successful
     /// apply; `false` is an anomaly (the batch validates its output).
+    /// Omitted when true.
     pub reparse_ok: bool,
     /// The lint findings the mutation INTRODUCED vs the pre-edit
     /// baseline over the default markdownlint rules — the deterministic
     /// "0 new" gate of the verification report: a doc that
     /// starts dirty reports its pre-existing findings on no later
-    /// edit. Bounded (a count, never findings).
+    /// edit. Bounded (a count, never findings). Omitted when zero.
     pub new_lint_findings: usize,
     /// Forward links of the resulting text that resolve through the
-    /// FRESH (post-mutation) graph.
+    /// FRESH (post-mutation) graph. Omitted when zero.
     pub links_resolved: usize,
     /// Forward links of the resulting text that resolve to nothing
-    /// (external URLs are never counted).
+    /// (external URLs are never counted). Omitted when zero.
     pub links_broken: usize,
     /// Whether `links_resolved`/`links_broken` were computed from a
     /// fresh post-mutation graph build. `false` when the
     /// vault graph could not be built — the counts then sit at their
     /// 0/0 initialization and must NOT be read as "no forward links".
+    /// Omitted when true.
     pub links_verified: bool,
     /// Structured warnings attached to the result. For an applied edit
     /// and a changed `dry_run` simulation, these are the artifact
@@ -502,17 +463,16 @@ pub struct UnifiedEditResult {
     /// also carries one structured `NOT-SIMULATED` warning per
     /// delegated operation — not an artifact finding, because the
     /// operation is neither simulated nor validated. Bounded:
-    /// [`Self::warnings_count`] carries the pre-truncation total and
-    /// [`Self::warnings_truncated`] the truncation flag. Omitted when
-    /// empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// [`Self::warnings_count`] carries the pre-truncation total when
+    /// truncated and [`Self::warnings_truncated`] the truncation flag.
+    /// Omitted when empty; a warning on the edited target itself omits
+    /// its `path`.
     pub warnings: Vec<crate::warning::Warning>,
-    /// Total warnings before truncation; omitted when there are none.
-    #[serde(default, skip_serializing_if = "crate::warning::is_zero")]
+    /// Total warnings before truncation; emitted only when truncated
+    /// (absent means equal to `warnings.len()`).
     pub warnings_count: usize,
     /// Whether [`Self::warnings`] was truncated to the cap; omitted when
     /// false.
-    #[serde(default, skip_serializing_if = "crate::warning::is_false")]
     pub warnings_truncated: bool,
     /// Loud edit-mechanics advisories for a batch that applies but
     /// changes the line structure beyond a pure content swap: `replace`
@@ -522,8 +482,177 @@ pub struct UnifiedEditResult {
     /// Empty for a clean batch (a byte-exact no-op and a same-structure
     /// replacement included); `update` never warns (it preserves the
     /// range's termination).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub advisories: Vec<String>,
+    /// Vault-relative display path of the edited target, used only to
+    /// omit target-self warning paths on the wire; never serialized.
+    #[schemars(skip)]
+    target_display_path: Option<String>,
+}
+
+/// `skip_serializing_if` helper: a true default stays off the wire.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if requires fn(&bool) -> bool"
+)]
+const fn is_true(value: &bool) -> bool {
+    *value
+}
+
+/// `skip_serializing_if` helper for borrowed slices.
+const fn slice_is_empty<T>(value: &&[T]) -> bool {
+    value.is_empty()
+}
+
+/// One warning of an edit result: the target's own warning omits its
+/// `path`; any other path stays vault-relative.
+struct EditWarning<'a> {
+    warning: &'a crate::warning::Warning,
+    target_display_path: Option<&'a str>,
+}
+
+impl Serialize for EditWarning<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct as _;
+        let omit_path = self.target_display_path == Some(self.warning.path.as_str());
+        let mut state = serializer.serialize_struct("Warning", if omit_path { 6 } else { 7 })?;
+        state.serialize_field("rule", &self.warning.rule)?;
+        state.serialize_field("severity", &self.warning.severity)?;
+        if !omit_path {
+            state.serialize_field("path", &self.warning.path)?;
+        }
+        state.serialize_field("line", &self.warning.line)?;
+        state.serialize_field("column", &self.warning.column)?;
+        state.serialize_field("message", &self.warning.message)?;
+        state.serialize_field("fix", &self.warning.fix)?;
+        state.end()
+    }
+}
+
+/// The edit result's warning list with target-self paths omitted.
+struct EditWarnings<'a> {
+    warnings: &'a [crate::warning::Warning],
+    target_display_path: Option<&'a str>,
+}
+
+impl Serialize for EditWarnings<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq as _;
+        let mut sequence = serializer.serialize_seq(Some(self.warnings.len()))?;
+        for warning in self.warnings {
+            sequence.serialize_element(&EditWarning {
+                warning,
+                target_display_path: self.target_display_path,
+            })?;
+        }
+        sequence.end()
+    }
+}
+
+/// The wire projection of [`UnifiedEditResult`]: default-valued fields
+/// omitted, `operation_count`/`kinds` omitted when they duplicate a
+/// non-empty `ops` verdict array, and target-self warning paths
+/// omitted.
+#[derive(Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is an independent wire flag on the stable result shape"
+)]
+struct UnifiedEditResultWire<'a> {
+    target: TargetKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<&'a str>,
+    #[serde(skip_serializing_if = "crate::warning::is_false")]
+    text_omitted: bool,
+    version: &'a str,
+    changed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operation_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kinds: Option<&'a [UnifiedEditKind]>,
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    ops: &'a [OpVerdict],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    history_entry: Option<&'a str>,
+    #[serde(skip_serializing_if = "crate::warning::is_false")]
+    dry_run: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    match_kind: Option<crate::line_edit::MatchKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    similarity: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verify_hint: Option<&'static str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    did_heal: bool,
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    verify: &'a [VerifyFinding],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    elements: &'a [crate::element_ops::ElementOpReport],
+    #[serde(skip_serializing_if = "is_true")]
+    reparse_ok: bool,
+    #[serde(skip_serializing_if = "crate::warning::is_zero")]
+    new_lint_findings: usize,
+    #[serde(skip_serializing_if = "crate::warning::is_zero")]
+    links_resolved: usize,
+    #[serde(skip_serializing_if = "crate::warning::is_zero")]
+    links_broken: usize,
+    #[serde(skip_serializing_if = "is_true")]
+    links_verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warnings: Option<EditWarnings<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warnings_count: Option<usize>,
+    #[serde(skip_serializing_if = "crate::warning::is_false")]
+    warnings_truncated: bool,
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    advisories: &'a [String],
+}
+
+impl Serialize for UnifiedEditResult {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let ops_cover_count = !self.ops.is_empty()
+            && self.operation_count == self.ops.len()
+            && self.kinds.len() == self.ops.len()
+            && self
+                .kinds
+                .iter()
+                .zip(self.ops.iter())
+                .all(|(kind, verdict)| *kind == UnifiedEditKind::from(verdict.kind));
+        let warnings_count = (self.warnings_count != self.warnings.len()
+            || self.warnings_truncated)
+            .then_some(self.warnings_count);
+        UnifiedEditResultWire {
+            target: self.target,
+            text: self.text.as_deref(),
+            text_omitted: self.text_omitted,
+            version: &self.version,
+            changed: self.changed,
+            operation_count: (!ops_cover_count).then_some(self.operation_count),
+            kinds: (!ops_cover_count).then_some(self.kinds.as_slice()),
+            ops: &self.ops,
+            history_entry: self.history_entry.as_deref(),
+            dry_run: self.dry_run,
+            match_kind: (self.match_kind != crate::line_edit::MatchKind::Exact)
+                .then_some(self.match_kind),
+            similarity: self.similarity,
+            verify_hint: self.verify_hint,
+            did_heal: self.did_heal,
+            verify: &self.verify,
+            elements: &self.elements,
+            reparse_ok: self.reparse_ok,
+            new_lint_findings: self.new_lint_findings,
+            links_resolved: self.links_resolved,
+            links_broken: self.links_broken,
+            links_verified: self.links_verified,
+            warnings: (!self.warnings.is_empty()).then(|| EditWarnings {
+                warnings: &self.warnings,
+                target_display_path: self.target_display_path.as_deref(),
+            }),
+            warnings_count,
+            warnings_truncated: self.warnings_truncated,
+            advisories: &self.advisories,
+        }
+        .serialize(serializer)
+    }
 }
 
 impl UnifiedEditResult {
@@ -687,6 +816,7 @@ impl UnifiedEditResult {
             warnings_count: 0,
             warnings_truncated: false,
             advisories: Vec::new(),
+            target_display_path: None,
         }
     }
 }
@@ -726,6 +856,7 @@ impl From<crate::edit_batch::BatchResult> for UnifiedEditResult {
             warnings_count: bounded.count,
             warnings_truncated: bounded.truncated,
             advisories: Vec::new(),
+            target_display_path: None,
         }
     }
 }
@@ -873,28 +1004,14 @@ pub fn read(
     reference: &str,
     options: UnifiedReadOptions,
 ) -> Result<UnifiedRead, UnifiedReadError> {
-    let started = std::time::Instant::now();
     let target = crate::target::resolve(vault, reference)?;
     let snapshot = Snapshot::read(vault, &target)?;
     let read = snapshot.numbered_read(options.range, options.all)?;
     let map = section_map(&snapshot);
-    // The read telemetry rides every successful payload — the
-    // served/total/truncation counts and the version token come from the
-    // numbered read itself (bounded; never body bytes).
-    let metrics = ReadMetrics {
-        lines_read: read.lines_shown,
-        lines_total: read.total_lines,
-        truncated: read.truncated,
-        cache_hit: false,
-        version: read.version.clone(),
-        duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-        outcome: ReadOutcome::Ok,
-    };
     Ok(UnifiedRead {
         map,
         read,
         target: target.kind(),
-        metrics,
     })
 }
 
@@ -2985,6 +3102,7 @@ fn edit_with_snapshot(
         let mut result: UnifiedEditResult = batch_result.into();
         result.dry_run = true;
         result.version = snapshot.version().to_string();
+        result.target_display_path = Some(source_path.clone());
         result = result.with_edit_verification(
             vault,
             &source_path,
@@ -2996,14 +3114,16 @@ fn edit_with_snapshot(
     }
     let mut result = <UnifiedEditResult as From<crate::edit_batch::BatchResult>>::from(
         apply_batch_to_target(vault, snapshot, &batch)?,
-    )
-    .with_edit_verification(
-        vault,
-        &source_path,
-        snapshot.text(),
-        crate::edit_ops::SpanOwnership::for_context(snapshot.protection_context()),
-    )
-    .apply_text_policy(request.include_text);
+    );
+    result.target_display_path = Some(source_path.clone());
+    let mut result = result
+        .with_edit_verification(
+            vault,
+            &source_path,
+            snapshot.text(),
+            crate::edit_ops::SpanOwnership::for_context(snapshot.protection_context()),
+        )
+        .apply_text_policy(request.include_text);
     // The delta warnings ride the payload from the batch's artifact
     // gates; the separator-shape advisories append after them.
     result.advisories.extend(advisories);
@@ -3824,6 +3944,7 @@ fn edit_elements_pipeline(
             warnings_count: bounded.count,
             warnings_truncated: bounded.truncated,
             advisories: Vec::new(),
+            target_display_path: Some(crate::graph::vault_relative_path(vault, &final_path)),
         }
         .with_edit_verification(
             vault,
@@ -4587,6 +4708,7 @@ fn edit_elements_issue(
             warnings_count: bounded.count,
             warnings_truncated: bounded.truncated,
             advisories: Vec::new(),
+            target_display_path: Some(crate::graph::vault_relative_path(vault, &final_path)),
         }
         .with_edit_verification(
             vault,
@@ -5009,6 +5131,7 @@ fn line_edit_seam(
     }
     let batch = EditBatch::new(effective, operations);
     let mut result: UnifiedEditResult = apply_batch_to_target(vault, &snapshot, &batch)?.into();
+    result.target_display_path = Some(crate::graph::vault_relative_path(vault, snapshot.path()));
     // A tolerant resolution classifies the whole result (the most
     // approximate class among the operations — the caller must verify
     // whatever matched approximately). The result text is the

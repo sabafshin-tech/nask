@@ -26,7 +26,8 @@ pub struct FmtFileResult {
     pub path: String,
     /// Whether the fix pass changed the file's bytes.
     pub changed: bool,
-    /// The rules that applied a fix, sorted.
+    /// The rules that applied a fix, sorted; omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fixed_rules: Vec<String>,
     /// Iterations the fix loop ran.
     pub iterations: usize,
@@ -50,9 +51,11 @@ pub struct FmtResult {
     pub unchanged: usize,
     /// Files whose fixed bytes were written.
     pub written: usize,
-    /// Whether the run was a check-mode preview.
+    /// Whether the run was a check-mode preview; omitted when false.
+    #[serde(default, skip_serializing_if = "nask_core::warning::is_false")]
     pub check: bool,
-    /// Refused files, in target order.
+    /// Refused files, in target order; omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conflicts: Vec<FmtConflictResult>,
     /// Processed files, in target order.
     pub files: Vec<FmtFileResult>,

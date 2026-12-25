@@ -101,15 +101,8 @@ fn full_view_matches_the_unified_read_for_docs_and_issues() {
             .expect("full view");
         match actual {
             nask_core::unified::ReadViewResult::Full(numbered) => {
-                let mut actual = serde_json::to_value(&numbered).unwrap();
-                let mut expected = serde_json::to_value(&expected).unwrap();
-                // `metrics.duration_ms` is wall-clock — it
-                // differs between two sequential reads. Normalize it so
-                // the structural-equality contract (the full view IS the
-                // unchanged numbered read) still holds deterministically;
-                // every other metric is deterministic.
-                actual["metrics"]["duration_ms"] = serde_json::json!(0);
-                expected["metrics"]["duration_ms"] = serde_json::json!(0);
+                let actual = serde_json::to_value(&numbered).unwrap();
+                let expected = serde_json::to_value(&expected).unwrap();
                 assert_eq!(
                     actual, expected,
                     "full view must render the unchanged numbered read for {target}"
@@ -1117,6 +1110,44 @@ fn full_read_leads_with_the_canonical_section_map() {
         .unwrap();
     assert_eq!(alpha.links, [] as [std::string::String; 0]);
 
+    let full = read_view(
+        &vault,
+        "views",
+        ReadView::Full,
+        &ReadViewOptions {
+            refresh: true,
+            ..ReadViewOptions::default()
+        },
+    )
+    .expect("full wire view");
+    let json = serde_json::to_value(&full).expect("full view serializes");
+    let wire_map = json["map"]
+        .as_array()
+        .unwrap_or_else(|| panic!("wire map: {json}"));
+    let references_wire = wire_map
+        .iter()
+        .find(|entry| entry["path"] == serde_json::json!(["Views", "References"]))
+        .expect("References wire entry");
+    assert_eq!(
+        references_wire["links"],
+        serde_json::json!(["NASK-ssss00"]),
+        "non-empty links ride the map wire: {references_wire}"
+    );
+    let alpha_wire = wire_map
+        .iter()
+        .find(|entry| entry["path"] == serde_json::json!(["Views", "Alpha"]))
+        .expect("Alpha wire entry");
+    assert!(
+        alpha_wire.get("links").is_none(),
+        "empty links are omitted: {alpha_wire}"
+    );
+    assert!(
+        wire_map
+            .iter()
+            .all(|entry| entry.get("protected").is_none()),
+        "false protected is omitted: {wire_map:?}"
+    );
+
     // No body lines in the map itself (bounded structure).
     assert!(map.iter().all(|entry| entry.start_line >= 1));
     fs::remove_dir_all(&vault.root).ok();
@@ -1139,11 +1170,52 @@ fn full_read_marks_protected_sections_in_the_map() {
         "the managed History section is protected"
     );
 
+    let issue_full = read_view(
+        &vault,
+        &issue.id,
+        ReadView::Full,
+        &ReadViewOptions {
+            refresh: true,
+            ..ReadViewOptions::default()
+        },
+    )
+    .expect("issue full wire view");
+    let issue_json = serde_json::to_value(&issue_full).expect("issue full serializes");
+    let history_wire = issue_json["map"]
+        .as_array()
+        .unwrap_or_else(|| panic!("issue wire map: {issue_json}"))
+        .iter()
+        .find(|entry| entry["path"] == serde_json::json!(["History"]))
+        .expect("History wire entry");
+    assert_eq!(
+        history_wire["protected"], true,
+        "protected rides the map wire when true: {history_wire}"
+    );
+
     // A plain doc has no managed sections — nothing is protected.
     let doc_map = full_map(&vault, "views");
     assert!(
         doc_map.iter().all(|entry| !entry.protected),
         "a plain doc marks no section protected: {doc_map:?}"
+    );
+    let doc_full = read_view(
+        &vault,
+        "views",
+        ReadView::Full,
+        &ReadViewOptions {
+            refresh: true,
+            ..ReadViewOptions::default()
+        },
+    )
+    .expect("doc full wire view");
+    let doc_json = serde_json::to_value(&doc_full).expect("doc full serializes");
+    assert!(
+        doc_json["map"]
+            .as_array()
+            .expect("doc wire map")
+            .iter()
+            .all(|entry| entry.get("protected").is_none()),
+        "false protected is omitted on the wire: {doc_json}"
     );
     fs::remove_dir_all(&vault.root).ok();
 }
@@ -2333,54 +2405,65 @@ fn overview_view_reports_deterministic_whole_vault_counts() {
 }
 
 // ---------------------------------------------------------------------------
-// read telemetry (ReadMetrics) rides the read output
+// full-read payload omissions: metrics, constant mode, absent defaults
 // ---------------------------------------------------------------------------
 
 #[test]
-fn full_view_carries_read_metrics() {
-    // The full read carries bounded read telemetry — lines
-    // served, total, truncation, cache-hit, version, duration, outcome —
-    // the VS Code `readFileToolInvoked` shape, without body leakage.
-    let vault = temp_vault("metrics");
+fn full_view_prunes_metrics_mode_range_and_map_defaults() {
+    let vault = temp_vault("pruned-read");
     write_doc(
         &vault,
         "docs/a.md",
-        "---\nid: NASK-me0001\ntype: doc\ntitle: A\n---\n\nline one\nline two\nline three\n",
+        "---\nid: NASK-me0001\ntype: doc\ntitle: A\n---\n\n# A\n\n## Body\n\nline one\nline two\nline three\n",
     );
     let options = ReadViewOptions::default();
     let result = read_view(&vault, "docs/a.md", ReadView::Full, &options).expect("full");
     let ReadViewResult::Full(read) = &result else {
         panic!("expected the full view: {result:?}");
     };
-    let metrics = &read.metrics;
+    let json = serde_json::to_value(read).expect("full read serializes");
     assert!(
-        metrics.lines_total >= 8,
-        "total lines (frontmatter + body): {}",
-        metrics.lines_total
-    );
-    assert!(
-        metrics.lines_read >= 3,
-        "the body lines are served: {}",
-        metrics.lines_read
-    );
-    assert!(!metrics.truncated, "a tiny fixture never truncates");
-    assert!(!metrics.cache_hit, "a fresh read is not a cache hit");
-    assert_eq!(
-        &metrics.version, &read.version,
-        "metrics carry the version token"
-    );
-    assert_eq!(
-        metrics.outcome,
-        nask_core::unified::ReadOutcome::Ok,
-        "a successful read is `ok`"
+        json.get("metrics").is_none(),
+        "full read drops metrics: {json}"
     );
     assert!(
-        metrics.lines_read <= metrics.lines_total,
-        "served lines are bounded by the document: {metrics:?}"
+        json.get("mode").is_none(),
+        "full read drops the constant mode: {json}"
     );
-
-    // Repeated unchanged read stubs (cache hit) — telemetry distinguishes it.
-    let _ = nask_core::unified::read_cache_hits(&vault.root);
+    assert!(
+        json.get("range").is_none(),
+        "absent range is omitted: {json}"
+    );
+    let map = json["map"].as_array().expect("map array");
+    for entry in map {
+        for key in ["path", "level", "start_line", "end_line"] {
+            assert!(entry.get(key).is_some(), "map keeps {key}: {entry}");
+        }
+        assert!(
+            entry.get("protected").is_none(),
+            "false protected must be omitted: {entry}"
+        );
+        assert!(
+            entry.get("links").is_none(),
+            "empty links must be omitted: {entry}"
+        );
+    }
+    let ranged = read_view(
+        &vault,
+        "docs/a.md",
+        ReadView::Full,
+        &ReadViewOptions {
+            range: Some((1, 4)),
+            refresh: true,
+            ..ReadViewOptions::default()
+        },
+    )
+    .expect("ranged full");
+    let ReadViewResult::Full(ranged_read) = ranged else {
+        panic!("expected full view");
+    };
+    let ranged_json = serde_json::to_value(&ranged_read).expect("serialize");
+    assert_eq!(ranged_json["range"], serde_json::json!([1, 4]));
     fs::remove_dir_all(&vault.root).ok();
 }
 
@@ -2814,7 +2897,7 @@ fn issue_views_serve_the_resolved_file_when_two_files_share_an_id() {
         markdown.content
     );
     assert_eq!(
-        markdown.version, full.metrics.version,
+        markdown.version, full.version,
         "full and markdown must agree on the token for one reference"
     );
 
@@ -2830,7 +2913,7 @@ fn issue_views_serve_the_resolved_file_when_two_files_share_an_id() {
         other => panic!("version payload expected, got {other:?}"),
     };
     assert_eq!(
-        version.version, full.metrics.version,
+        version.version, full.version,
         "full and version must agree on the token for one reference"
     );
     fs::remove_dir_all(&vault.root).ok();
@@ -2859,7 +2942,7 @@ fn issue_views_serve_a_live_file_whose_name_does_not_match_its_id() {
 
     let markdown = markdown_of(&vault, &reference);
     assert_eq!(
-        markdown.version, full.metrics.version,
+        markdown.version, full.version,
         "the markdown view must serve the same file as full"
     );
     assert!(
@@ -2879,7 +2962,7 @@ fn issue_views_serve_a_live_file_whose_name_does_not_match_its_id() {
         nask_core::unified::ReadViewResult::Version(payload) => payload,
         other => panic!("version payload expected, got {other:?}"),
     };
-    assert_eq!(version.version, full.metrics.version);
+    assert_eq!(version.version, full.version);
     fs::remove_dir_all(&vault.root).ok();
 }
 
