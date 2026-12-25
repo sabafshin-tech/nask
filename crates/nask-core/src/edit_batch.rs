@@ -811,7 +811,7 @@ pub struct NumberedRead {
     /// The target's identity: the frontmatter id when it has one; absent
     /// for a register entry, whose register key is its identity.
     pub id: Option<String>,
-    /// Absolute path of the target file.
+    /// Vault-relative `/`-separated path of the target file.
     pub path: PathBuf,
     /// The doc type the target names: the register entry's declared type
     /// for a registered file, else the frontmatter `type`.

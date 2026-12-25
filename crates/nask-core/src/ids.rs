@@ -166,7 +166,7 @@ fn base36_u128(mut n: u128, width: usize) -> String {
 pub fn existing_ids(vault: &Vault) -> Result<HashSet<String>, IdsError> {
     let mut ids = HashSet::new();
     collect_issue_ids(vault, &vault.issues_dir(), &mut ids)?;
-    collect_archive_ids(&vault.issues_dir().join(".archive"), &mut ids)?;
+    collect_archive_ids(vault, &vault.issues_dir().join(".archive"), &mut ids)?;
     collect_doc_ids(vault, &vault.docs_dir(), &mut ids)?;
     Ok(ids)
 }
@@ -219,9 +219,9 @@ fn read_scannable(path: &Path) -> Option<String> {
 /// Read one archive file, naming it on failure: the archive is the id
 /// ledger, so an unreadable file stops the scan loudly rather than
 /// dropping every closed id it holds from the uniqueness set.
-fn read_archive_file(path: &Path) -> Result<String, IdsError> {
+fn read_archive_file(vault: &Vault, path: &Path) -> Result<String, IdsError> {
     fs::read_to_string(path).map_err(|source| IdsError::ArchiveRead {
-        path: path.to_path_buf(),
+        path: PathBuf::from(crate::graph::vault_relative_path(vault, path)),
         source,
     })
 }
@@ -232,7 +232,11 @@ fn read_archive_file(path: &Path) -> Result<String, IdsError> {
 /// and doctor reports it — but an unreadable file is a loud error naming
 /// it: one skipped archive file would remove every closed id it holds
 /// from the uniqueness set.
-fn collect_archive_ids(archive: &Path, out: &mut HashSet<String>) -> Result<(), IdsError> {
+fn collect_archive_ids(
+    vault: &Vault,
+    archive: &Path,
+    out: &mut HashSet<String>,
+) -> Result<(), IdsError> {
     if !archive.is_dir() {
         return Ok(());
     }
@@ -244,7 +248,7 @@ fn collect_archive_ids(archive: &Path, out: &mut HashSet<String>) -> Result<(), 
         }
         match path.extension().and_then(|extension| extension.to_str()) {
             Some("jsonl") => {
-                let text = read_archive_file(&path)?;
+                let text = read_archive_file(vault, &path)?;
                 for line in text.lines() {
                     if line.trim().is_empty() {
                         continue;
@@ -257,7 +261,7 @@ fn collect_archive_ids(archive: &Path, out: &mut HashSet<String>) -> Result<(), 
                 }
             }
             Some("md") => {
-                if let Some(id) = frontmatter_id(&read_archive_file(&path)?) {
+                if let Some(id) = frontmatter_id(&read_archive_file(vault, &path)?) {
                     out.insert(id);
                 }
             }

@@ -24,7 +24,7 @@ pub struct DocSummary {
     /// The doc's id: frontmatter `id`, empty for a register entry, whose
     /// identity is its register key.
     pub id: String,
-    /// Absolute file path.
+    /// Vault-relative `/`-separated file path.
     pub path: String,
     /// The reported doc type: the register entry's declared type for a
     /// registered file, else the frontmatter `type` (falling back to
@@ -71,7 +71,7 @@ pub struct DocDetail {
     /// its register key rather than an id in the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    /// Absolute file path.
+    /// Vault-relative `/`-separated file path.
     pub path: String,
     /// Frontmatter `type`; the register entry's declared type for a
     /// registered file.
@@ -104,7 +104,7 @@ pub struct UnimportedDocSummary {
     /// Ephemeral index-only id (derived from the path; never written
     /// into the file).
     pub id: String,
-    /// Absolute file path.
+    /// Vault-relative `/`-separated file path.
     pub path: String,
     /// Title from the first heading, falling back to the file stem.
     pub title: String,
@@ -117,7 +117,7 @@ pub struct UnimportedDocSummary {
 /// be read). The listing continues past it.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct DocListError {
-    /// Absolute file path.
+    /// Vault-relative `/`-separated file path.
     pub path: String,
     /// The parse/read error.
     pub message: String,
@@ -176,19 +176,20 @@ pub struct DocCreateResult {
 /// convert.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct DocImportFileResult {
-    /// The path the file lives at after the import: the final path once a
-    /// placement relocation has run, the unchanged path when none ran, and
-    /// the input as given when resolution failed.
+    /// The vault-relative path the file lives at after the import: the
+    /// final path once a placement relocation has run, the unchanged path
+    /// when none ran, and the input as given when resolution failed.
     pub path: String,
-    /// Where the file was before the import relocated it under its type's
-    /// base; omitted when the import did not move it.
+    /// The vault-relative path the file was at before the import relocated
+    /// it under its type's base; omitted when the import did not move it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relocated_from: Option<String>,
-    /// The type's placement base, reported on an `already_doc` result: the
-    /// directory a document of the type belongs under, stated even when
-    /// the import moved nothing. A `converted` result states the same
-    /// directory as its `path` once the placement relocation has run, so
-    /// the field is omitted there; omitted for a type without a placement.
+    /// The vault-relative type placement base, reported on an `already_doc`
+    /// result: the directory a document of the type belongs under, stated
+    /// even when the import moved nothing. A `converted` result states the
+    /// same directory as its `path` once the placement relocation has run,
+    /// so the field is omitted there; omitted for a type without a
+    /// placement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_base: Option<String>,
     /// `converted`, `already_doc` (a conformant no-op), `registered` (an
@@ -314,9 +315,10 @@ pub struct DocRenameResult {
     /// file, whose identity is its register key and which carries no
     /// frontmatter id.
     pub id: String,
-    /// The doc's path before the rename.
+    /// The doc's vault-relative path before the rename.
     pub from: String,
-    /// The doc's path after the rename (`from == to` for a no-op).
+    /// The doc's vault-relative path after the rename (`from == to` for a
+    /// no-op).
     pub to: String,
     /// `false` when the rename is a no-op: the destination equals the
     /// document's current path, so the file stays where it is.

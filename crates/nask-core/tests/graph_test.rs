@@ -6291,3 +6291,20 @@ fn the_graph_aggregates_the_protected_candidates() {
     );
     fs::remove_dir_all(&dir).ok();
 }
+
+/// Target-path projection: a path inside the vault becomes its
+/// `/`-separated vault-relative spelling; a path outside the vault is
+/// emitted as given (the out-of-vault exception).
+#[test]
+fn vault_relative_path_projects_inside_and_passes_outside_through() {
+    let dir = temp_dir("vault-relative-path");
+    let vault = plain_vault(&dir);
+    let inside = dir.join("docs").join("nested").join("note.md");
+    assert_eq!(vault_relative_path(&vault, &inside), "docs/nested/note.md");
+    let outside = dir.parent().unwrap().join("outside-note.md");
+    assert_eq!(
+        vault_relative_path(&vault, &outside),
+        outside.to_string_lossy()
+    );
+    fs::remove_dir_all(&dir).ok();
+}

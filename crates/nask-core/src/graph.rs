@@ -2387,15 +2387,23 @@ fn verification_notice(verb: &str, to: &Path, report: &RenameReport) -> Option<S
 }
 
 /// The vault-relative, `/`-separated path of a file (the form
-/// [`Graph`] node paths use), for a path that must be inside the
-/// vault. The shared helper both frontends use to compute the
-/// pre-rename inbound set for [`rename_report`].
+/// [`Graph`] node paths use), for a path inside the vault. The one
+/// shared projection every result surface uses for target paths; a path
+/// outside the vault is returned as given.
 #[must_use]
 pub fn vault_relative_path(vault: &Vault, path: &Path) -> String {
-    path.strip_prefix(&vault.root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace(std::path::MAIN_SEPARATOR, "/")
+    vault_relative_from_root(&vault.root, path)
+}
+
+/// [`vault_relative_path`] against an already-known vault root.
+#[must_use]
+pub(crate) fn vault_relative_from_root(root: &Path, path: &Path) -> String {
+    match path.strip_prefix(root) {
+        Ok(relative) => relative
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/"),
+        Err(_) => path.to_string_lossy().into_owned(),
+    }
 }
 
 /// Build a graph from `(relative path, full text)` pairs, the same

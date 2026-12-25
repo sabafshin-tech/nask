@@ -596,7 +596,8 @@ pub enum ArchiveError {
     LiveFileExists {
         /// The issue id.
         id: String,
-        /// The live markdown path the collision was observed at.
+        /// The live markdown path the collision was observed at,
+        /// vault-root-relative.
         path: String,
     },
     /// The operator hydrate verb was denied by the archive policy
@@ -3602,7 +3603,7 @@ pub fn hydrate_issues(
                 if !options.force {
                     return Err(ArchiveError::LiveFileExists {
                         id: record.id,
-                        path: path.display().to_string(),
+                        path: crate::graph::vault_relative_path(vault, &path),
                     });
                 }
                 planned.push(record);
@@ -3659,7 +3660,7 @@ fn hydrate_one(vault: &Vault, planned: &Issue, force: bool) -> Result<HydratedIs
         Ok(path) if !force => {
             return Err(ArchiveError::LiveFileExists {
                 id: record.id.clone(),
-                path: path.display().to_string(),
+                path: crate::graph::vault_relative_path(vault, &path),
             });
         }
         Ok(_) | Err(IssueError::NotFound(_)) => {}

@@ -4272,7 +4272,7 @@ fn hydrate_refuses_a_live_file_and_names_the_path() {
     .expect_err("a live file must refuse the hydrate");
     let message = error.to_string();
     assert!(
-        message.contains(&live.display().to_string()),
+        message.contains(&nask_core::graph::vault_relative_path(&vault, &live)),
         "the refusal names the live path: {message}"
     );
     assert_eq!(

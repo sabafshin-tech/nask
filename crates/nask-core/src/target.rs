@@ -382,12 +382,17 @@ pub enum TargetError {
     /// More than one same-rank target matched the input. Every candidate
     /// is named in deterministic path order, so the caller can address
     /// one explicitly.
-    #[error("ambiguous target {input:?}: {}", candidate_list(candidates))]
+    #[error(
+        "ambiguous target {input:?}: {}",
+        candidate_list(candidates, vault_root)
+    )]
     Ambiguous {
         /// The original user input.
         input: String,
         /// Matching candidates in deterministic path order.
         candidates: Vec<TargetCandidate>,
+        /// The vault root the candidate paths are projected against.
+        vault_root: PathBuf,
     },
     /// The input resolved, but not to a doc. A doc-scoped surface
     /// resolves through the shared precedence and then refuses by name;
@@ -411,12 +416,15 @@ pub enum TargetError {
 
 /// Render candidates as `path (id)` entries, comma-separated, in the
 /// deterministic order the resolver produced.
-fn candidate_list(candidates: &[TargetCandidate]) -> String {
+fn candidate_list(candidates: &[TargetCandidate], vault_root: &Path) -> String {
     candidates
         .iter()
-        .map(|candidate| match &candidate.identifier {
-            Some(identifier) => format!("{} ({identifier})", candidate.path.display()),
-            None => candidate.path.display().to_string(),
+        .map(|candidate| {
+            let path = crate::graph::vault_relative_from_root(vault_root, &candidate.path);
+            match &candidate.identifier {
+                Some(identifier) => format!("{path} ({identifier})"),
+                None => path,
+            }
         })
         .collect::<Vec<_>>()
         .join(", ")
@@ -710,7 +718,7 @@ fn resolve_in_family_with(
                     input: input.to_string(),
                     family,
                     found: target.kind(),
-                    path: vault_relative(vault, target.path()),
+                    path: PathBuf::from(crate::graph::vault_relative_path(vault, target.path())),
                 }),
                 Err(_) => Err(error),
             }
@@ -754,11 +762,11 @@ fn resolve_family(
     if family != Family::Doc && !file_spelling {
         let candidates = live_issue_candidates(vault, &name)?;
         if !candidates.is_empty() {
-            return finish_candidates(input, candidates);
+            return finish_candidates(vault, input, candidates);
         }
         let candidates = archived_issue_candidates(vault, &name, None)?;
         if !candidates.is_empty() {
-            return finish_candidates(input, candidates);
+            return finish_candidates(vault, input, candidates);
         }
     }
 
@@ -778,10 +786,10 @@ fn resolve_family(
         return Err(TargetError::Source(format!(
             "no address matches {input:?}; skipped {} unreadable document(s): {}",
             lookup.skipped.len(),
-            skip_list(&lookup.skipped),
+            skip_list(vault, &lookup.skipped),
         )));
     }
-    finish_candidates(input, lookup.candidates)
+    finish_candidates(vault, input, lookup.candidates)
 }
 
 /// Whether the input is an explicit path: absolute, or qualified with a
@@ -794,12 +802,17 @@ fn is_path_shaped(input: &str) -> bool {
 
 /// Render the recorded skips for a miss — bounded, so a systematically
 /// unreadable tree cannot produce an unbounded message.
-fn skip_list(skipped: &[(PathBuf, String)]) -> String {
+fn skip_list(vault: &Vault, skipped: &[(PathBuf, String)]) -> String {
     const SHOWN: usize = 5;
     let mut lines: Vec<String> = skipped
         .iter()
         .take(SHOWN)
-        .map(|(path, reason)| format!("{}: {reason}", path.display()))
+        .map(|(path, reason)| {
+            format!(
+                "{}: {reason}",
+                crate::graph::vault_relative_path(vault, path)
+            )
+        })
         .collect();
     if let Some(rest) = skipped.len().checked_sub(SHOWN).filter(|rest| *rest > 0) {
         lines.push(format!("and {rest} more"));
@@ -857,20 +870,6 @@ fn candidate_in_family(family: Family, vault: &Vault, kind: TargetKind, path: &P
                 && is_doc_path(vault, path)
         }
         Family::Issue => matches!(kind, TargetKind::LiveIssue | TargetKind::ArchivedIssue),
-    }
-}
-
-/// The vault-relative form of a path, for user-facing messages.
-fn vault_relative(vault: &Vault, path: &Path) -> PathBuf {
-    match (
-        fs::canonicalize(&vault.root),
-        path.strip_prefix(&vault.root),
-    ) {
-        (_, Ok(relative)) => relative.to_path_buf(),
-        (Ok(root), Err(_)) => path
-            .strip_prefix(&root)
-            .map_or_else(|_| path.to_path_buf(), Path::to_path_buf),
-        (Err(_), Err(_)) => path.to_path_buf(),
     }
 }
 
@@ -1266,7 +1265,7 @@ fn resolve_direct_path(
             return Err(TargetError::NotFound(input.to_string()));
         }
         let matches = archived_issue_candidates(vault, id, Some(&archive_path))?;
-        return finish_candidates(input, matches).map(Some);
+        return finish_candidates(vault, input, matches).map(Some);
     }
     // One spelling names one file: the only list here is the docs tree's
     // advertised suffix-less address — `docs/<name>`, completed once with
@@ -1867,7 +1866,11 @@ fn last_archive_record(path: &Path, id: &str) -> Result<Option<issue::Issue>, Ta
 /// The doc-family candidates of a name: a doc frontmatter id outranks a
 /// stem, and a stem only competes when no id matched. Every same-rank
 /// match is kept, so a duplicate stem is ambiguous rather than a pick.
-fn finish_candidates(input: &str, candidates: Vec<TargetCandidate>) -> Result<Target, TargetError> {
+fn finish_candidates(
+    vault: &Vault,
+    input: &str,
+    candidates: Vec<TargetCandidate>,
+) -> Result<Target, TargetError> {
     if candidates.is_empty() {
         return Err(TargetError::NotFound(input.to_string()));
     }
@@ -1875,6 +1878,7 @@ fn finish_candidates(input: &str, candidates: Vec<TargetCandidate>) -> Result<Ta
         return Err(TargetError::Ambiguous {
             input: input.to_string(),
             candidates,
+            vault_root: vault.root.clone(),
         });
     }
     let Some(candidate) = candidates.into_iter().next() else {

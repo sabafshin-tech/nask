@@ -2909,19 +2909,12 @@ async fn doc_import_reports_the_move_and_reads_warnings_at_the_final_path() -> a
     let final_path = vault.docs_dir().join("knowledge/foreign-note.md");
     assert_eq!(
         files[0]["path"].as_str(),
-        Some(final_path.display().to_string().as_str()),
+        Some("docs/knowledge/foreign-note.md"),
         "the payload reports the final path: {files:?}"
     );
     assert_eq!(
         files[0]["relocated_from"].as_str(),
-        Some(
-            vault
-                .docs_dir()
-                .join("foreign-note.md")
-                .display()
-                .to_string()
-                .as_str()
-        ),
+        Some("docs/foreign-note.md"),
         "the payload reports where the file came from: {files:?}"
     );
     assert!(
@@ -2974,26 +2967,12 @@ async fn doc_import_reports_the_move_and_reads_warnings_at_the_final_path() -> a
     assert_eq!(files[0]["outcome"], "already_doc", "{files:?}");
     assert_eq!(
         files[0]["path"].as_str(),
-        Some(
-            vault
-                .docs_dir()
-                .join("knowledge/standing-brief.md")
-                .display()
-                .to_string()
-                .as_str()
-        ),
+        Some("docs/knowledge/standing-brief.md"),
         "an already-conformant doc is placed too: {files:?}"
     );
     assert_eq!(
         files[0]["expected_base"].as_str(),
-        Some(
-            vault
-                .docs_dir()
-                .join("knowledge")
-                .display()
-                .to_string()
-                .as_str()
-        ),
+        Some("docs/knowledge"),
         "the report names the base the type belongs under: {files:?}"
     );
     assert!(
@@ -4437,7 +4416,10 @@ async fn doc_rename_reports_a_committed_rename_that_left_a_reference_unresolved(
         );
         assert_eq!(
             renamed_json["to"],
-            json!(doc_path(&vault.root, "anchor-new").display().to_string())
+            json!(nask_core::graph::vault_relative_path(
+                &vault,
+                &doc_path(&vault.root, "anchor-new")
+            ))
         );
         let unresolved = renamed_json["verification"]["unresolved"]
             .as_array()
@@ -4581,11 +4563,17 @@ async fn doc_rename_reports_a_partial_move_when_the_landing_fails() -> anyhow::R
     assert_eq!(payload["completed"], json!(["inbound_rewrites"]));
     assert_eq!(
         payload["from"],
-        json!(doc_path(&vault.root, "anchor").display().to_string())
+        json!(nask_core::graph::vault_relative_path(
+            &vault,
+            &doc_path(&vault.root, "anchor")
+        ))
     );
     assert_eq!(
         payload["to"],
-        json!(landing.join("anchor-new.md").display().to_string()),
+        json!(nask_core::graph::vault_relative_path(
+            &vault,
+            &landing.join("anchor-new.md")
+        )),
         "the destination the move was landing at is carried"
     );
     assert!(
@@ -4946,23 +4934,17 @@ async fn edit_category_set_reports_a_partial_move_when_the_destination_cannot_be
     );
     assert_eq!(
         payload["from"],
-        json!(
-            vault
-                .docs_dir()
-                .join("research/projects/note.md")
-                .display()
-                .to_string()
-        )
+        json!(nask_core::graph::vault_relative_path(
+            &vault,
+            &vault.docs_dir().join("research/projects/note.md")
+        ))
     );
     assert_eq!(
         payload["to"],
-        json!(
-            vault
-                .docs_dir()
-                .join("research/tooling/note.md")
-                .display()
-                .to_string()
-        )
+        json!(nask_core::graph::vault_relative_path(
+            &vault,
+            &vault.docs_dir().join("research/tooling/note.md")
+        ))
     );
     assert!(
         payload["version"].as_str().is_some(),
@@ -13203,8 +13185,11 @@ async fn validate_after_external_edit_reports_no_hash_finding() -> anyhow::Resul
         .await?;
     let created_json = created.structured_content.expect("structured content");
     let path = created_json["path"].as_str().expect("doc path");
-    let file = fs::read_to_string(path)?;
-    fs::write(path, file.replace("title: Drift me", "title: Drifted"))?;
+    let file = fs::read_to_string(root.join(path))?;
+    fs::write(
+        root.join(path),
+        file.replace("title: Drift me", "title: Drifted"),
+    )?;
 
     let result = client
         .call_tool(CallToolRequestParams::new("validate"))
@@ -18819,7 +18804,7 @@ async fn read_full_view_carries_sha256_version_token() -> anyhow::Result<()> {
         .as_str()
         .expect("doc_read must carry path")
         .to_string();
-    let on_disk = std::fs::read_to_string(&path_str).unwrap();
+    let on_disk = std::fs::read_to_string(vault.root.join(&path_str)).unwrap();
     let expected = nask_core::edit_batch::version_for(&on_disk);
     assert_eq!(version, expected, "version must match on-disk bytes");
 
@@ -19423,9 +19408,9 @@ async fn read_version_then_mutate_succeeds_and_stale_fails_via_mcp() -> anyhow::
     // Step 4: external edit while the caller holds the stale token.
     // Use the path returned by `read` so we land on the actual file
     // (slug-stemmed, possibly under a category subdir).
-    let on_disk = std::fs::read_to_string(&path_str).unwrap();
+    let on_disk = std::fs::read_to_string(vault.root.join(&path_str)).unwrap();
     let external = on_disk.replace("rewritten summary", "external edit");
-    std::fs::write(&path_str, &external).unwrap();
+    std::fs::write(vault.root.join(&path_str), &external).unwrap();
 
     // Step 5: mutate with the now-stale token fails loudly.
     let stale = client
@@ -19447,7 +19432,10 @@ async fn read_version_then_mutate_succeeds_and_stale_fails_via_mcp() -> anyhow::
     let stderr = first_text(&stale);
     assert!(stderr.contains("stale"), "{stderr}");
     assert!(stderr.contains("re-read"), "{stderr}");
-    assert_eq!(std::fs::read_to_string(&path_str).unwrap(), external);
+    assert_eq!(
+        std::fs::read_to_string(vault.root.join(&path_str)).unwrap(),
+        external
+    );
 
     teardown(server_handle, client).await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -20999,8 +20987,8 @@ async fn search_open_error_rides_the_refresh_shaped_mapper() -> anyhow::Result<(
 
 #[tokio::test]
 async fn doc_create_category_param_feeds_the_mandatory_field() -> anyhow::Result<()> {
-    let (server_handle, client) =
-        spawn_server(Vault::init(&temp_vault("cat-param"), "TEST")?).await;
+    let root = temp_vault("cat-param");
+    let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
 
     // The dedicated category parameter must populate the
     // mandatory category field — no `fields` workaround needed.
@@ -21020,7 +21008,7 @@ async fn doc_create_category_param_feeds_the_mandatory_field() -> anyhow::Result
     );
     let summary = created.structured_content.expect("structured summary");
     let doc_path = summary["path"].as_str().expect("path field");
-    let file = fs::read_to_string(doc_path)?;
+    let file = fs::read_to_string(root.join(doc_path))?;
     assert!(
         file.contains("category: \"tooling\""),
         "the category param must feed the category field: {file}"
@@ -24807,7 +24795,7 @@ async fn doc_create_path_registers_a_root_file_and_reports_the_route() -> anyhow
     assert_eq!(created_json["id"], "", "a register entry mints no id");
     assert_eq!(
         created_json["path"].as_str().unwrap_or_default(),
-        root.join("AGENTS.md").display().to_string()
+        "AGENTS.md"
     );
     assert_eq!(
         fs::read_to_string(root.join("AGENTS.md"))?,
@@ -25348,5 +25336,326 @@ async fn resource_reads_reject_invalid_template_names() -> anyhow::Result<()> {
     teardown(server_handle, client).await;
     fs::remove_dir_all(&root).ok();
     fs::remove_dir_all(&outside).ok();
+    Ok(())
+}
+
+/// Assert that no string inside a tool result carries the vault root path;
+/// the vault-root fields themselves (`root`) stay absolute and are checked
+/// separately.
+fn assert_no_vault_root_in_result(
+    value: &serde_json::Value,
+    root: &std::path::Path,
+    context: &str,
+) {
+    fn walk(value: &serde_json::Value, root: &str, context: &str, key: Option<&str>) {
+        match value {
+            serde_json::Value::String(text) => {
+                assert!(
+                    !text.contains(root),
+                    "{context}: result field {key:?} leaks the absolute vault root: {text}"
+                );
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    walk(item, root, context, key);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                for (child_key, child) in map {
+                    walk(child, root, context, Some(child_key.as_str()));
+                }
+            }
+            _ => {}
+        }
+    }
+    let root_text = root.to_string_lossy().replace('\\', "/");
+    if let serde_json::Value::Object(map) = value {
+        for (key, child) in map {
+            if key == "root" {
+                assert_eq!(
+                    child.as_str(),
+                    Some(root_text.as_str()),
+                    "{context}: the root field stays absolute"
+                );
+            } else {
+                walk(child, &root_text, context, Some(key.as_str()));
+            }
+        }
+    } else {
+        walk(value, &root_text, context, None);
+    }
+}
+
+async fn call_tool_ok(
+    client: &Client,
+    tool: &str,
+    arguments: serde_json::Value,
+) -> anyhow::Result<serde_json::Value> {
+    let result = client
+        .call_tool(CallToolRequestParams::new(tool.to_string()).with_arguments(args(&arguments)))
+        .await?;
+    anyhow::ensure!(
+        !result.is_error.unwrap_or(false),
+        "{tool} failed: {}",
+        first_text(&result)
+    );
+    result
+        .structured_content
+        .ok_or_else(|| anyhow::anyhow!("{tool} returned no structured content"))
+}
+
+#[tokio::test]
+async fn result_target_paths_are_vault_relative_across_the_surface() -> anyhow::Result<()> {
+    let root = temp_vault("vault-relative-paths");
+    let vault = Vault::init(&root, "TEST")?;
+    let (server_handle, client) = spawn_server(vault).await;
+
+    // Docs used by the read/list/rename/import/move/delete surfaces.
+    let created = call_tool_ok(
+        &client,
+        "doc_create",
+        json!({"doc_type": "doc", "title": "Sample", "path": "docs/sample.md"}),
+    )
+    .await?;
+    assert_no_vault_root_in_result(&created, &root, "doc_create");
+    assert_eq!(created["path"], "docs/sample.md");
+    call_tool_ok(
+        &client,
+        "doc_create",
+        json!({"doc_type": "doc", "title": "Rename me", "path": "docs/rename-me.md"}),
+    )
+    .await?;
+    call_tool_ok(
+        &client,
+        "doc_create",
+        json!({"doc_type": "research-note", "title": "Move me", "category": "projects"}),
+    )
+    .await?;
+    call_tool_ok(
+        &client,
+        "doc_create",
+        json!({"doc_type": "doc", "title": "Delete me", "path": "docs/delete-me.md"}),
+    )
+    .await?;
+    fs::write(
+        root.join("docs/foreign.md"),
+        "# Foreign\n\nPlain markdown.\n",
+    )?;
+    fs::write(
+        root.join("docs/unimported.md"),
+        "# Unimported\n\nNo frontmatter.\n",
+    )?;
+    fs::write(
+        root.join("docs/broken.md"),
+        "---\nid: [unterminated\n---\n\n# Broken\n",
+    )?;
+
+    // Read views: full, map, slice, meta, integrity, and the unchanged stub.
+    let full = call_tool_ok(
+        &client,
+        "read",
+        json!({"target": "docs/sample.md", "view": "full"}),
+    )
+    .await?;
+    assert_no_vault_root_in_result(&full, &root, "read full");
+    assert_eq!(full["path"], "docs/sample.md");
+    let map = call_tool_ok(
+        &client,
+        "read",
+        json!({"target": "docs/sample.md", "view": "map"}),
+    )
+    .await?;
+    assert_no_vault_root_in_result(&map, &root, "read map");
+    assert_eq!(map["path"], "docs/sample.md");
+    let slice = call_tool_ok(
+        &client,
+        "read",
+        json!({"target": "docs/sample.md", "view": "slice", "range": [1, 3]}),
+    )
+    .await?;
+    assert_no_vault_root_in_result(&slice, &root, "read slice");
+    assert_eq!(slice["path"], "docs/sample.md");
+    let meta = call_tool_ok(
+        &client,
+        "read",
+        json!({"target": "docs/sample.md", "view": "meta"}),
+    )
+    .await?;
+    assert_no_vault_root_in_result(&meta, &root, "read meta");
+    assert_eq!(meta["path"], "docs/sample.md");
+    let integrity = call_tool_ok(
+        &client,
+        "read",
+        json!({"target": "docs/sample.md", "view": "integrity"}),
+    )
+    .await?;
+    assert_no_vault_root_in_result(&integrity, &root, "read integrity");
+    assert_eq!(integrity["path"], "docs/sample.md");
+    let unchanged = call_tool_ok(
+        &client,
+        "read",
+        json!({"target": "docs/sample.md", "view": "full"}),
+    )
+    .await?;
+    assert_no_vault_root_in_result(&unchanged, &root, "read file_unchanged");
+    assert_eq!(unchanged["view"], "file_unchanged");
+    assert_eq!(unchanged["path"], "docs/sample.md");
+
+    // List rows: doc summary, unimported, and per-file errors.
+    let listed = call_tool_ok(&client, "list", json!({"kind": "doc", "limit": 20})).await?;
+    assert_no_vault_root_in_result(&listed, &root, "list docs");
+    assert!(
+        listed["docs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|doc| doc["path"]
+                .as_str()
+                .is_some_and(|path| !path.starts_with('/'))),
+        "doc summaries are vault-relative: {listed}"
+    );
+    let unimported_paths: Vec<&str> = listed["unimported"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|entry| entry["path"].as_str())
+        .collect();
+    assert!(
+        unimported_paths.contains(&"docs/unimported.md")
+            && unimported_paths.contains(&"docs/foreign.md"),
+        "unimported paths are vault-relative: {listed}"
+    );
+    assert_eq!(listed["errors"][0]["path"], "docs/broken.md");
+
+    // Import: path and relocated_from are vault-relative; re-importing an
+    // already-doc file reports its placement base vault-relative.
+    let imported =
+        call_tool_ok(&client, "doc_import", json!({"paths": ["docs/foreign.md"]})).await?;
+    assert_no_vault_root_in_result(&imported, &root, "doc_import");
+    assert_eq!(imported["files"][0]["path"], "docs/knowledge/foreign.md");
+    assert_eq!(imported["files"][0]["relocated_from"], "docs/foreign.md");
+    let reimported = call_tool_ok(
+        &client,
+        "doc_import",
+        json!({"paths": ["docs/knowledge/foreign.md"]}),
+    )
+    .await?;
+    assert_no_vault_root_in_result(&reimported, &root, "doc_import already_doc");
+    assert_eq!(reimported["files"][0]["expected_base"], "docs/knowledge");
+
+    // Rename result.
+    let rename_version = mcp_doc_version(&client, "docs/rename-me.md").await;
+    let renamed = call_tool_ok(
+        &client,
+        "doc_rename",
+        json!({
+            "id": "docs/rename-me.md",
+            "new_stem": "renamed-me",
+            "expect_version": rename_version,
+        }),
+    )
+    .await?;
+    assert_no_vault_root_in_result(&renamed, &root, "doc_rename");
+    assert_eq!(renamed["from"], "docs/rename-me.md");
+    assert_eq!(renamed["to"], "docs/knowledge/renamed-me.md");
+
+    // Category move: element report paths and details.
+    let move_version = mcp_doc_version(&client, "docs/research/projects/move-me.md").await;
+    let moved = call_tool_ok(
+        &client,
+        "edit",
+        json!({
+            "target": "docs/research/projects/move-me.md",
+            "expect_version": move_version,
+            "operations": [{"op": "category_set", "category": "tooling"}],
+        }),
+    )
+    .await?;
+    assert_no_vault_root_in_result(&moved, &root, "edit category_set");
+    assert_eq!(
+        moved["elements"][0]["from"],
+        "docs/research/projects/move-me.md"
+    );
+    assert_eq!(
+        moved["elements"][0]["to"],
+        "docs/research/tooling/move-me.md"
+    );
+
+    // Reindex skipped paths.
+    let reindexed = call_tool_ok(&client, "reindex", json!({})).await?;
+    assert_no_vault_root_in_result(&reindexed, &root, "reindex");
+    assert_eq!(reindexed["skipped"][0], "docs/broken.md");
+
+    // Archive hydrate path.
+    let issue = call_tool_ok(
+        &client,
+        "issue_create",
+        json!({"title": "Archived path issue", "body": "Body."}),
+    )
+    .await?;
+    let issue_id = issue["id"].as_str().expect("issue id").to_string();
+    let version = mcp_issue_version(&client, &issue_id).await;
+    call_tool_ok(
+        &client,
+        "issue_update",
+        json!({"id": issue_id, "status": "in_progress", "expect_version": version}),
+    )
+    .await?;
+    let version = mcp_issue_version(&client, &issue_id).await;
+    call_tool_ok(
+        &client,
+        "issue_update",
+        json!({"id": issue_id, "status": "closed", "expect_version": version}),
+    )
+    .await?;
+    let archived = call_tool_ok(&client, "issue_archive", json!({"ids": [issue_id]})).await?;
+    assert_no_vault_root_in_result(&archived, &root, "issue_archive");
+    let hydrated = call_tool_ok(&client, "archive_hydrate", json!({"ids": [issue_id]})).await?;
+    assert_no_vault_root_in_result(&hydrated, &root, "archive_hydrate");
+    assert_eq!(
+        hydrated["hydrated"][0]["path"],
+        format!("issues/closed/{issue_id}-archived-path-issue.md")
+    );
+
+    // Delete and restore locations.
+    let delete_version = mcp_doc_version(&client, "docs/delete-me.md").await;
+    let deleted = call_tool_ok(
+        &client,
+        "delete",
+        json!({"target": "docs/delete-me.md", "expect_version": delete_version}),
+    )
+    .await?;
+    assert_no_vault_root_in_result(&deleted, &root, "delete");
+    assert_eq!(deleted["location"], "docs/.trash/delete-me.md");
+    let restored = call_tool_ok(&client, "restore", json!({"target": "delete-me"})).await?;
+    assert_no_vault_root_in_result(&restored, &root, "restore");
+    assert_eq!(restored["location"], "docs/delete-me.md");
+
+    // Config infra paths are vault-relative; the vault-root field stays absolute.
+    let config_list = call_tool_ok(&client, "config", json!({"action": "list"})).await?;
+    assert_no_vault_root_in_result(&config_list, &root, "config list");
+    assert_eq!(config_list["file"], ".nask/nask.yaml");
+    let config_where = call_tool_ok(&client, "config", json!({"action": "where"})).await?;
+    assert_no_vault_root_in_result(&config_where, &root, "config where");
+    assert_eq!(config_where["file"], ".nask/nask.yaml");
+    let config_check = call_tool_ok(&client, "config", json!({"action": "check"})).await?;
+    assert_no_vault_root_in_result(&config_check, &root, "config check");
+    assert_eq!(config_check["file"], ".nask/nask.yaml");
+    let config_version = config_list["version"].as_str().expect("config version");
+    let config_set = call_tool_ok(
+        &client,
+        "config_set",
+        json!({"key": "index.auto", "value": "false", "expect_version": config_version}),
+    )
+    .await?;
+    assert_no_vault_root_in_result(&config_set, &root, "config_set");
+    assert_eq!(config_set["path"], ".nask/nask.yaml");
+
+    // Vault info: the root stays absolute and nothing else leaks it.
+    let info = call_tool_ok(&client, "vault_info", json!({})).await?;
+    assert_no_vault_root_in_result(&info, &root, "vault_info");
+
+    teardown(server_handle, client).await;
+    fs::remove_dir_all(&root).ok();
     Ok(())
 }

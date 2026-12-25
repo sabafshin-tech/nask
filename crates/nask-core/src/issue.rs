@@ -618,7 +618,7 @@ pub enum IssueError {
          was acquired (locked {expected}, found {found}) — re-read and retry"
     )]
     IdentityChanged {
-        /// The resolved file's path.
+        /// The resolved file's path, vault-root-relative.
         target: String,
         /// The id the key was acquired for.
         expected: String,
@@ -1083,7 +1083,7 @@ pub fn create_issue_full_with_fields(
         return Err(IssueError::Parse(format!(
             "slug {final_slug:?} is already used by issue {} in {}",
             check.existing_id.as_deref().unwrap_or("?"),
-            status_dir.display()
+            crate::graph::vault_relative_path(vault, &status_dir)
         )));
     }
 
@@ -1506,7 +1506,7 @@ pub(crate) fn set_title_checked(
             return Err(IssueError::Parse(format!(
                 "slug {final_slug:?} is already used by issue {} in {}",
                 check.existing_id.as_deref().unwrap_or("?"),
-                status_dir.display()
+                crate::graph::vault_relative_path(vault, &status_dir)
             )));
         }
     }
@@ -1621,14 +1621,14 @@ fn resolve_destination_slug(
         return Err(IssueError::Parse(format!(
             "slug {final_slug:?} is already used by issue {} in {}",
             check.existing_id.as_deref().unwrap_or("?"),
-            status_dir.display()
+            crate::graph::vault_relative_path(vault, &status_dir)
         )));
     }
     if final_slug != slug {
         eprintln!(
             "nask: {}: slug {slug:?} is taken in {}; moving as {final_slug:?}",
             issue.id,
-            status_dir.display()
+            crate::graph::vault_relative_path(vault, &status_dir)
         );
         issue.slug = final_slug;
     }
@@ -2486,7 +2486,7 @@ fn write_issue_inner(
                             "nask: abort-residue cleanup failed to remove {}: {cleanup} \
                                  (divergent materialization left on disk; re-swept by the \
                                  next write)",
-                            target.display()
+                            crate::graph::vault_relative_path(vault, &target)
                         );
                     }
                     return Err(error.into());
@@ -2649,7 +2649,7 @@ pub fn delete_issue_checked(
     let parsed = parse_issue(&path.display().to_string(), &text)?;
     if parsed.id != resolved.id {
         return Err(IssueError::IdentityChanged {
-            target: path.display().to_string(),
+            target: crate::graph::vault_relative_path(vault, &path),
             expected: resolved.id,
             found: parsed.id,
         });

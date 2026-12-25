@@ -54,6 +54,27 @@ The rg-style contract, documented per command where it differs:
 `--json` prints the full serialized result on the shared typed DTOs —
 the same field names the MCP tools return.
 
+## Target paths
+
+Target paths in results are vault-relative and `/`-separated — for
+example `docs/x.md`, `issues/open/PREFIX-xxxx-slug.md`, or
+`issues/.archive/closed.jsonl#<id>` — on both the CLI `--json` and MCP
+`structuredContent` surfaces, and in the human CLI output. The
+exceptions are:
+
+- Vault-root fields stay absolute: `VaultInfoResult.root`,
+  `ConfigListResult.root`, and `ConfigWhereResult.root`.
+- External or out-of-vault paths are emitted as given (for example an
+  import error row echoing an unresolved input path, or an environment
+  value in `ConfigWhereResult.env`).
+- Infrastructure paths inside the vault follow the same vault-relative
+  rule: the config file is `.nask/nask.yaml`, and archive logs are
+  `issues/.archive/closed.jsonl` (or a sealed segment) and
+  `issues/.archive/trash.jsonl`.
+
+Only the spelling changes: the reported set, order, input path handling,
+and behaviour are unchanged.
+
 ## Result fields: absent means default
 
 Result DTOs omit fields that equal their documented default on the

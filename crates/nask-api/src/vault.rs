@@ -53,8 +53,8 @@ pub struct ReindexResult {
     pub documents: u64,
     /// Elapsed rebuild time in milliseconds.
     pub duration_ms: u64,
-    /// Absolute paths of the source files skipped because they did not
-    /// parse (the index is still rebuilt; results may be incomplete);
+    /// Vault-relative paths of the source files skipped because they did
+    /// not parse (the index is still rebuilt; results may be incomplete);
     /// omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<String>,

@@ -24,7 +24,7 @@ scope semantics are in [Query DSL reference](nask://reference/query-dsl).
 
 ## Results
 
-Results are ranked hits (`path`, `title`, `doc_type`, `status`, `archived`, and `score`); each hit names the file and its score — there is no match or line context — and `limit` (default 20) caps the hit count; there is no `offset`.
+Results are ranked hits (`path`, `title`, `doc_type`, `status`, `archived`, and `score`); each hit names the file and its score — there is no match or line context — and `limit` (default 20) caps the hit count; there is no `offset`. Hit and listing `path` fields are vault-relative `/` paths (`docs/...`, `issues/open/...`, or `issues/.archive/closed.jsonl#<id>`); see [Target paths](nask://reference/cli#target-paths) for the exceptions.
 
 ## Listing
 

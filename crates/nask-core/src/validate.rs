@@ -192,11 +192,21 @@ fn schema_violation(
 ) -> Option<String> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
-        Err(error) => return Some(format!("{}: io error: {error}", path.display())),
+        Err(error) => {
+            return Some(format!(
+                "{}: io error: {error}",
+                crate::graph::vault_relative_path(vault, path)
+            ));
+        }
     };
     let document = match Document::parse(&text) {
         Ok(document) => document,
-        Err(error) => return Some(format!("{}: parse error: {error}", path.display())),
+        Err(error) => {
+            return Some(format!(
+                "{}: parse error: {error}",
+                crate::graph::vault_relative_path(vault, path)
+            ));
+        }
     };
     let frontmatter = document.frontmatter.as_ref();
     let declared = frontmatter
@@ -218,7 +228,7 @@ fn schema_violation(
     {
         return Some(format!(
             "{}: id {id:?} is not a vault id: expected {}",
-            path.display(),
+            crate::graph::vault_relative_path(vault, path),
             crate::doc::id_shape(vault)
         ));
     }
@@ -226,7 +236,12 @@ fn schema_violation(
         let view = crate::doc::registered_doc_view(path, &document.body, declared_type);
         return schema::validate_doc_errors(schema, declared_type, &view.frontmatter)
             .first()
-            .map(|error| format!("{}: {error}", path.display()));
+            .map(|error| {
+                format!(
+                    "{}: {error}",
+                    crate::graph::vault_relative_path(vault, path)
+                )
+            });
     }
     let doc_type = if is_issue {
         "issue".to_string()
@@ -237,7 +252,12 @@ fn schema_violation(
     let frontmatter = frontmatter.unwrap_or(&empty);
     schema::validate_doc(schema, &doc_type, frontmatter)
         .err()
-        .map(|error| format!("{}: {error}", path.display()))
+        .map(|error| {
+            format!(
+                "{}: {error}",
+                crate::graph::vault_relative_path(vault, path)
+            )
+        })
 }
 
 /// Whether `path` sits under the docs tree's `templates/` directory. A
@@ -326,11 +346,11 @@ fn duplicate_doc_id_violations(
         let others: Vec<String> = claimants
             .iter()
             .filter(|path| path.as_path() != key.as_path())
-            .map(|path| path.display().to_string())
+            .map(|path| crate::graph::vault_relative_path(vault, path))
             .collect();
         violations.push(format!(
             "{}: id {id} is also claimed by {}",
-            target.display(),
+            crate::graph::vault_relative_path(vault, target),
             others.join(", ")
         ));
     }

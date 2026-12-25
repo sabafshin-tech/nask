@@ -101,7 +101,11 @@ impl NaskServer {
         )
         // ONE envelope on the issue/doc mutation family.
         .map_err(crate::tools::ToolError::rejection)?;
-        let mut summary = summarize_doc(&doc::DocRegister::load(&self.vault), &created.doc);
+        let mut summary = summarize_doc(
+            &self.vault,
+            &doc::DocRegister::load(&self.vault),
+            &created.doc,
+        );
         // The produced artifact's findings ride the payload as bounded
         // structured warnings — the cheap set (schema, conformance,
         // markdown rules), so the agent sees what still needs filling
@@ -357,7 +361,7 @@ impl NaskServer {
                 // written).
                 Err(error) => match partial_move_of(&error) {
                     Some(partial) => Err(crate::tools::ToolError::Committed(Box::new(
-                        crate::tools::partial_move_result(partial),
+                        crate::tools::partial_move_result(&self.vault, partial),
                     ))),
                     // ONE envelope for every other tool-level edit
                     // failure — the error text is the structured rejection
@@ -468,7 +472,7 @@ impl NaskServer {
                         collision_error,
                     }) => {
                         files.push(DocImportFileResult {
-                            path: target.path.display().to_string(),
+                            path: nask_core::graph::vault_relative_path(&self.vault, &target.path),
                             relocated_from: None,
                             expected_base: None,
                             outcome: "registered".to_string(),
@@ -490,7 +494,7 @@ impl NaskServer {
                         previous_type: _,
                     }) => {
                         files.push(DocImportFileResult {
-                            path: target.path.display().to_string(),
+                            path: nask_core::graph::vault_relative_path(&self.vault, &target.path),
                             outcome: "updated".to_string(),
                             route: "register".to_string(),
                             doc_type: declared_type,
@@ -499,7 +503,7 @@ impl NaskServer {
                     }
                     Ok(doc::RegisterImportOutcome::AlreadyManaged) => {
                         files.push(DocImportFileResult {
-                            path: target.path.display().to_string(),
+                            path: nask_core::graph::vault_relative_path(&self.vault, &target.path),
                             outcome: "already_managed".to_string(),
                             route: "register".to_string(),
                             ..DocImportFileResult::empty()
@@ -528,8 +532,9 @@ impl NaskServer {
                     // file's payload as bounded structured warnings, read at
                     // the path the file landed at.
                     let mut result = DocImportFileResult {
-                        path: path.display().to_string(),
-                        relocated_from: relocated_from.map(|from| from.display().to_string()),
+                        path: nask_core::graph::vault_relative_path(&self.vault, &path),
+                        relocated_from: relocated_from
+                            .map(|from| nask_core::graph::vault_relative_path(&self.vault, &from)),
                         expected_base: None,
                         outcome: "converted".to_string(),
                         route: "frontmatter".to_string(),
@@ -552,22 +557,24 @@ impl NaskServer {
                     relocated_from,
                     added,
                 }) => files.push(DocImportFileResult {
-                    path: path.display().to_string(),
-                    relocated_from: relocated_from.map(|from| from.display().to_string()),
-                    expected_base: expected_base.map(|base| base.display().to_string()),
+                    path: nask_core::graph::vault_relative_path(&self.vault, &path),
+                    relocated_from: relocated_from
+                        .map(|from| nask_core::graph::vault_relative_path(&self.vault, &from)),
+                    expected_base: expected_base
+                        .map(|base| nask_core::graph::vault_relative_path(&self.vault, &base)),
                     outcome: "already_doc".to_string(),
                     route: "frontmatter".to_string(),
                     added,
                     ..DocImportFileResult::empty()
                 }),
                 Ok(doc::ImportOutcome::AlreadyManaged) => files.push(DocImportFileResult {
-                    path: path.display().to_string(),
+                    path: nask_core::graph::vault_relative_path(&self.vault, &path),
                     outcome: "already_managed".to_string(),
                     route: "register".to_string(),
                     ..DocImportFileResult::empty()
                 }),
                 Err(error) => files.push(import_error(
-                    &path.display().to_string(),
+                    &nask_core::graph::vault_relative_path(&self.vault, &path),
                     &error.to_string(),
                 )),
             }
@@ -621,7 +628,7 @@ impl NaskServer {
             // result carries where the document is, which phases completed,
             // and the retry token — never an `applied:false` envelope.
             Err(doc::DocError::PartialMove(partial)) => {
-                return Ok(crate::tools::partial_move_result(&partial));
+                return Ok(crate::tools::partial_move_result(&self.vault, &partial));
             }
             Err(error) => return Err(crate::tools::ToolError::rejection(error)),
         };
@@ -651,8 +658,8 @@ impl NaskServer {
         );
         let result = DocRenameResult {
             id: doc_id,
-            from: from_path.display().to_string(),
-            to: new_path.display().to_string(),
+            from: nask_core::graph::vault_relative_path(&self.vault, &from_path),
+            to: nask_core::graph::vault_relative_path(&self.vault, &new_path),
             changed: from_path != new_path,
             version: new_version,
             verification,
@@ -1266,10 +1273,14 @@ pub struct DocImportArgs {
 /// title is the display title (frontmatter → first H1 → stem), so the
 /// `list` tool's doc arm renders neither an empty title for a title-less
 /// doc nor an id, type or status the register denies.
-pub(crate) fn summarize_doc(register: &doc::DocRegister, doc: &doc::Doc) -> DocSummary {
+pub(crate) fn summarize_doc(
+    vault: &Vault,
+    register: &doc::DocRegister,
+    doc: &doc::Doc,
+) -> DocSummary {
     DocSummary {
         id: register.reported_id(doc).unwrap_or_default(),
-        path: doc.path.display().to_string(),
+        path: nask_core::graph::vault_relative_path(vault, &doc.path),
         doc_type: register.reported_type(doc),
         title: doc::display_title(doc),
         status: register.reported_status(doc),

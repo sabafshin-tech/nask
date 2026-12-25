@@ -1763,7 +1763,7 @@ fn duplicate_title_errors_exists() {
     doc::create_doc(&vault, "doc", "Same Title", None).unwrap();
     match doc::create_doc(&vault, "doc", "Same Title", None) {
         Err(DocError::Exists(path)) => {
-            assert_eq!(path, vault.docs_dir().join("knowledge/same-title.md"));
+            assert_eq!(path, "docs/knowledge/same-title.md");
         }
         other => panic!("expected Exists, got {other:?}"),
     }
@@ -1912,8 +1912,8 @@ fn read_reports_duplicate_stems_loudly() {
         "the ambiguity must be named: {message}"
     );
     assert!(
-        message.contains(&first.path.display().to_string())
-            && message.contains(&moved.display().to_string()),
+        message.contains(&nask_core::graph::vault_relative_path(&vault, &first.path))
+            && message.contains(&nask_core::graph::vault_relative_path(&vault, &moved)),
         "the error must name both candidates: {message}"
     );
     fs::remove_dir_all(&vault.root).ok();

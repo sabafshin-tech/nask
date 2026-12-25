@@ -124,21 +124,25 @@ impl NaskServer {
         // race a concurrent rebuild of the same index directory.
         let _guard = self.index_lock.lock().await;
         let vault = self.vault.clone();
-        let report = tokio::task::spawn_blocking(move || nask_core::reindex::reindex(&vault))
-            .await
-            .map_err(|join| {
-                crate::tools::ToolError::rejection(format!("reindex task failed: {join}"))
-            })?
-            .map_err(crate::tools::ToolError::rejection)?;
-        Ok(Json(ReindexResult {
-            documents: report.documents,
-            duration_ms: report.duration_ms,
-            skipped: report
+        let result = tokio::task::spawn_blocking(move || {
+            let report =
+                nask_core::reindex::reindex(&vault).map_err(crate::tools::ToolError::rejection)?;
+            let skipped = report
                 .skipped
                 .iter()
-                .map(|(path, _)| path.display().to_string())
-                .collect(),
-        }))
+                .map(|(path, _)| nask_core::graph::vault_relative_path(&vault, path))
+                .collect();
+            Ok::<_, crate::tools::ToolError>(ReindexResult {
+                documents: report.documents,
+                duration_ms: report.duration_ms,
+                skipped,
+            })
+        })
+        .await
+        .map_err(|join| {
+            crate::tools::ToolError::rejection(format!("reindex task failed: {join}"))
+        })??;
+        Ok(Json(result))
     }
 
     /// Validate the vault against the schema and lint it.

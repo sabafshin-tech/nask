@@ -1120,7 +1120,7 @@ pub fn vault_fix_config(
     let mut config = match std::fs::read_to_string(&path) {
         Ok(text) => {
             let parsed = parse_rumdl_config(&text).map_err(|error| LintError::RuleConfig {
-                path: path.clone(),
+                path: PathBuf::from(crate::graph::vault_relative_path(vault, &path)),
                 message: error.to_string(),
             })?;
             let mut config = rumdl_lib::config::Config::default();
@@ -2932,7 +2932,7 @@ pub enum LintError {
     /// Reading a linted file failed.
     #[error("{path}: io error: {source}")]
     Io {
-        /// The file that could not be read.
+        /// The file that could not be read, vault-root-relative.
         path: PathBuf,
         /// The underlying I/O error.
         #[source]
@@ -2965,7 +2965,7 @@ pub enum LintError {
     /// The vault `.rumdl.toml` exists but does not parse.
     #[error("{path}: {message}")]
     RuleConfig {
-        /// The unparseable configuration file.
+        /// The unparseable configuration file, vault-root-relative.
         path: PathBuf,
         /// The parse failure, as rendered by the TOML loader.
         message: String,
@@ -3052,7 +3052,7 @@ pub fn resolve_targets(vault: &Vault, paths: &[PathBuf]) -> Result<Vec<PathBuf>,
 /// [`LintError::Io`] when the file cannot be read.
 pub fn lint_file(input: &LintInput<'_>, path: &Path) -> Result<FileReport, LintError> {
     let text = std::fs::read_to_string(path).map_err(|source| LintError::Io {
-        path: path.to_path_buf(),
+        path: PathBuf::from(display_path(input.vault, path)),
         source,
     })?;
     let display = display_path(input.vault, path);
@@ -3078,10 +3078,7 @@ pub fn lint_file(input: &LintInput<'_>, path: &Path) -> Result<FileReport, LintE
 /// lives under the vault, else the path as given.
 #[must_use]
 pub fn display_path(vault: &Vault, path: &Path) -> String {
-    path.strip_prefix(&vault.root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
+    crate::graph::vault_relative_path(vault, path)
 }
 
 /// The vault-wide context a lint run needs (the tuple returned by

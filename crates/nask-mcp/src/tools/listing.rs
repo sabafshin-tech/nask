@@ -15,7 +15,9 @@
 //! kind-tagged [`nask_api::ListResult`] union.
 
 use nask_api::{DocListError, ListResult, UnimportedDocSummary};
-use nask_core::{doc, issue, readiness, unified, workflow::TypeMachine};
+use nask_core::{
+    doc, graph::vault_relative_path, issue, readiness, unified, workflow::TypeMachine,
+};
 use rmcp::{Json, handler::server::wrapper::Parameters, schemars, tool, tool_router};
 use serde::Deserialize;
 
@@ -73,7 +75,7 @@ impl NaskServer {
                             // List failures ride the ONE envelope.
                             .map_err(crate::tools::ToolError::rejection)?
                             .iter()
-                            .map(|doc| summarize_doc(&register, doc))
+                            .map(|doc| summarize_doc(&vault, &register, doc))
                             .collect();
                         Ok(ListResult::Doc {
                             docs,
@@ -82,7 +84,7 @@ impl NaskServer {
                                 .iter()
                                 .map(|entry| UnimportedDocSummary {
                                     id: entry.id.clone(),
-                                    path: entry.path.display().to_string(),
+                                    path: vault_relative_path(&vault, &entry.path),
                                     title: entry.title.clone(),
                                     reason: entry.reason.clone(),
                                 })
@@ -91,7 +93,7 @@ impl NaskServer {
                                 .errors
                                 .iter()
                                 .map(|(path, message)| DocListError {
-                                    path: path.display().to_string(),
+                                    path: vault_relative_path(&vault, path),
                                     message: message.clone(),
                                 })
                                 .collect(),

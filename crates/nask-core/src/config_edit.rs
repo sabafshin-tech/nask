@@ -146,7 +146,11 @@ fn apply_inner(
     // absent token is the typed `precondition_required` class; a stale
     // one is `precondition_failed` naming the config path as the
     // recovery target. Never a bespoke local variant.
-    crate::mutation::check(&current, Some(expect_version), &path.display().to_string())?;
+    crate::mutation::check(
+        &current,
+        Some(expect_version),
+        &crate::graph::vault_relative_path(vault, &path),
+    )?;
 
     // A retired key is refused with its retirement route, not a typo hint:
     // the operator must see why the key is gone and what to run, exactly as

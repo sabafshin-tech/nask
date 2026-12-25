@@ -104,7 +104,10 @@ version token are the numbered-read fields (`lines_shown`,
 identifies the surface. `range` is omitted when no range was requested
 (absent means the whole document). In the section map, `protected` is
 omitted when false and `links` is omitted when empty; `path`, `level`,
-`start_line`, and `end_line` always ride.
+`start_line`, and `end_line` always ride. Target paths in the view
+payloads (`path`, `live_path`, and archive log paths) are vault-relative
+`/` paths; see [Target paths](nask://reference/cli#target-paths) for the
+exceptions.
 
 Absent means default throughout the read payloads: an omitted boolean
 is false, an omitted list is empty, and an omitted optional field has
