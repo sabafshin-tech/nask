@@ -13854,10 +13854,17 @@ fn issue_create_help_mentions_builtin_templates_without_third_party_names() {
     let text = String::from_utf8_lossy(&out.stdout);
     let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(text.contains("Built-in templates"), "{text}");
-    let listing = nask_core::template::builtin_issue_template_names().join(", ");
-    assert!(
-        normalized.contains(&listing),
-        "issue create --help must list every built-in issue template in registry order: {text}"
+    let (_, templates) = normalized
+        .split_once("Built-in templates: ")
+        .unwrap_or_else(|| panic!("issue create --help states the built-in templates: {text}"));
+    let (template_list, _) = templates
+        .split_once(';')
+        .unwrap_or_else(|| panic!("the built-in template list ends with a semicolon: {text}"));
+    let listed: Vec<&str> = template_list.split(',').map(str::trim).collect();
+    let registry = nask_core::template::builtin_issue_template_names();
+    assert_eq!(
+        listed, registry,
+        "issue create --help must list exactly the built-in issue templates in registry order: {text}"
     );
     assert!(
         normalized.contains("nask://guide/issues"),
@@ -35222,5 +35229,151 @@ fn cli_exit_sites_use_the_exit_code_constants() {
     assert!(
         source.contains("std::process::exit(141)"),
         "the broken-pipe exit keeps its 141 convention"
+    );
+}
+
+/// Every digit-only backticked token in `text`, parsed as an integer.
+fn backticked_numbers(text: &str) -> std::collections::BTreeSet<i32> {
+    text.split('`')
+        .skip(1)
+        .step_by(2)
+        .filter_map(|token| token.parse::<i32>().ok())
+        .collect()
+}
+
+#[test]
+fn read_help_mode_enumeration_equals_the_cli_mode_set() {
+    // The CLI read face serves the file-target modes; the remaining
+    // ReadView variants are MCP-face views of the same read engine.
+    const CLI_READ_MODES: [&str; 8] = [
+        "full",
+        "map",
+        "slice",
+        "markdown",
+        "version",
+        "integrity",
+        "neighbors",
+        "path",
+    ];
+    let command = nask::cli_command();
+    let read = command
+        .get_subcommands()
+        .find(|subcommand| subcommand.get_name() == "read")
+        .expect("the read subcommand exists");
+    let mode = read
+        .get_arguments()
+        .find(|argument| argument.get_id().as_str() == "mode")
+        .expect("the read --mode argument exists");
+    let help = mode
+        .get_long_help()
+        .or_else(|| mode.get_help())
+        .expect("the --mode argument carries help text")
+        .to_string();
+    let body = help
+        .strip_prefix("Read mode: ")
+        .expect("the --mode help starts with its mode enumeration");
+    let mut modes = Vec::new();
+    let mut depth = 0usize;
+    let mut chars = body.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            '`' if depth == 0 => {
+                let mut mode_name = String::new();
+                for next in chars.by_ref() {
+                    if next == '`' {
+                        break;
+                    }
+                    mode_name.push(next);
+                }
+                modes.push(mode_name);
+            }
+            _ => {}
+        }
+    }
+    let expected: Vec<String> = CLI_READ_MODES
+        .iter()
+        .map(|mode| (*mode).to_string())
+        .collect();
+    assert_eq!(
+        modes, expected,
+        "the --mode help must enumerate exactly the CLI read modes"
+    );
+    let all: std::collections::BTreeSet<&str> = nask_core::unified::ReadView::ALL
+        .iter()
+        .map(|view| view.wire_name())
+        .collect();
+    for mode in CLI_READ_MODES {
+        assert!(
+            all.contains(mode),
+            "the CLI read mode {mode:?} is a ReadView wire name"
+        );
+    }
+}
+
+#[test]
+fn root_help_exit_code_contract_matches_the_exit_code_constants() {
+    let out = nask().args(["--help"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "nask --help: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    let (_, tail) = text
+        .split_once("Exit codes")
+        .expect("root help states the exit-code contract");
+    let (paragraph, _) = tail
+        .split_once("Details:")
+        .expect("root help exit-code paragraph ends with the reference pointer");
+    let stated = backticked_numbers(paragraph);
+    let expected = std::collections::BTreeSet::from([
+        nask::EXIT_SUCCESS,
+        nask::EXIT_NEGATIVE,
+        nask::EXIT_ERROR,
+        141,
+    ]);
+    assert_eq!(
+        stated, expected,
+        "the root help exit-code values must equal the exit-code constants (plus 141 for broken pipe): {paragraph}"
+    );
+}
+
+#[test]
+fn cli_reference_exit_code_contract_matches_the_exit_code_constants() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("wiki")
+        .join("reference")
+        .join("cli.md");
+    let page =
+        fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let (_, section) = page
+        .split_once("## Exit codes")
+        .expect("the CLI reference documents the exit codes");
+    let section = section
+        .split_once("\n## ")
+        .map_or(section, |(before, _)| before);
+    let stated: std::collections::BTreeSet<i32> = section
+        .lines()
+        .filter_map(|line| line.strip_prefix("- "))
+        .filter_map(|item| item.split('`').nth(1))
+        .filter_map(|token| token.parse::<i32>().ok())
+        .collect();
+    assert!(
+        !stated.is_empty(),
+        "the exit-code section carries its bullet values"
+    );
+    let expected = std::collections::BTreeSet::from([
+        nask::EXIT_SUCCESS,
+        nask::EXIT_NEGATIVE,
+        nask::EXIT_ERROR,
+        141,
+    ]);
+    assert_eq!(
+        stated, expected,
+        "wiki/reference/cli.md's exit-code bullets must equal the exit-code constants (plus 141 for broken pipe)"
     );
 }

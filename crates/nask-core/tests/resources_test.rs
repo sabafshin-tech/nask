@@ -1372,6 +1372,106 @@ fn resource_listing_template_names_match_the_builtin_registries() {
 }
 
 #[test]
+fn resource_listing_template_uris_match_the_side_scoped_families() {
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-template-listing-uri-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let vault = nask_core::vault::Vault::init(&dir, "TEST").expect("vault init");
+    let listing = resources::resource_listing(&vault).expect("listing");
+    let page_end = 1 + nask_core::guide::PAGES.len();
+    let template_entries = &listing[page_end..];
+
+    let mut expected: Vec<(String, String)> = Vec::new();
+    for (side_names, side_segment, label) in [
+        (
+            nask_core::template::builtin_doc_template_names(),
+            "docs",
+            "Doc template",
+        ),
+        (
+            nask_core::template::builtin_issue_template_names(),
+            "issues",
+            "Issue template",
+        ),
+    ] {
+        let mut names: Vec<String> = side_names.into_iter().map(ToString::to_string).collect();
+        names.sort();
+        for name in names {
+            expected.push((
+                format!("nask://template/{side_segment}/{name}"),
+                format!("{label}: {name}"),
+            ));
+        }
+    }
+
+    let actual: Vec<(String, String)> = template_entries
+        .iter()
+        .map(|entry| (entry.uri.clone(), entry.name.clone()))
+        .collect();
+    assert_eq!(
+        actual, expected,
+        "template listing entries must be the built-in registries' side-scoped URI and name pairs, docs sorted then issues sorted"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn resource_listing_template_metadata_matches_the_side_scoped_shapes() {
+    let dir = nask_core::test_support::scratch_path(format!(
+        "nask-template-listing-meta-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let vault = nask_core::vault::Vault::init(&dir, "TEST").expect("vault init");
+    let listing = resources::resource_listing(&vault).expect("listing");
+    let page_end = 1 + nask_core::guide::PAGES.len();
+    let template_entries = &listing[page_end..];
+
+    let mut checked = 0usize;
+    for (side_names, side_segment, label, description) in [
+        (
+            nask_core::template::builtin_doc_template_names(),
+            "docs",
+            "Doc template",
+            "A built-in or user doc-side template, rendered with an empty context.",
+        ),
+        (
+            nask_core::template::builtin_issue_template_names(),
+            "issues",
+            "Issue template",
+            "A built-in or user issue-side template, rendered with an empty context.",
+        ),
+    ] {
+        for name in side_names {
+            let uri = format!("nask://template/{side_segment}/{name}");
+            let entry = template_entries
+                .iter()
+                .find(|entry| entry.uri == uri)
+                .unwrap_or_else(|| panic!("{uri} is listed"));
+            assert_eq!(
+                entry.name,
+                format!("{label}: {name}"),
+                "{uri} name carries the side label"
+            );
+            assert_eq!(entry.title, entry.name, "{uri} title equals its name");
+            assert_eq!(entry.description, description, "{uri} description");
+            assert_eq!(entry.mime_type, "text/markdown", "{uri} mime type");
+            assert!(entry.audience.is_none(), "{uri} has no audience");
+            assert!(entry.order_key.is_none(), "{uri} has no order key");
+            checked += 1;
+        }
+    }
+    assert_eq!(
+        template_entries.len(),
+        checked,
+        "every template listing entry is a built-in template on its side"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn resource_listing_page_entries_match_the_page_registry() {
     let dir =
         nask_core::test_support::scratch_path(format!("nask-page-listing-{}", std::process::id()));

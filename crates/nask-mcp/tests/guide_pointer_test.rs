@@ -10,6 +10,7 @@
     reason = "tests exercise failure paths and expect freely"
 )]
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -193,5 +194,161 @@ fn collect_enum_names(value: &serde_json::Value, out: &mut Vec<String>) {
             }
         }
         _ => {}
+    }
+}
+
+#[test]
+fn issue_template_examples_in_mcp_descriptors_name_registered_templates() {
+    let tools = nask_mcp::NaskServer::tool_router().list_all();
+    let doc_builtin: BTreeSet<String> = nask_core::template::builtin_doc_template_names()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let issue_builtin: BTreeSet<String> = nask_core::template::builtin_issue_template_names()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let expected_list: Vec<String> = nask_core::template::builtin_issue_template_names()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let mut listed_descriptors = 0usize;
+    let mut example_uris = 0usize;
+    for tool in &tools {
+        let record = serde_json::to_string(&serde_json::to_value(tool).expect("tool serializes"))
+            .expect("record serializes");
+        let mut rest = record.as_str();
+        while let Some(position) = rest.find("Built-in templates: ") {
+            let after = &rest[position + "Built-in templates: ".len()..];
+            let end = after
+                .find([';', ')'])
+                .unwrap_or_else(|| panic!("{}'s built-in template list is terminated", tool.name));
+            let listed: Vec<String> = after[..end]
+                .split(',')
+                .map(|name| name.trim().to_string())
+                .collect();
+            assert_eq!(
+                listed, expected_list,
+                "{} must name exactly the built-in issue templates in registry order",
+                tool.name
+            );
+            listed_descriptors += 1;
+            rest = &after[end..];
+        }
+        for (side, builtin) in [("docs", &doc_builtin), ("issues", &issue_builtin)] {
+            let marker = format!("nask://template/{side}/");
+            let mut rest = record.as_str();
+            while let Some(position) = rest.find(&marker) {
+                let after = &rest[position + marker.len()..];
+                let end = after
+                    .find(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.')))
+                    .unwrap_or(after.len());
+                let name = &after[..end];
+                if !name.is_empty() && builtin.contains(name) {
+                    example_uris += 1;
+                } else if !name.is_empty() && !name.starts_with('{') {
+                    panic!(
+                        "{} advertises template example {marker}{name}, which is not a built-in {side} template",
+                        tool.name
+                    );
+                }
+                if end == 0 {
+                    rest = after.get(1..).unwrap_or("");
+                } else {
+                    rest = &after[end..];
+                }
+            }
+        }
+    }
+    assert!(
+        listed_descriptors > 0,
+        "a live MCP tool descriptor carries the built-in issue template list"
+    );
+    assert!(
+        example_uris > 0,
+        "a live MCP tool descriptor carries a concrete side-scoped template example"
+    );
+}
+
+#[test]
+fn read_tool_description_view_list_equals_readview_all() {
+    let tools = nask_mcp::NaskServer::tool_router().list_all();
+    let read = tools
+        .iter()
+        .find(|tool| tool.name == "read")
+        .expect("the read tool is registered");
+    let description = read.description.as_deref().unwrap_or_default();
+    let start = description
+        .find("by view (")
+        .map(|position| position + "by view (".len())
+        .expect("the read description enumerates the views");
+    let end = description[start..]
+        .find(')')
+        .map(|position| start + position)
+        .expect("the view list is parenthesised");
+    let listed: Vec<String> = description[start..end]
+        .split(',')
+        .map(|view| view.trim().to_string())
+        .collect();
+    let expected: Vec<String> = nask_core::unified::ReadView::ALL
+        .iter()
+        .map(|view| view.wire_name().to_string())
+        .collect();
+    assert_eq!(
+        listed.len(),
+        expected.len(),
+        "the read description lists each view once: {listed:?}"
+    );
+    assert_eq!(
+        listed.iter().cloned().collect::<BTreeSet<_>>(),
+        expected.iter().cloned().collect::<BTreeSet<_>>(),
+        "the read tool description's view list must equal ReadView::ALL"
+    );
+}
+
+#[test]
+fn search_description_field_filters_are_registered_query_dsl_spellings() {
+    let tools = nask_mcp::NaskServer::tool_router().list_all();
+    let search = tools
+        .iter()
+        .find(|tool| tool.name == "search")
+        .expect("the search tool is registered");
+    let description = search.description.as_deref().unwrap_or_default();
+    let start = description
+        .find("field filters (")
+        .map(|position| position + "field filters (".len())
+        .expect("the search description carries the field-filter examples");
+    let end = description[start..]
+        .find(')')
+        .map(|position| start + position)
+        .expect("the field-filter list is parenthesised");
+    let spellings: Vec<String> = description[start..end]
+        .split(',')
+        .map(|item| {
+            item.trim()
+                .strip_suffix(':')
+                .expect("a field-filter example is name:")
+                .to_string()
+        })
+        .collect();
+    assert!(
+        !spellings.is_empty(),
+        "the search description names at least one field filter"
+    );
+    let mut registered: BTreeSet<String> = BTreeSet::new();
+    for &(name, aliases) in nask_core::query::DSL_FIELD_ALIASES {
+        registered.insert(name.to_string());
+        for &alias in aliases {
+            registered.insert(alias.to_string());
+        }
+    }
+    for predicate in &nask_core::oslc::StatePredicate::ALL {
+        registered.insert(predicate.wire_name().to_string());
+    }
+    for spelling in &spellings {
+        assert!(
+            registered.contains(spelling),
+            "the search description names `{spelling}:`, which is not a registered query-DSL spelling"
+        );
     }
 }
