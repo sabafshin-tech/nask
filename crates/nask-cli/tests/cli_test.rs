@@ -28917,7 +28917,7 @@ fn reindex_rebuilds_a_stale_index_and_staleness_hints_name_the_verb() {
         .unwrap();
     let stale_err = String::from_utf8_lossy(&stale.stderr);
     assert!(
-        stale_err.contains("run `nask vault index rebuild` to rebuild"),
+        stale_err.contains("run nask vault index rebuild to rebuild"),
         "{stale_err}"
     );
     assert!(
@@ -32420,7 +32420,7 @@ fn doc_create_path_docs_route_prints_the_route_and_the_collision() {
     let second_out = String::from_utf8_lossy(&second.stdout);
     assert!(
         second_out.contains("route: frontmatter")
-            && second_out.contains("stem `AGENTS`")
+            && second_out.contains("stem AGENTS")
             && second_out.contains("docs/AGENTS.md")
             && second_out.contains("docs/guides/AGENTS.md"),
         "the docs route prints the same ambiguity the wire carries: {second_out}"
