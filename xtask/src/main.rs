@@ -30,7 +30,10 @@ use std::process::ExitCode;
 
 use nask_core::guide::{self, PageSource};
 
+fn sum_pair(a:i32,b:i32)->i32{a+b}
+
 fn main() -> ExitCode {
+    debug_assert_eq!(sum_pair(1, 2), 3);
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("guides") => match args.next().as_deref() {
