@@ -178,7 +178,7 @@ fn real_main() -> anyhow::Result<()> {
                     let path = nask::matched_command_path(&matches);
                     if let Some(tool) = nask::gated_command_tool(&path, &filter) {
                         eprintln!(
-                            "nask: `{}` is disabled by the vault's tools config (tool `{tool}`); \
+                            "nask: {} is disabled by the vault's tools config (tool {tool}); \
                              remove the gate in .nask/nask.yaml to enable it",
                             path.join(" ")
                         );
@@ -666,7 +666,7 @@ fn cmd_config(command: ConfigCommands) -> anyhow::Result<()> {
             let path = config::config_path(&vault);
             if !path.exists() {
                 anyhow::bail!(
-                    "no config file at {} — run `nask init` first",
+                    "no config file at {} — run nask init first",
                     nask_core::graph::vault_relative_path(&vault, &path)
                 );
             }
@@ -1081,7 +1081,7 @@ fn cmd_unified_read(args: &UnifiedReadArgs<'_>) -> anyhow::Result<()> {
         "neighbors" => nask_core::unified::ReadView::Neighbors,
         "path" => nask_core::unified::ReadView::Path,
         other => anyhow::bail!(
-            "unknown read mode `{other}` — valid modes: full, map, slice, markdown, \
+            "unknown read mode {other} — valid modes: full, map, slice, markdown, \
              version, integrity, neighbors, path"
         ),
     };
@@ -1138,7 +1138,7 @@ fn cmd_unified_read(args: &UnifiedReadArgs<'_>) -> anyhow::Result<()> {
         nask_core::unified::ReadViewResult::FileUnchanged(stub) => {
             render_unchanged(&stub);
         }
-        other => anyhow::bail!("unexpected read result for mode `{mode}`: {other:?}"),
+        other => anyhow::bail!("unexpected read result for mode {mode}: {other:?}"),
     }
     Ok(())
 }
@@ -1817,7 +1817,7 @@ fn parse_edit_batch_op(
     let kind = object
         .get("kind")
         .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| anyhow::anyhow!("edit batch element {index} needs a string `kind`"))?;
+        .ok_or_else(|| anyhow::anyhow!("edit batch element {index} needs a string kind"))?;
     let kind = match kind {
         "insert" => nask_core::unified::UnifiedEditKind::Insert,
         "update" => nask_core::unified::UnifiedEditKind::Update,
@@ -2663,8 +2663,8 @@ fn cmd_comment_show(id: &str, comment_id: &str, family: CommentFamily) -> anyhow
     match family {
         CommentFamily::Doc => anyhow::ensure!(
             kind == nask_core::target::TargetKind::ImportedDoc || registered,
-            "`doc comment show` serves doc targets; `{id}` resolves to {kind:?} — \
-             use `issue comment show` for issues"
+            "doc comment show serves doc targets; {id} resolves to {kind:?} — \
+             use issue comment show for issues"
         ),
         CommentFamily::Issue => anyhow::ensure!(
             matches!(
@@ -2672,8 +2672,8 @@ fn cmd_comment_show(id: &str, comment_id: &str, family: CommentFamily) -> anyhow
                 nask_core::target::TargetKind::LiveIssue
                     | nask_core::target::TargetKind::ArchivedIssue
             ),
-            "`issue comment show` serves issue targets; `{id}` resolves to {kind:?} — \
-             use `doc comment show` for docs"
+            "issue comment show serves issue targets; {id} resolves to {kind:?} — \
+             use doc comment show for docs"
         ),
     }
     let result = nask_core::unified::comments(
@@ -3003,17 +3003,17 @@ fn import_detail(added: &[String], sections_added: &[String]) -> String {
 fn print_stem_collision(collision: &doc::StemCollision) {
     match &collision.bare_spelling {
         doc::BareSpelling::Ambiguous => println!(
-            "  stem `{}` is now ambiguous: the bare name resolves nothing",
+            "  stem {} is now ambiguous: the bare name resolves nothing",
             collision.stem
         ),
         doc::BareSpelling::ResolvesCitation(id) => println!(
-            "  stem `{}` is shared: the bare name resolves the citation `{id}`",
+            "  stem {} is shared: the bare name resolves the citation {id}",
             collision.stem
         ),
     }
     for candidate in &collision.candidates {
         println!(
-            "  - {} `{}` — spell it `{}`",
+            "  - {} {} — spell it {}",
             match candidate.class {
                 doc::StemCandidateClass::DocsTreeDoc => "docs-tree document",
                 doc::StemCandidateClass::RegisterKey => "register entry",
@@ -4537,7 +4537,7 @@ fn cmd_query(params: &QueryParams<'_>) -> anyhow::Result<()> {
         let report = index::rebuild_per_policy(&vault, auto)?;
         if !auto && index::needs_rebuild(&vault) && index::Index::open(&vault)?.is_some() {
             eprintln!(
-                "index: stale (auto-indexing is off; run `nask vault index rebuild` to rebuild)"
+                "index: stale (auto-indexing is off; run nask vault index rebuild to rebuild)"
             );
         }
         if !report.skipped.is_empty() {
@@ -5249,7 +5249,7 @@ fn warn_lint_findings(vault: &Vault, path: &Path) {
     }
     if bounded.truncated {
         eprintln!(
-            "warning: {} more finding(s) omitted — run `nask vault validate` for the full report",
+            "warning: {} more finding(s) omitted — run nask vault validate for the full report",
             bounded.count - bounded.warnings.len()
         );
     }
@@ -5468,7 +5468,7 @@ fn print_doc_list(vault: &Vault, doc_type: Option<&str>) -> anyhow::Result<()> {
 
 /// Render the unimported-doc table: ephemeral id, title, path, reason.
 fn print_unimported_table(vault: &Vault, unimported: &[doc::UnimportedDoc]) {
-    println!("Unimported (not nask docs yet; `nask doc import` converts them):");
+    println!("Unimported (not nask docs yet; nask doc import converts them):");
     let headers = ["ID", "TITLE", "PATH", "REASON"];
     let rows: Vec<[String; 4]> = unimported
         .iter()
@@ -5572,7 +5572,7 @@ fn vault_from_cwd() -> anyhow::Result<Vault> {
     let cwd = std::env::current_dir()?;
     // NASK_VAULT pins the vault before cwd-walk discovery (CI-friendly).
     Vault::discover_with_env(&cwd).map_err(|error| match error {
-        VaultError::NotFound => anyhow::anyhow!("no nask vault found — run `nask init` first"),
+        VaultError::NotFound => anyhow::anyhow!("no nask vault found — run nask init first"),
         other => anyhow::anyhow!("{other}"),
     })
 }
@@ -6490,7 +6490,7 @@ fn cmd_issue_subtask(command: SubtaskCommands) -> anyhow::Result<()> {
                     }
                 }
                 None => println!(
-                    "{}: no subtasks (issue has no `## Subtasks` section)",
+                    "{}: no subtasks (issue has no ## Subtasks section)",
                     issue.id
                 ),
             }
