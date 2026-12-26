@@ -39,7 +39,7 @@ use crate::vault::Vault;
 
 const FRONTMATTER_RESERVED_SUGGESTION: &str = "choose an unreserved field name (id/type/title and the auto fields are managed); ids are tool-generated";
 
-/// One folded element operation of a unified edit batch. Internally tagged ("op": <name>); variant structs are the wire shapes the golden schema freezes. Adding a family's ops means adding variants HERE plus their executor arm in the unified seam — never a second tool.
+/// One element operation of a unified edit batch, internally tagged ("op": <name>).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[expect(
     clippy::doc_markdown,
@@ -103,7 +103,7 @@ pub enum ElementOp {
     DetailsRemove(DetailsRemoveOp),
     /// Append a ## Related entry to the batch target's body — a doc OR an issue. The related-target trio grammar (exactly one of issue / doc / uri) is enforced at one constructor site.
     RelatedAdd(RelatedAddOp),
-    /// Remove every ## Related entry of the given kind matching the trio target from the batch target's body (doc or issue). An entry is its list item: a matched item's whole line is removed — every link the item carries and any trailing annotation go with it, so a multi-link or annotated item is never left mangled.
+    /// Remove every ## Related entry of the given kind matching the trio target from the batch target's body (doc or issue). An entry is its list item: the whole line is removed, including every link and trailing annotation on it.
     RelatedRemove(RelatedRemoveOp),
     /// Add a supersedes edge to the batch target's frontmatter and keep the target's inverse superseded_by in sync (two entities written — the op runs ALONE in its batch).
     SupersedesAdd(SupersedesAddOp),
@@ -128,7 +128,7 @@ pub enum ElementOp {
     /// owns the write.
     #[serde(skip_serializing, skip_deserializing)]
     CommentUpdate(CommentUpdateOp),
-    /// Insert line(s) after (or, with before, before) a target line of the batch target's text — doc or issue. The address is resolved tolerantly against a fresh snapshot, so the op runs ALONE in its batch.
+    /// Insert line(s) after (or before, with before: true) a target line of the batch target's text (doc or issue). The address is resolved tolerantly against a fresh snapshot; runs alone in its batch.
     LineInsert(LineInsertOp),
     /// Replace the full content of a target line (doc or issue). Runs ALONE like line_insert.
     LineReplace(LineReplaceOp),
@@ -187,7 +187,7 @@ pub struct CategorySetOp {
 pub struct LinkAddOp {
     /// Link label (single line, no brackets).
     pub label: String,
-    /// Link destination: an http(s):// URL or a path that resolves to an existing doc — a vault-root-relative path like docs/foo.md, or the canonical source-relative form (./foo.md, ../family/foo.md). The written link uses the canonical source-relative form; self-links are rejected.
+    /// Link destination: an http(s):// URL or a path resolving to an existing doc (vault-root-relative or source-relative). The written link uses the canonical source-relative form; self-links are rejected.
     pub uri: String,
     /// Add to the ## Related section instead (created at the end of the doc when missing); mutually exclusive with path.
     #[serde(default)]
@@ -288,7 +288,7 @@ pub struct WikilinkRemoveOp {
 pub struct SectionAddOp {
     /// Section content: must contain a heading; the level of its first heading is normalized to the derived level.
     pub content: String,
-    /// Where to insert: after the section named by path (default; errors when the path resolves to nothing) or end of the document. At end the section is a sibling of the last H2+ content section (level matches it; falls back to level 2 with no H2+ section) and lands before the managed History/Comments tail.
+    /// Where to insert: after the section named by path (default; errors when the path resolves to nothing) or end of the document (a sibling of the last H2+ content section, matching its level or level 2 when none exists, before the managed History/Comments tail).
     #[serde(default)]
     pub position: Option<String>,
     /// Heading path segments of the section to insert after (required with after; errors when the path resolves to nothing).
@@ -389,7 +389,7 @@ pub struct CodeblockAddOp {
     pub lang: Option<String>,
     /// Block content (free text; may be empty).
     pub content: String,
-    /// Root-anchored heading path of the section to receive the block: the block lands at the end of that section, clamped against the managed History/Comments tail. Omit to keep the document-end / index behaviors. Mutually exclusive with index.
+    /// Root-anchored heading path of the section to receive the block: the block lands at that section's end, clamped before the managed History/Comments tail. Mutually exclusive with index; omitted keeps index/document-end placement.
     #[serde(default)]
     pub path: Vec<String>,
 }

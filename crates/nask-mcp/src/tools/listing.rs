@@ -190,7 +190,7 @@ pub enum ListKind {
     Doc,
     /// List issues under issues/.
     Issue,
-    /// List the ready issues: the derived subset with no open blockers — a blocked_by target that resolves (live or closed-archived) to a non-closed issue. Readiness is derived at read time; closed, deleted, and unresolvable targets never block, and the issue-side filters compose.
+    /// List the ready issues: the derived subset with no open blockers (a blocked_by target resolving to a non-closed issue; closed, deleted, and unresolvable targets never block). Derived at read time; issue-side filters compose.
     Ready,
 }
 

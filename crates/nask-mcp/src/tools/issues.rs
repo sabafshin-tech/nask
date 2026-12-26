@@ -491,21 +491,17 @@ pub struct IssueCreateArgs {
     /// Optional body for the ## Description section.
     #[serde(default)]
     pub body: Option<String>,
-    /// Optional bundled issue template (Built-in templates: task, bug, feature, sub-issue, epic, chore, qa-review, security-review; served at nask://template/issues/{name}, guide at nask://guide/issues) or a user override in .nask/templates/issues/; mutually exclusive with body. template selects the body only and is independent of issue_type: a template named after a declared type infers that type when issue_type is omitted (template: "epic" creates type epic); an explicit issue_type overrides the inferred type while the template still renders; a template not named after a declared type leaves the type at the vault default. Omitting template leaves the body empty unless body is given (issue_type: "epic" alone creates a bare epic; add template: "epic" for a filled typed body). Unknown names error loudly.
+    /// Optional bundled issue template (Built-in templates: task, bug, feature, sub-issue, epic, chore, qa-review, security-review; served at nask://template/issues/{name}, guide at nask://guide/issues) or a user override in .nask/templates/issues/; mutually exclusive with body. Selects the body only, independent of issue_type: a template named after a declared type infers that type when issue_type is omitted; an explicit issue_type overrides the inferred type while the template still renders; any other name keeps the vault default type. Omitting it leaves the body empty unless body is given. Unknown names error loudly.
     #[serde(default)]
     #[expect(
         clippy::doc_markdown,
         reason = "model-facing schema text is plain prose with no markdown backticks"
     )]
     pub template: Option<String>,
-    /// Issue type (one of the vault's configured types:; defaults to the type inferred from the template name when that name is a declared type, else the vault default, task). issue_type sets the type only and does not select a template (doc_create's doc_type selects the template to render; issue_type does not): an explicit value overrides the inferred type while template still renders the body, so issue_type: "epic" alone creates a bare epic and issue_type: "epic" with template: "epic" creates a filled typed body. Unknown types error listing the valid types.
+    /// Issue type (one of the vault's configured types:; default: the type inferred from a template named after a declared type, else the vault default, task). Sets the type only, never the template: an explicit value overrides a template-inferred type while the template still renders. Unknown types error listing the valid types.
     #[serde(default)]
-    #[expect(
-        clippy::doc_markdown,
-        reason = "model-facing schema text is plain prose with no markdown backticks"
-    )]
     pub issue_type: Option<String>,
-    /// Parent issue id (hierarchy link). The parent must exist and must not be a leaf-type issue (a type declared child-only, for example the default sub-issue, whose own parent is required); the vault's issue-type map is described in nask://guide/issues and nask://config/issue-types.
+    /// Parent issue id (hierarchy link). The parent must exist and must not be a leaf-type issue (a type declared child-only requires a parent); see nask://guide/issues and nask://config/issue-types.
     #[serde(default)]
     #[expect(
         clippy::doc_markdown,
@@ -518,21 +514,17 @@ pub struct IssueCreateArgs {
     /// Project name: required when projects: is configured in nask.yaml; must be a known project name.
     #[serde(default)]
     pub project: Option<String>,
-    /// Birth-state priority (High, Medium, Low, or PriorityUnassigned; default: PriorityUnassigned): the issue is born with the value in its frontmatter — no update history entry is written. A value outside the set errors loudly.
+    /// Birth-state priority (High, Medium, Low, or PriorityUnassigned; default PriorityUnassigned), written to frontmatter with no history entry. Values outside the set error loudly.
     #[serde(default)]
     #[expect(
         clippy::doc_markdown,
         reason = "model-facing schema text is plain prose with no markdown backticks"
     )]
     pub priority: Option<Priority>,
-    /// Birth-state labels (a single string or a list, mirroring issue_update's label): the issue is born with them — no update history entries are written. Values are trimmed, must be non-empty, and duplicates collapse.
+    /// Birth-state labels (a single string or a list), written with no history entries. Values are trimmed, must be non-empty, and duplicates collapse.
     #[serde(default, deserialize_with = "deserialize_string_or_vec")]
-    #[expect(
-        clippy::doc_markdown,
-        reason = "model-facing schema text is plain prose with no markdown backticks"
-    )]
     pub label: Vec<String>,
-    /// Extra frontmatter fields keyed by name (the CLI's repeatable --field KEY=VALUE); values use JSON scalar semantics. Reserved keys (the fixed issue core) are rejected loudly; declared issue_fields: mandatory fields must all be present; undeclared keys pass through.
+    /// Extra frontmatter fields keyed by name (JSON scalar values). Reserved issue-core keys are rejected loudly; declared issue_fields: mandatory fields must all be present; undeclared keys pass through.
     #[serde(default)]
     #[expect(
         clippy::doc_markdown,
@@ -598,7 +590,7 @@ pub struct IssueUpdateArgs {
     // subject `target`; `id` stays canonical on the wire.
     #[serde(alias = "target")]
     pub id: String,
-    /// Expect-version token for the issue's current bytes (the update class is MANDATORY — no internal fresh-version substitution; a supplied token is compared against the current bytes and a stale one is rejected with the current token). The wire field is OPTIONAL so an omitted token reaches the typed precondition_required envelope, never a deserialize transport error.
+    /// Expect-version token for the issue's current bytes (mandatory on update, no fresh-version substitution; a stale token rejects with the current token). Optional on the wire so an omission reaches the typed precondition_required envelope, never a deserialize error.
     #[serde(default)]
     #[expect(
         clippy::doc_markdown,
@@ -608,27 +600,27 @@ pub struct IssueUpdateArgs {
     /// New issue type (Jira's "move" pattern): the current status is re-validated against the new type's machine and the change is rejected with the allowed targets when it is not reachable.
     #[serde(default)]
     pub issue_type: Option<String>,
-    /// New status. The valid set and the allowed transitions come from this vault's status machine: the simple default accepts open, in_progress, blocked, and deferred, plus the closed exit; an FSM vault adds review, needs_changes, fix, re_review, and integrate. A transition error lists the allowed targets. See the workflow walk-through in nask://guide/issues and the status keys in nask://config/workflows.
+    /// New status, validated against this vault's status machine: the default accepts open, in_progress, blocked, deferred, and the closed exit; an FSM vault adds review, needs_changes, fix, re_review, and integrate. A transition error lists the allowed targets; see nask://guide/issues and nask://config/workflows.
     #[serde(default)]
     #[expect(
         clippy::doc_markdown,
         reason = "model-facing schema text is plain prose with no markdown backticks"
     )]
     pub status: Option<String>,
-    /// Set or clear the parent issue (hierarchy link): the parent must exist (id aliases resolve to the canonical id, which is stored) and must not be a leaf-type or trashed issue; the edge must not form a cycle. An empty string clears a non-leaf issue's edge (the CLI --parent ""); clearing a leaf-type issue's parent is rejected (leaf types require a parent).
+    /// Set or clear the parent issue (hierarchy link): the parent must exist (aliases resolve to the canonical id) and must not be a leaf-type or trashed issue; no cycles. An empty string clears a non-leaf issue's edge; clearing a leaf-type issue's parent is rejected.
     #[serde(default)]
     pub parent: Option<String>,
-    /// New issue title. The filename slug is regenerated from the new title with the create path's rules (lowercase ASCII alphanumerics and hyphens, truncated; a collision within the status directory gets a -2, -3, … suffix) and the file moves to the new slug within its status directory, so a SLUG-MISMATCH finding left by a hand-edited title clears. A slug pinned at create time (slug) does not persist across a retitle — the regenerated slug replaces it.
+    /// New issue title; the filename slug is regenerated with the create rules (lowercase ASCII alphanumerics and hyphens, truncated; collisions get a -2, -3 suffix) and the file moves within its status directory, clearing a SLUG-MISMATCH finding. A slug pinned at create does not persist across a retitle.
     #[serde(default)]
     pub title: Option<String>,
-    /// Replace the whole ## Description content container with this content: a leading ## Description heading is normalized away and empty clears the container; every sibling section inside the container (for example ## Context or ## Subtasks) is destroyed. Frontmatter, ## History, and ## Comments are the only protected regions. Refused unless allow_replace is true. Requires a version token.
+    /// Replace the whole ## Description container: a leading ## Description heading is normalized away and empty clears it; sibling sections inside it are destroyed. Frontmatter, ## History, and ## Comments are the only protected regions. Refused unless allow_replace is true; requires a version token.
     #[serde(default)]
     #[expect(
         clippy::doc_markdown,
         reason = "model-facing schema text is plain prose with no markdown backticks"
     )]
     pub body: Option<String>,
-    /// Confirm the wholesale replacement: body replaces the whole ## Description content container and destroys every sibling section inside it; without this opt-in the write is refused. force bypasses the close guard-rail only — a separate axis.
+    /// Confirm the wholesale body replacement (required for body): without this opt-in the write is refused. force bypasses the close guard-rail only, a separate axis.
     #[serde(default)]
     pub allow_replace: Option<bool>,
     /// New priority (High, Medium, Low, or PriorityUnassigned).
@@ -653,10 +645,10 @@ pub struct IssueUpdateArgs {
     /// Bypass the close guard-rail: allow closing with unchecked ## Subtasks items (mirrors issue update --force).
     #[serde(default)]
     pub force: Option<bool>,
-    /// Toggle one ## Subtasks checklist item: {"op": "subtask", "index": <1-based>, "done": <bool, default true>, "reason": "..."}. Applies inside this update's versioned write, before a same-call close. The op carries no item text: the checklist item is seeded by the issue template (or the body), and index 1 on a section-less issue creates an empty item.
+    /// Toggle one ## Subtasks checklist item: {"op": "subtask", "index": <1-based>, "done": <bool, default true>, "reason": "..."}. Applies inside this update's versioned write, before a same-call close. The op carries no item text (items are seeded by the template or body); index 1 on a section-less issue creates an empty item.
     #[serde(default)]
     pub subtask: Option<SubtaskOp>,
-    /// Extra frontmatter fields keyed by name (the CLI's repeatable --field KEY=VALUE); values use JSON scalar semantics. Reserved keys are rejected loudly; declared issue_fields: mandatory fields must all be present after the update; undeclared keys pass through.
+    /// Extra frontmatter fields keyed by name (JSON scalar values). Reserved keys are rejected loudly; declared issue_fields: mandatory fields must all be present after the update; undeclared keys pass through.
     #[serde(default)]
     #[expect(
         clippy::doc_markdown,

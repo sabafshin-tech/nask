@@ -2,13 +2,13 @@
   "stage": "unified_surface_fold",
   "signals": {
     "bill_bytes": {
-      "measured": 82416.0,
+      "measured": 75882.0,
       "expected_min": 71835.0,
       "expected_max": 145393.0,
       "expected_note": "final band 71835-145393 B: floor = the final measured bill, cap = the agreed ceiling. The corpus-ratio band (129,238-145,393 B of the 161547 B pre-fold reference) bracketed a larger surface; the outputSchema drop + the description diet brought the bill below the old floor. Final headroom 73,558 B."
     },
     "tokens_est_ceiled": {
-      "measured": 20604.0,
+      "measured": 18971.0,
       "expected_min": null,
       "expected_max": null,
       "expected_note": "labeled approximation ceil(bytes/4); bytes authoritative"
@@ -650,7 +650,7 @@
     "static_count": 30,
     "template_count": 56,
     "listing_bytes": 8462,
-    "served_total_bytes": 407786,
+    "served_total_bytes": 419024,
     "entries": [
       {
         "uri": "nask://schema",
@@ -674,7 +674,7 @@
         "uri": "nask://guide/getting-started",
         "name": "Getting started",
         "description_bytes": 96,
-        "served_bytes": 3652
+        "served_bytes": 3623
       },
       {
         "uri": "nask://guide/issues",
@@ -692,7 +692,7 @@
         "uri": "nask://guide/editing",
         "name": "Editing: batches, line surgery, and tokens",
         "description_bytes": 80,
-        "served_bytes": 15070
+        "served_bytes": 16241
       },
       {
         "uri": "nask://guide/links",
@@ -704,7 +704,7 @@
         "uri": "nask://guide/search",
         "name": "Search and listing",
         "description_bytes": 75,
-        "served_bytes": 3349
+        "served_bytes": 4651
       },
       {
         "uri": "nask://guide/validation",
@@ -740,19 +740,19 @@
         "uri": "nask://reference/op",
         "name": "Unified edit — element-op reference",
         "description_bytes": 126,
-        "served_bytes": 19434
+        "served_bytes": 21827
       },
       {
         "uri": "nask://reference/read",
         "name": "The read surface: views and parameters",
         "description_bytes": 83,
-        "served_bytes": 9734
+        "served_bytes": 10816
       },
       {
         "uri": "nask://reference/query-dsl",
         "name": "Query DSL reference",
         "description_bytes": 107,
-        "served_bytes": 7491
+        "served_bytes": 7812
       },
       {
         "uri": "nask://reference/doc-types",
@@ -764,7 +764,7 @@
         "uri": "nask://reference/cli",
         "name": "CLI command index",
         "description_bytes": 67,
-        "served_bytes": 3212
+        "served_bytes": 8212
       },
       {
         "uri": "nask://reference/lint",
@@ -830,7 +830,7 @@
         "uri": "nask://config/environment",
         "name": "Environment overrides",
         "description_bytes": 139,
-        "served_bytes": 7510
+        "served_bytes": 7508
       },
       {
         "uri": "nask://template/docs/adr",

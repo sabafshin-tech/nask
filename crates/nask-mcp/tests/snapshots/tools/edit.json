@@ -20,13 +20,13 @@
           },
           {
             "$ref": "#/$defs/SearchReplaceArgs",
-            "description": "The prose-level search_replace fast-follow: {\"op\": \"search_replace\", \"anchor\", \"content\"} — replace a UNIQUE anchor (exact-first, then the whitespace/similarity tolerant tier) with content, atomically, through the versioned snapshot. Must run ALONE in its batch."
+            "description": "A search_replace op: replace a unique anchor (exact-first, then a tolerant whitespace/similarity match) with content, atomically, through the versioned snapshot. Must run alone in its batch."
           }
         ],
-        "description": "One operation of the unified edit tool: EITHER a typed element operation tagged with its \"op\" discriminator OR a coordinate splice over snapshot lines/sections. Splice objects accept only the keys kind, range, section, and text; a present op key wins and routes the object by its op name — an element op, or the search_replace op — and callout_add requires its kind payload field."
+        "description": "One operation: a typed element operation tagged by its op key or a coordinate splice over snapshot lines/sections. Splices accept only kind, range, section, and text; an op key wins and routes by op name (element or search_replace); callout_add requires its kind payload field."
       },
       "ElementOp": {
-        "description": "One folded element operation of a unified edit batch. Internally tagged (\"op\": <name>); variant structs are the wire shapes the golden schema freezes. Adding a family's ops means adding variants HERE plus their executor arm in the unified seam — never a second tool.",
+        "description": "One element operation of a unified edit batch, internally tagged (\"op\": <name>).",
         "oneOf": [
           {
             "additionalProperties": false,
@@ -146,7 +146,7 @@
                 ]
               },
               "uri": {
-                "description": "Link destination: an http(s):// URL or a path that resolves to an existing doc — a vault-root-relative path like docs/foo.md, or the canonical source-relative form (./foo.md, ../family/foo.md). The written link uses the canonical source-relative form; self-links are rejected.",
+                "description": "Link destination: an http(s):// URL or a path resolving to an existing doc (vault-root-relative or source-relative). The written link uses the canonical source-relative form; self-links are rejected.",
                 "type": "string"
               }
             },
@@ -362,7 +362,7 @@
               },
               "position": {
                 "default": null,
-                "description": "Where to insert: after the section named by path (default; errors when the path resolves to nothing) or end of the document. At end the section is a sibling of the last H2+ content section (level matches it; falls back to level 2 with no H2+ section) and lands before the managed History/Comments tail.",
+                "description": "Where to insert: after the section named by path (default; errors when the path resolves to nothing) or end of the document (a sibling of the last H2+ content section, matching its level or level 2 when none exists, before the managed History/Comments tail).",
                 "type": [
                   "string",
                   "null"
@@ -591,7 +591,7 @@
               },
               "path": {
                 "default": [],
-                "description": "Root-anchored heading path of the section to receive the block: the block lands at the end of that section, clamped against the managed History/Comments tail. Omit to keep the document-end / index behaviors. Mutually exclusive with index.",
+                "description": "Root-anchored heading path of the section to receive the block: the block lands at that section's end, clamped before the managed History/Comments tail. Mutually exclusive with index; omitted keeps index/document-end placement.",
                 "items": {
                   "type": "string"
                 },
@@ -802,7 +802,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Remove every ## Related entry of the given kind matching the trio target from the batch target's body (doc or issue). An entry is its list item: a matched item's whole line is removed — every link the item carries and any trailing annotation go with it, so a multi-link or annotated item is never left mangled.",
+            "description": "Remove every ## Related entry of the given kind matching the trio target from the batch target's body (doc or issue). An entry is its list item: the whole line is removed, including every link and trailing annotation on it.",
             "properties": {
               "doc": {
                 "default": null,
@@ -916,7 +916,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Insert line(s) after (or, with before, before) a target line of the batch target's text — doc or issue. The address is resolved tolerantly against a fresh snapshot, so the op runs ALONE in its batch.",
+            "description": "Insert line(s) after (or before, with before: true) a target line of the batch target's text (doc or issue). The address is resolved tolerantly against a fresh snapshot; runs alone in its batch.",
             "properties": {
               "anchor": {
                 "default": null,
@@ -1029,7 +1029,7 @@
       },
       "SearchReplaceArgs": {
         "additionalProperties": false,
-        "description": "Payload of the search_replace op: the prose fast-follow edit. anchor is the unique string to find (a non-unique or missing anchor is a loud per-op rejection with closest-line suggestions); content replaces the unique matched line, preserving every protected-range guard and returning the full verification report. anchor_only with no expect_version makes the live unique anchor the only freshness carrier — the call knowingly gives up whole-file freshness (a semantic-dependency risk, never a data-loss risk: only the matched region is replaced). A SUPPLIED expect_version is still enforced, and an ambiguous or missing anchor still rejects loudly. Only the token-bound default applies without it. dry_run: true rejects loudly with the op-0 rejection envelope carrying the target's current version.",
+        "description": "Payload of the search_replace op. anchor is the unique string to find (non-unique or missing is a loud per-op rejection with closest-line suggestions); content replaces the matched line, preserving protected-range guards and returning the verification report. anchor_only with no expect_version makes the live unique anchor the sole freshness carrier (only the matched region is replaced); a supplied expect_version is still enforced and an ambiguous or missing anchor still rejects; otherwise the token-bound default applies. dry_run rejects with the op-0 rejection envelope carrying the target's current version.",
         "properties": {
           "anchor": {
             "description": "The unique anchor string to find and replace.",
@@ -1065,7 +1065,7 @@
         "properties": {
           "kind": {
             "default": "update",
-            "description": "Operation kind: insert | update | replace | delete (default update). update preserves the selected range's line termination (following lines keep their numbers); replace writes the payload exactly as supplied, so a payload that drops or adds the range's trailing newline changes the following line structure (the result carries an advisory naming the class and the real shift). A payload that would merge a following heading into its last line (a section or byte range whose trailing separator is not re-supplied) is refused as a structural error naming the separator contract.",
+            "description": "Operation kind: insert | update | replace | delete (default update). update preserves the selected range's line termination (following lines keep their numbers); replace writes the payload exactly as supplied, so trailing-newline changes shift following lines (advisory names the class and real shift). A payload that would merge a following heading into its last line is refused as a structural error naming the separator contract.",
             "type": "string"
           },
           "range": {
@@ -1115,12 +1115,12 @@
     "properties": {
       "dry_run": {
         "default": false,
-        "description": "Validate and report without writing anything. A changed batch returns the post-prepare candidate text and the same artifact delta warnings as apply (under conformance.writes: block a newly introduced finding refuses the simulation as it refuses the write), under the pre-edit snapshot token. The delegated ops (category_set, the supersedes and deps pairs, the line trio) are not simulated — each emits one structured NOT-SIMULATED warning, its elements report keeps changed: false with no details note, and no ops verdict is synthesised; search_replace rejects dry_run loudly with the op-0 rejection envelope carrying the target's current version.",
+        "description": "Validate and report without writing anything. A changed batch returns the post-prepare candidate text and the same artifact delta warnings as apply (conformance.writes: block refuses newly introduced findings), under the pre-edit snapshot token. Delegated ops (category_set, supersedes and deps pairs, line trio) are not simulated: one NOT-SIMULATED warning each, elements report changed: false with no details note, no ops verdict; search_replace rejects dry_run with the op-0 rejection envelope carrying the current version.",
         "type": "boolean"
       },
       "expect_version": {
         "default": null,
-        "description": "Expect-version token for the target's current bytes: the write boundary compares it against the current content, and a stale token rejects the whole batch with per-op verdicts carrying expected and current tokens. Any surface that serves the token works; read before editing is guidance, not a gate. Optional on the append/insert operations (without a token the write proceeds safely on its own; a supplied token is still enforced) and required on the guarded operations — an absent token where the operation requires one is the typed precondition_required outcome, never a transport error.",
+        "description": "Expect-version token for the target's current bytes: a stale token rejects the whole batch with per-op verdicts carrying expected and current tokens. Any surface that serves the token works. Optional on append/insert ops (a supplied token is still enforced) and required on guarded ops; an absent required token is the typed precondition_required outcome, never a transport error.",
         "type": [
           "string",
           "null"
@@ -1133,18 +1133,18 @@
       },
       "include_text": {
         "default": false,
-        "description": "Response text policy: the resulting document is OMITTED from a successful result by default (text_omitted: true reports the omission) — the version token and per-op verdicts suffice, and a re-read on demand is one read call (a compacted caller can recover the text with read {refresh: true}). include_text: true echoes the full resulting document in the result's text field.",
+        "description": "Response text policy: include_text: true echoes the full resulting document in the result's text field; by default the document is omitted, with text_omitted: true reporting the omission.",
         "type": "boolean"
       },
       "operations": {
-        "description": "The operations, in caller order. One vocabulary per batch — a batch cannot mix coordinate splices and typed element ops. Typed element ops ({\"op\": \"<name>\", ...}) run on the target entity through one constructor; per-op validation rules and defaults are served at the nask://reference/op resource. Solo ops: category_set, supersedes_add, supersedes_remove, deps_add, deps_remove, line_insert, line_replace, line_remove, and search_replace must be the sole op of their batch (each writes outside the ordinary text chain). Under dry_run the simulated batch finalises the candidate and reports the same artifact delta warnings as apply (block mode refuses a newly introduced finding); the delegated ops (category_set, the supersedes and deps pairs, and the line trio) are not simulated — each emits one structured NOT-SIMULATED warning, its elements report keeps changed: false with no details note, and no ops verdict is synthesised; search_replace rejects dry_run loudly with the op-0 rejection envelope carrying the target's current version. Every operation is classified BEFORE anything is written: a rejected batch (stale token, malformed op, rejected input, protected managed content, payload limit) writes ZERO bytes and returns an error whose message is the JSON rejection envelope {applied: false, error, ops: [{op, kind, ok, reason?, suggestion?}], version?} — one verdict per input operation in input order, each failure with its reason and a recovery suggestion, plus the target's pre-edit snapshot version whenever a snapshot exists. Each element is converted per op: a malformed operation is named by its batch index, its op token, the offending field, and the expected shape — e.g. frontmatter_set: unknown field bogus, expected one of field, value, string (shape reference: nask://reference/op) — never an opaque untagged-enum message, so a dense batch never needs an op-by-op bisect.",
+        "description": "Operations in caller order. One vocabulary per batch: a batch cannot mix coordinate splices and typed element ops. Solo ops (category_set, supersedes_add, supersedes_remove, deps_add, deps_remove, line_insert, line_replace, line_remove, search_replace) must be the sole op of their batch. Every operation is classified before anything is written: a rejected batch writes ZERO bytes and returns the JSON rejection envelope {applied: false, error, ops: [{op, kind, ok, reason?, suggestion?}], version?}, one verdict per input op in order, with the pre-edit snapshot version when one exists. A malformed op names its batch index, op token, offending field, and expected shape. Per-op rules and defaults: nask://reference/op.",
         "items": {
           "$ref": "#/$defs/EditOpArg"
         },
         "type": "array"
       },
       "target": {
-        "description": "Target reference: doc id/stem/path under docs/, an issue id, or a plain Markdown path under the vault. The resolved entity is the batch's target. On issues: live issues accept the link and wikilink ops, the body-content ops (sections, tables, items, callouts, code blocks, details), the relationships ops (related, supersedes, deps), and the line ops; archived issues keep the relationships and line ops. Comment content is written through the comments tool alone (op: add appends, op: update replaces a body). The dependency pair (deps_add/deps_remove) is issue-to-issue and rejects doc targets. Frontmatter and category stay doc-only; ## Related stays with related_add, ## Subtasks with issue_update's subtask op, and the History/Comments tail stays protected.",
+        "description": "Target reference: doc id/stem/path under docs/, an issue id, or a plain Markdown path under the vault. Live issues accept the link, wikilink, body-content (sections, tables, items, callouts, code blocks, details), relationships (related, supersedes, deps), and line ops; archived issues keep only the relationships and line ops. Frontmatter and category are doc-only; the dependency pair (deps_add/deps_remove) is issue-to-issue and rejects doc targets. Comment content is written through the comments tool alone; ## Related stays with related_add, ## Subtasks with issue_update's subtask op, and the History/Comments tail stays protected.",
         "type": "string"
       }
     },
