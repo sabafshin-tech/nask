@@ -73,7 +73,7 @@ pub use crate::guide::{
 /// workflow order, the prompt-versus-tool rule, close and validation
 /// steps, failure recovery, and token-economy rules; zero tool-inventory
 /// enumeration (the harness already lists the tools).
-/// Serve `.trim()`ed: the content is 1,194 chars (budget 1,200).
+/// Serve `.trim()`ed: the content is 1,192 chars (budget 1,200).
 pub const INSTRUCTIONS: &str = include_str!("../resources/instructions.md");
 
 /// The Codex-safe instructions variant:

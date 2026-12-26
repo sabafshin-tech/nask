@@ -12066,12 +12066,12 @@ async fn validate_reports_strict_block_findings() -> anyhow::Result<()> {
 #[tokio::test]
 async fn instructions_carry_locked_directives_on_initialize_and_discover() -> anyhow::Result<()> {
     let expected = nask_core::resources::INSTRUCTIONS.trim();
-    // 1,194 CHARACTERS (the locked front-door payload inside the
+    // 1,192 CHARACTERS (the locked front-door payload inside the
     // recorded 1,200-char budget; the size pin catches text drift).
     assert_eq!(
         expected.chars().count(),
-        1194,
-        "the locked 1,194-char front-door payload"
+        1192,
+        "the locked 1,192-char front-door payload"
     );
     for fragment in [
         "closes from in_progress only",
@@ -12084,12 +12084,17 @@ async fn instructions_carry_locked_directives_on_initialize_and_discover() -> an
         "Prompts are user-invoked guidance only",
         "refused close names allowed targets",
         "Token economy",
+        "doctor_fix",
     ] {
         assert!(
             expected.contains(fragment),
             "the instructions must carry the directive {fragment:?}:\n{expected}"
         );
     }
+    assert!(
+        !expected.contains("nask vault doctor fix"),
+        "the instructions must not route MCP clients through the CLI:\n{expected}"
+    );
 
     // Initialize era (the default lifecycle handshake).
     let (server_handle, client) =

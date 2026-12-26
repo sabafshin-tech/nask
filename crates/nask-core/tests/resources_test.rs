@@ -380,18 +380,18 @@ fn the_issues_guide_documents_the_close_rules_and_escape_hatch() {
 }
 
 // The system-instruction payloads are task-oriented front doors at the
-// recorded budget: main 1,194 chars (budget 1,200), codex-safe 510 chars
+// recorded budget: main 1,192 chars (budget 1,200), codex-safe 510 chars
 // (budget 512, the harness truncation ceiling). Both are single-paragraph
 // plain prose, zero tool-inventory enumeration.
 #[test]
 fn instructions_are_locked_directives_without_enumeration() {
     let main = resources::INSTRUCTIONS.trim();
     let codex = resources::INSTRUCTIONS_CODEX_SAFE.trim();
-    // Locked payload sizes (1,194 / 510) inside the recorded budgets
+    // Locked payload sizes (1,192 / 510) inside the recorded budgets
     // (1,200 / 512).
-    assert_eq!(main.chars().count(), 1194, "{main}");
+    assert_eq!(main.chars().count(), 1192, "{main}");
     assert_eq!(codex.chars().count(), 510, "{codex}");
-    assert_eq!(main.len(), 1194, "main instructions stay ASCII: {main}");
+    assert_eq!(main.len(), 1192, "main instructions stay ASCII: {main}");
     assert_eq!(
         codex.len(),
         510,
@@ -427,12 +427,19 @@ fn instructions_are_locked_directives_without_enumeration() {
         "refused close names allowed targets",
         "re-read and retry",
         "Token economy",
+        "doctor_fix",
     ] {
         assert!(
             main.contains(fragment),
             "instructions must carry {fragment:?}:\n{main}"
         );
     }
+    // Mirror of the vault_guide guard: the MCP-served payload names the
+    // MCP doctor_fix tool, never the CLI-only command.
+    assert!(
+        !main.contains("nask vault doctor fix"),
+        "instructions must not route MCP clients through the CLI:\n{main}"
+    );
     // The codex-safe variant keeps the same front-door coverage in its
     // compressed form.
     for fragment in [
