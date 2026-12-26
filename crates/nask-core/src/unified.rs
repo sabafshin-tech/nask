@@ -1400,7 +1400,7 @@ pub fn paginate<T>(
 // declaration, never this prose.
 // ---------------------------------------------------------------------------
 
-/// The view of a [read_view] call (the read tool's view parameter). Each value documents the parameters it accepts and the result shape it serves; a parameter that does not apply to the chosen view is rejected loudly, never silently ignored. The values are stable wire identifiers — renames are breaking changes.
+/// The view selector for a read call. The values are stable wire identifiers — renames are breaking changes.
 #[derive(
     Debug,
     Clone,
@@ -1419,26 +1419,26 @@ pub fn paginate<T>(
     reason = "model-facing schema text is plain prose with no markdown backticks"
 )]
 pub enum ReadView {
-    /// The numbered full-document read — the default over any target kind (docs, issues, archived issues, plain Markdown). Numbered lines are capped at 2,000 characters per line and the default read caps at 2,048 lines; range disables the 2,048-line cap only; the 2,000-character per-line cap remains. Accepted parameters: range, all, refresh, map_free.
+    /// The numbered full-document read, the default over every target kind. Lines cap at 2,000 characters and the read at 2,048 lines; range lifts only the line cap. Accepted parameters: range, all, refresh, map_free.
     #[default]
     Full,
     /// The canonical section map only — bounded structure (paths, levels, line ranges, protected markers, link inventories) plus the version token, no body lines. Accepted parameters: none.
     Map,
-    /// The canonical section map plus one targeted slice: a section (by heading path) or a line range, resolved from the map with loud bounds. A slice span is explicit, so the 2,048-line cap does not apply; the 2,000-character per-line cap remains. Accepted parameters: exactly one of section or range, plus all, refresh, and map_free.
+    /// The section map plus one targeted slice by section or line range, resolved from the map with loud bounds. Slice spans lift the 2,048-line cap only; the 2,000-character line cap remains. Accepted parameters: exactly one of section or range, plus all, refresh, map_free.
     Slice,
-    /// The cooked read: the canonical document text — the version preimage (to_markdown() for docs, render_issue for live and archived issues, the raw text for plain Markdown), frontmatter and folds included, for every target kind. No map, no line numbers, no metrics, no byte fields, no caps, no markers. Accepted parameters: none.
+    /// The canonical document text — the version preimage, frontmatter and folds included — for every target kind. No map, line numbers, metrics, byte fields, caps, or markers. Accepted parameters: none.
     Markdown,
     /// The bare version-token fetch: {view, id, version} at constant cost, with no body — live docs and issues, archived ids, and plain Markdown. Metadata-class: never stubs. Accepted parameters: none.
     Version,
     /// Doc or live-issue metadata: identity, type, title, status, every frontmatter field as an ordered key/value list in source order, and (for research-note docs) the category. Accepted parameters: none.
     Meta,
-    /// One section's markdown by heading path (children included) over the target's canonical text. Serves docs, live and archived issues, and plain Markdown. Accepted parameters: section (optional — an empty path reads the whole body).
+    /// One section's markdown by heading path, children included. Serves docs, live and archived issues, and plain Markdown. Accepted parameters: section (optional; an empty path reads the whole body).
     Section,
     /// The first GFM table of a section: header cells plus data rows. Serves docs, live and archived issues, and plain Markdown. Accepted parameters: section (required), rows.
     Table,
     /// The auto ## Table of Contents view — doc targets only (a non-doc target has no auto-TOC subject). Accepted parameters: none.
     Toc,
-    /// The link neighborhood view of one graph node: imported docs (docs-tree documents and files declared in the managed_paths register), live issues, and archived issues; a plain Markdown target is not served by this view. Accepted parameters: none.
+    /// The link neighborhood of one graph node: imported docs (including register entries), live issues, and archived issues; plain Markdown is not served. Accepted parameters: none.
     Links,
     /// The link-integrity report of one file target (docs, issues, plain Markdown; archived records reject). Accepted parameters: none.
     Integrity,
@@ -1446,9 +1446,9 @@ pub enum ReadView {
     Neighbors,
     /// The deterministic shortest typed path between two targets: to names the other endpoint. Accepted parameters: to (required), edge.
     Path,
-    /// The deterministic whole-vault overview: doc-type and issue-status counts, archive/orphan/dangling totals with orphan and dangling previews capped at 10, the top linked clusters capped at 10 with at most 10 members each and truncation flags when a preview or member list was capped, and the link-integrity summary. Whole-vault — target is ignored and every per-doc parameter is rejected loudly. Accepted parameters: none.
+    /// The deterministic whole-vault overview: doc-type and issue-status counts, archive/orphan/dangling totals, linked clusters, and the link-integrity summary; previews, clusters, and cluster members cap at 10 with truncation flags. Target is ignored and every per-doc parameter is rejected loudly. Accepted parameters: none.
     Overview,
-    /// The git commits linked to an issue by commit-message references, resolved from the repository history and bounded by git_links.max_commits (default 5000); the target is an issue id and the payload carries the same id, commit list, and truncated flag the issue-links porcelain serves. Accepted parameters: none.
+    /// The git commits linked to an issue by commit-message references, bounded by git_links.max_commits (default 5000). The target is an issue id. Accepted parameters: none.
     Commits,
 }
 

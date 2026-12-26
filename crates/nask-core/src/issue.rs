@@ -147,7 +147,7 @@ impl FromStr for IssueStatus {
     }
 }
 
-/// The issue's relative-prioritisation value: the named, ordered set (High … PriorityUnassigned). Declaration order is rank order — High is the most urgent and the explicit PriorityUnassigned sentinel ranks lowest. An absent frontmatter value parses as PriorityUnassigned: absence and the sentinel are one state. The set is fixed by the core and mirrored by the vault's issue_fields: declaration.
+/// The issue's relative-prioritisation value: High, Medium, Low, or PriorityUnassigned, in rank order (High most urgent, PriorityUnassigned lowest). Absent parses as PriorityUnassigned; the set is fixed and mirrored by issue_fields.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, schemars::JsonSchema,
 )]
