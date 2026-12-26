@@ -19,6 +19,7 @@
     reason = "tests exercise failure paths and expect freely"
 )]
 
+use std::collections::BTreeSet;
 use std::fs;
 
 use nask_core::doc;
@@ -279,6 +280,82 @@ fn schema_is_draft7_and_covers_the_config_surface() {
     assert_eq!(
         schema["definitions"]["issue-field-spec"]["additionalProperties"],
         false
+    );
+}
+
+#[test]
+fn schema_enum_definitions_match_the_registry_value_sets() {
+    let schema = nask_yaml_json_schema();
+    for key in [
+        "lint.blocks",
+        "conformance.writes",
+        "deps.close_gating",
+        "archive.format",
+        "graph.stale_policy",
+        "tools.preset",
+    ] {
+        let entry = nask_core::config::REGISTRY
+            .iter()
+            .find(|entry| entry.key == key)
+            .unwrap_or_else(|| panic!("the config registry declares {key}"));
+        let values = entry
+            .kind
+            .values()
+            .unwrap_or_else(|| panic!("{key} is a ConfigKind::Enum registry row"));
+        let expected: BTreeSet<&str> = values.iter().copied().collect();
+        assert_eq!(
+            expected.len(),
+            values.len(),
+            "{key}'s registry enum values are unique"
+        );
+        let (block, field) = key
+            .split_once('.')
+            .expect("a key has block and field segments");
+        let node = resolve_ref(&schema, &schema["properties"][block]["properties"][field]);
+        let members = node["enum"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the editor schema declares an enum for {key}"));
+        let actual: BTreeSet<&str> = members
+            .iter()
+            .map(|member| member.as_str().expect("enum members are strings"))
+            .collect();
+        assert_eq!(
+            actual.len(),
+            members.len(),
+            "the editor schema enum for {key} has no duplicate members"
+        );
+        assert_eq!(
+            actual, expected,
+            "the editor schema enum for {key} must equal the ConfigKind::Enum value set"
+        );
+    }
+
+    let severity_entry = nask_core::config::REGISTRY
+        .iter()
+        .find(|entry| entry.key == "conformance.sections")
+        .expect("the config registry declares conformance.sections");
+    let severity_values = severity_entry
+        .kind
+        .values()
+        .expect("conformance.sections is a ConfigKind::Enum registry row");
+    let mut expected_severity: BTreeSet<&str> = severity_values.iter().copied().collect();
+    // `RuleSeverity::parse` accepts `warning` as a legacy alias of `warn`.
+    expected_severity.insert("warning");
+    let severity_members = schema["definitions"]["severity"]["enum"]
+        .as_array()
+        .expect("the editor schema declares the severity enum");
+    let actual_severity: BTreeSet<&str> = severity_members
+        .iter()
+        .map(|member| member.as_str().expect("enum members are strings"))
+        .collect();
+    assert_eq!(
+        actual_severity.len(),
+        severity_members.len(),
+        "the editor schema severity enum has no duplicate members"
+    );
+    assert_eq!(
+        actual_severity, expected_severity,
+        "the editor schema severity enum must equal the registry severity values plus the legacy `warning` alias"
     );
 }
 
