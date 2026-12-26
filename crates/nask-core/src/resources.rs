@@ -19,9 +19,10 @@
 //! instructions.md    the system-instruction payload wired onto
 //!                     InitializeResult.instructions via
 //!                     `ServerConfig::with_instructions` (both protocol
-//!                     eras); directive-shaped, zero tool enumeration
-//! instructions-codex.md  the Codex-safe 494-char variant (fits under
-//!                     the harness's 512-char truncation wholesale)
+//!                     eras); task-oriented front door, budget 1,200 chars,
+//!                     zero tool-inventory enumeration
+//! instructions-codex.md  the Codex-safe variant, budget 512 chars (fits
+//!                     under the harness's 512-char truncation wholesale)
 //! misc/              small fragments written into vaults (the
 //!                     .gitignore sections, the `nask init` config
 //!                     templates `init-config-{full,minimal}.tmpl`,
@@ -68,17 +69,18 @@ pub use crate::guide::{
 /// The system-instruction payload wired
 /// onto `InitializeResult.instructions` via `ServerConfig::with_instructions`
 /// — which reaches BOTH protocol eras (`initialize` and `server/discover`,
-/// whose `from_server_info` copies the field). Directive-shaped content
-/// only: the FSM close wall, template-following, no hand-editing, anchor
-/// uniqueness, validate-after-write, and the long-form guide pointer —
-/// zero tool-name enumeration (the harness already lists the tools).
-/// Serve `.trim()`ed: the content is 661 chars.
+/// whose `from_server_info` copies the field). Task-oriented front door:
+/// workflow order, the prompt-versus-tool rule, close and validation
+/// steps, failure recovery, and token-economy rules; zero tool-inventory
+/// enumeration (the harness already lists the tools).
+/// Serve `.trim()`ed: the content is 1,194 chars (budget 1,200).
 pub const INSTRUCTIONS: &str = include_str!("../resources/instructions.md");
 
 /// The Codex-safe instructions variant:
-/// 494 chars, fits under the ChatGPT/Codex 512-char truncation
-/// wholesale. Embedded so harnesses with hard cutoffs can be wired to
-/// it without re-deriving the text; the wire ships [`INSTRUCTIONS`].
+/// 510 chars (budget 512), fitting under the ChatGPT/Codex 512-char
+/// truncation wholesale. Embedded so harnesses with hard cutoffs can be
+/// wired to it without re-deriving the text; the wire ships
+/// [`INSTRUCTIONS`].
 pub const INSTRUCTIONS_CODEX_SAFE: &str = include_str!("../resources/instructions-codex.md");
 
 /// The `vault_guide` MCP prompt template (`{{ vault_root }}`).
