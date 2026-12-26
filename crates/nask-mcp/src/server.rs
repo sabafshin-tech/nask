@@ -175,12 +175,14 @@ impl ServerHandler for NaskServer {
         )
         .with_server_info(Implementation::new("nask", env!("CARGO_PKG_VERSION")))
         .with_protocol_version(ProtocolVersion::V_2026_07_28)
-        // Directive-shaped instructions, zero tool-name enumeration —
-        // the harness already lists the tools; the field carries the
-        // five workflow directives and the long-form guide pointer. The
-        // text is static (no per-vault templating); the vault root is
-        // one `vault_info` call away. Reaches both protocol eras: the
-        // 2026-07-28 `server/discover` copies the field via
+        // Task-oriented front-door instructions, zero tool-inventory
+        // enumeration — the harness already lists the tools; the field
+        // carries workflow order, the prompt-versus-tool rule, close and
+        // validation steps, failure recovery, and token economy, pointing
+        // at the nask://guide resource for depth. The text is static (no
+        // per-vault templating); the vault root is one `vault_info` call
+        // away. Reaches both protocol eras: the 2026-07-28
+        // `server/discover` copies the field via
         // `DiscoverResult::from_server_info`.
         .with_instructions(nask_core::resources::INSTRUCTIONS.trim())
     }

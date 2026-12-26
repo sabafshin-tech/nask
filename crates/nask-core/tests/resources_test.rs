@@ -141,12 +141,18 @@ fn default_schema_is_valid_yaml_with_doc_types() {
 fn prompt_templates_render_with_context() {
     let adr = resources::render_prompt(
         resources::PROMPT_NEW_ADR,
-        &[("title", "Choose a protocol"), ("status", "proposed")],
+        &[("title", "Choose a protocol"), ("status", "accepted")],
     )
     .unwrap();
     assert!(adr.contains("Choose a protocol"), "{adr}");
-    assert!(adr.contains("\"proposed\""), "{adr}");
+    assert!(adr.contains("\"accepted\""), "{adr}");
     assert!(adr.contains("doc_create"), "{adr}");
+    // doc_create has no status argument: the prompt names the fields map
+    // that overrides the ADR template's proposed default.
+    assert!(
+        adr.contains("fields {\"status\": \"accepted\"}"),
+        "new_adr must tell the caller how the status reaches doc_create: {adr}"
+    );
 
     let triage = resources::render_prompt(
         resources::PROMPT_TRIAGE_ISSUE,
@@ -160,6 +166,21 @@ fn prompt_templates_render_with_context() {
     assert!(triage.contains("NASK-0001"), "{triage}");
     assert!(triage.contains("Broken sync"), "{triage}");
     assert!(triage.contains("currently open"), "{triage}");
+    // The prompt must supply the preflight read and describe what
+    // nask://schema actually serves (doc types plus declared issue_fields
+    // overrides, not the fixed issue core).
+    assert!(
+        triage.contains("Read the issue first with the read tool"),
+        "triage_issue must name the preflight read: {triage}"
+    );
+    assert!(
+        triage.contains("doc-type manifest and any declared issue_fields: overrides are served"),
+        "triage_issue must describe the nask://schema contract: {triage}"
+    );
+    assert!(
+        !triage.contains("issue field contract"),
+        "triage_issue must not point nask://schema at the fixed issue core: {triage}"
+    );
 
     let guide = resources::render_prompt(
         resources::PROMPT_VAULT_GUIDE,
@@ -177,6 +198,18 @@ fn prompt_templates_render_with_context() {
     assert!(guide.contains("nask://template/docs/{name}"), "{guide}");
     assert!(guide.contains("nask://template/issues/{name}"), "{guide}");
     assert!(!guide.contains("{{name}}"), "{guide}");
+    // The prompt is served over MCP: remedy its findings with the MCP
+    // tool, not a CLI-only command, and describe rejections precisely.
+    assert!(guide.contains("`doctor_fix`"), "{guide}");
+    assert!(!guide.contains("nask vault doctor fix"), "{guide}");
+    assert!(
+        guide.contains("Every tool rejection returns"),
+        "vault_guide must describe tool rejections precisely: {guide}"
+    );
+    assert!(
+        !guide.contains("scratch vault"),
+        "vault_guide must not carry test-scaffold wording: {guide}"
+    );
 }
 
 #[test]
@@ -346,16 +379,40 @@ fn the_issues_guide_documents_the_close_rules_and_escape_hatch() {
     }
 }
 
-// The system-instruction payload is directive-shaped — the five workflow
-// directives at the locked sizes, zero tool-name enumeration (the harness
-// already lists the tools).
+// The system-instruction payloads are task-oriented front doors at the
+// recorded budget: main 1,192 chars (budget 1,200), codex-safe 510 chars
+// (budget 512, the harness truncation ceiling). Both are single-paragraph
+// plain prose, zero tool-inventory enumeration.
 #[test]
 fn instructions_are_locked_directives_without_enumeration() {
     let main = resources::INSTRUCTIONS.trim();
     let codex = resources::INSTRUCTIONS_CODEX_SAFE.trim();
-    // The directive payload sizes are locked (661 / 494).
-    assert_eq!(main.chars().count(), 661, "{main}");
-    assert_eq!(codex.chars().count(), 494, "{codex}");
+    // Locked payload sizes (1,192 / 510) inside the recorded budgets
+    // (1,200 / 512).
+    assert_eq!(main.chars().count(), 1192, "{main}");
+    assert_eq!(codex.chars().count(), 510, "{codex}");
+    assert_eq!(main.len(), 1192, "main instructions stay ASCII: {main}");
+    assert_eq!(
+        codex.len(),
+        510,
+        "codex-safe instructions stay ASCII: {codex}"
+    );
+    assert!(
+        main.chars().count() <= 1_200,
+        "main instructions exceed the 1,200-char budget"
+    );
+    assert!(
+        codex.chars().count() <= 512,
+        "codex-safe instructions exceed the 512-char truncation budget"
+    );
+    assert!(
+        !main.contains('\n') && !codex.contains('\n'),
+        "both instruction variants must be a single paragraph with no embedded newlines"
+    );
+    assert!(
+        !main.contains('`') && !codex.contains('`'),
+        "both instruction variants must be plain prose without markdown"
+    );
 
     for fragment in [
         "closes from in_progress only",
@@ -364,20 +421,38 @@ fn instructions_are_locked_directives_without_enumeration() {
         "unique substring",
         "call validate",
         "nask://guide",
+        "Work in order",
+        "Prompts are user-invoked guidance only",
+        "call tools directly",
+        "refused close names allowed targets",
+        "re-read and retry",
+        "Token economy",
+        "doctor_fix",
     ] {
         assert!(
             main.contains(fragment),
             "instructions must carry {fragment:?}:\n{main}"
         );
     }
-    // The codex-safe variant keeps the same directive set (its
-    // close-rule, hand-edit, and validate directives are present; the
-    // doctor recovery and wikilink form compress).
+    // Mirror of the vault_guide guard: the MCP-served payload names the
+    // MCP doctor_fix tool, never the CLI-only command.
+    assert!(
+        !main.contains("nask vault doctor fix"),
+        "instructions must not route MCP clients through the CLI:\n{main}"
+    );
+    // The codex-safe variant keeps the same front-door coverage in its
+    // compressed form.
     for fragment in [
         "closes from in_progress only",
         "follow the template exactly",
         "Never hand-edit frontmatter or links",
         "call validate",
+        "Order: orient, find, read, write, validate",
+        "Prompts give guidance; tools act",
+        "refused close names allowed targets",
+        "Stale token: re-read, retry",
+        "Read map/slice before full",
+        "nask://guide",
     ] {
         assert!(
             codex.contains(fragment),

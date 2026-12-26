@@ -12061,17 +12061,17 @@ async fn validate_reports_strict_block_findings() -> anyhow::Result<()> {
 }
 
 // The system-instruction payload rides BOTH protocol eras
-// and carries the locked directive content — never the tool-name
+// and carries the locked front-door content — never the tool-inventory
 // enumeration the harness already provides.
 #[tokio::test]
 async fn instructions_carry_locked_directives_on_initialize_and_discover() -> anyhow::Result<()> {
     let expected = nask_core::resources::INSTRUCTIONS.trim();
-    // 661 CHARACTERS (the locked directive set; the size pin catches
-    // text drift).
+    // 1,192 CHARACTERS (the locked front-door payload inside the
+    // recorded 1,200-char budget; the size pin catches text drift).
     assert_eq!(
         expected.chars().count(),
-        661,
-        "the locked 661-char directive"
+        1192,
+        "the locked 1,192-char front-door payload"
     );
     for fragment in [
         "closes from in_progress only",
@@ -12080,12 +12080,21 @@ async fn instructions_carry_locked_directives_on_initialize_and_discover() -> an
         "unique substring",
         "call validate",
         "nask://guide",
+        "Work in order",
+        "Prompts are user-invoked guidance only",
+        "refused close names allowed targets",
+        "Token economy",
+        "doctor_fix",
     ] {
         assert!(
             expected.contains(fragment),
             "the instructions must carry the directive {fragment:?}:\n{expected}"
         );
     }
+    assert!(
+        !expected.contains("nask vault doctor fix"),
+        "the instructions must not route MCP clients through the CLI:\n{expected}"
+    );
 
     // Initialize era (the default lifecycle handshake).
     let (server_handle, client) =
@@ -13408,11 +13417,66 @@ async fn prompts_listed_and_gettable() -> anyhow::Result<()> {
     assert!(names.contains(&"triage_issue"), "{names:?}");
     // Every prompt advertises a description.
     assert!(prompts.iter().all(|prompt| prompt.description.is_some()));
+    // Argument contracts: vault_guide takes none, new_adr requires title
+    // with an optional status, triage_issue requires issue_id.
+    let find_prompt = |name: &str| {
+        prompts
+            .iter()
+            .find(|prompt| prompt.name == name)
+            .unwrap_or_else(|| panic!("missing prompt {name}"))
+    };
+    assert!(
+        find_prompt("vault_guide")
+            .arguments
+            .as_ref()
+            .is_none_or(Vec::is_empty),
+        "vault_guide takes no arguments"
+    );
+    let adr_args: Vec<(&str, Option<bool>)> = find_prompt("new_adr")
+        .arguments
+        .as_ref()
+        .expect("new_adr advertises arguments")
+        .iter()
+        .map(|argument| (argument.name.as_str(), argument.required))
+        .collect();
+    assert!(
+        adr_args.contains(&("title", Some(true))),
+        "new_adr title is required: {adr_args:?}"
+    );
+    assert!(
+        adr_args.contains(&("status", Some(false))),
+        "new_adr status is optional: {adr_args:?}"
+    );
+    let triage_args: Vec<(&str, Option<bool>)> = find_prompt("triage_issue")
+        .arguments
+        .as_ref()
+        .expect("triage_issue advertises arguments")
+        .iter()
+        .map(|argument| (argument.name.as_str(), argument.required))
+        .collect();
+    assert!(
+        triage_args.contains(&("issue_id", Some(true))),
+        "triage_issue issue_id is required: {triage_args:?}"
+    );
 
     let guide = client
         .get_prompt(GetPromptRequestParams::new("vault_guide"))
         .await?;
     assert_ne!(guide.messages.len(), 0, "vault_guide must return messages");
+    let guide_text = guide.messages[0]
+        .content
+        .as_text()
+        .expect("vault_guide text message")
+        .text
+        .clone();
+    assert!(
+        guide_text.contains("`doctor_fix`"),
+        "vault_guide names the MCP doctor tool: {guide_text}"
+    );
+    assert!(
+        !guide_text.contains("nask vault doctor fix"),
+        "vault_guide must not route an MCP client through the CLI: {guide_text}"
+    );
 
     let adr = client
         .get_prompt(
@@ -13425,6 +13489,17 @@ async fn prompts_listed_and_gettable() -> anyhow::Result<()> {
             .as_deref()
             .is_some_and(|description| description.contains("Choose a protocol"))
     );
+    assert_eq!(adr.messages.len(), 1, "new_adr returns one message");
+    let adr_text = adr.messages[0]
+        .content
+        .as_text()
+        .expect("new_adr text message")
+        .text
+        .clone();
+    assert!(
+        adr_text.contains("fields {\"status\": \"proposed\"}"),
+        "new_adr wires the default status into doc_create fields: {adr_text}"
+    );
 
     // An empty title is rejected at the protocol level.
     let error = client
@@ -13434,6 +13509,65 @@ async fn prompts_listed_and_gettable() -> anyhow::Result<()> {
         .await
         .expect_err("empty title should error");
     assert!(matches!(error, ServiceError::McpError(_)));
+
+    // triage_issue resolves the issue and returns the preflight read and
+    // the accurate nask://schema description.
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("issue_create")
+                .with_arguments(args(&json!({"title": "Broken sync"}))),
+        )
+        .await?;
+    assert!(
+        !created.is_error.unwrap_or(false),
+        "{}",
+        first_text(&created)
+    );
+    let issue_id = created.structured_content.expect("issue created")["id"]
+        .as_str()
+        .expect("issue id")
+        .to_string();
+    let triage = client
+        .get_prompt(
+            GetPromptRequestParams::new("triage_issue")
+                .with_arguments(args(&json!({"issue_id": issue_id}))),
+        )
+        .await?;
+    assert_eq!(triage.messages.len(), 1, "triage_issue returns one message");
+    assert_eq!(triage.messages[0].role, rmcp::model::Role::User);
+    let triage_text = triage.messages[0]
+        .content
+        .as_text()
+        .expect("triage_issue text message")
+        .text
+        .clone();
+    assert!(triage_text.contains(&issue_id), "{triage_text}");
+    assert!(
+        triage_text.contains("Read the issue first with the read tool"),
+        "triage_issue names the preflight read: {triage_text}"
+    );
+    assert!(
+        triage_text
+            .contains("doc-type manifest and any declared issue_fields: overrides are served"),
+        "triage_issue describes the nask://schema contract: {triage_text}"
+    );
+    assert!(
+        triage
+            .description
+            .as_deref()
+            .is_some_and(|description| description.contains(&issue_id)),
+        "triage_issue description names the issue"
+    );
+
+    // An unknown issue id is rejected at the protocol level.
+    let missing = client
+        .get_prompt(
+            GetPromptRequestParams::new("triage_issue")
+                .with_arguments(args(&json!({"issue_id": "TEST-nope"}))),
+        )
+        .await
+        .expect_err("unknown issue should error");
+    assert!(matches!(missing, ServiceError::McpError(_)));
 
     teardown(server_handle, client).await;
     Ok(())
