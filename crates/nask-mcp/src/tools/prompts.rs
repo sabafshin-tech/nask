@@ -14,7 +14,7 @@ use rmcp::{
 use serde::Deserialize;
 use serde_json::json;
 
-use nask_core::{issue, vault::Vault};
+use nask_core::{issue, vault::Vault, workflow::TypeMachine};
 
 use crate::{NaskServer, list_issues_on_disk};
 
@@ -78,6 +78,43 @@ const FINDING_SEVERITIES: [&str; 5] = [
     "Minor",
     "SeverityUnassigned",
 ];
+
+/// The vault-derived context shared by the type-aware workflow prompts:
+/// the sorted issue type names, the default type, and the project
+/// requirement.
+struct PromptVaultContext {
+    issue_types: String,
+    default_type: String,
+    project_note: String,
+}
+
+impl PromptVaultContext {
+    fn new(machine: &TypeMachine, vault: &Vault) -> Self {
+        Self {
+            issue_types: machine.valid_types().join(", "),
+            default_type: machine.default_type().to_string(),
+            project_note: project_note(vault),
+        }
+    }
+}
+
+/// The resolution of a `plan_work` issue argument.
+enum IssueLookup {
+    Found(Box<issue::Issue>),
+    NotFound,
+    Ambiguous(Vec<issue::Issue>),
+}
+
+/// The resolved `plan_work` target, carrying whether the issue's type is
+/// a leaf type (leaf types cannot parent children).
+enum PlanTarget {
+    Found {
+        issue: Box<issue::Issue>,
+        leaf: bool,
+    },
+    NotFound,
+    Ambiguous(Vec<issue::Issue>),
+}
 
 /// Prompt handlers: one MCP prompt per method, wired by rmcp. The
 /// generated pub surface is documented via `#[prompt(description = ...)]`;
@@ -191,23 +228,21 @@ impl NaskServer {
             .as_deref()
             .map(str::trim)
             .map(str::to_string);
-        let (issue_type, issue_types, default_type) = tokio::task::spawn_blocking(
-            move || -> Result<(String, String, String), McpError> {
+        let (issue_type, context) = tokio::task::spawn_blocking(
+            move || -> Result<(String, PromptVaultContext), McpError> {
                 let machine = vault.type_machine().map_err(|error| {
                     McpError::internal_error(
                         format!("create_issue type config: {error}"),
                         Some(json!({"prompt": "create_issue"})),
                     )
                 })?;
-                let valid_types = machine.valid_types();
-                let default_type = machine.default_type().to_string();
                 let issue_type = match requested {
                     Some(requested) => {
                         if machine.machine_for(&requested).is_err() {
                             return Err(McpError::invalid_params(
                                 format!(
                                     "issue_type must be one of: {} (found {requested:?}); omit issue_type to use the default",
-                                    valid_types.join(", ")
+                                    machine.valid_types().join(", ")
                                 ),
                                 Some(
                                     json!({"prompt": "create_issue", "issue_type": requested}),
@@ -216,9 +251,9 @@ impl NaskServer {
                         }
                         requested
                     }
-                    None => default_type.clone(),
+                    None => machine.default_type().to_string(),
                 };
-                Ok((issue_type, valid_types.join(", "), default_type))
+                Ok((issue_type, PromptVaultContext::new(&machine, &vault)))
             },
         )
         .await
@@ -228,8 +263,9 @@ impl NaskServer {
             &[
                 ("title", &args.title),
                 ("type", &issue_type),
-                ("issue_types", &issue_types),
-                ("default_type", &default_type),
+                ("issue_types", &context.issue_types),
+                ("default_type", &context.default_type),
+                ("project_note", &context.project_note),
             ],
         )?;
         Ok(
@@ -239,10 +275,10 @@ impl NaskServer {
     }
 
     /// File a finding discovered during work with evidence, a severity,
-    /// and a parent link.
+    /// and an optional parent link.
     #[prompt(
         name = "file_finding",
-        description = "File a finding discovered during work with evidence, a severity, and a parent link"
+        description = "File a finding discovered during work with evidence and a severity, optionally under a parent issue"
     )]
     async fn file_finding(
         &self,
@@ -254,7 +290,7 @@ impl NaskServer {
             "title",
             "pass a non-empty finding summary",
         )?;
-        let severity = match args.severity.as_deref() {
+        let severity_clause = match args.severity.as_deref() {
             Some(value) => {
                 require_non_blank(
                     value,
@@ -272,13 +308,32 @@ impl NaskServer {
                         Some(json!({"prompt": "file_finding", "severity": severity})),
                     ));
                 }
-                severity.to_string()
+                format!("Set the severity field to {severity}.")
             }
-            None => "unspecified".to_string(),
+            None => "Assess the severity from the evidence using Blocker, Critical, Major, Minor, or SeverityUnassigned, and set that value before creating.".to_string(),
         };
+        let vault = self.vault.clone();
+        let context =
+            tokio::task::spawn_blocking(move || -> Result<PromptVaultContext, McpError> {
+                let machine = vault.type_machine().map_err(|error| {
+                    McpError::internal_error(
+                        format!("file_finding type config: {error}"),
+                        Some(json!({"prompt": "file_finding"})),
+                    )
+                })?;
+                Ok(PromptVaultContext::new(&machine, &vault))
+            })
+            .await
+            .map_err(|join| crate::blocking_join_mcp_error("file_finding", &join))??;
         let text = prompt_text(
             resources::PROMPT_FILE_FINDING,
-            &[("title", &args.title), ("severity", &severity)],
+            &[
+                ("title", &args.title),
+                ("issue_types", &context.issue_types),
+                ("default_type", &context.default_type),
+                ("project_note", &context.project_note),
+                ("severity_clause", &severity_clause),
+            ],
         )?;
         Ok(
             GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)])
@@ -304,31 +359,85 @@ impl NaskServer {
         )?;
         let vault = self.vault.clone();
         let needle = args.issue_id.trim().to_string();
-        let issue = tokio::task::spawn_blocking(move || lookup_issue(&vault, &needle))
-            .await
-            .map_err(|join| crate::blocking_join_mcp_error("plan_work", &join))?
-            .map_err(|error| {
+        let target = tokio::task::spawn_blocking(move || -> Result<PlanTarget, McpError> {
+            let lookup = lookup_issue(&vault, &needle).map_err(|error| {
                 McpError::internal_error(
                     format!("plan_work issue lookup failed: {error}"),
                     Some(json!({"prompt": "plan_work"})),
                 )
-            })?
-            .ok_or_else(|| {
-                McpError::invalid_params(
+            })?;
+            Ok(match lookup {
+                IssueLookup::Found(issue) => {
+                    let machine = vault.type_machine().map_err(|error| {
+                        McpError::internal_error(
+                            format!("plan_work type config: {error}"),
+                            Some(json!({"prompt": "plan_work"})),
+                        )
+                    })?;
+                    let leaf = machine
+                        .machine_for(&issue.r#type)
+                        .is_ok_and(|config| config.leaf);
+                    PlanTarget::Found { issue, leaf }
+                }
+                IssueLookup::NotFound => PlanTarget::NotFound,
+                IssueLookup::Ambiguous(candidates) => PlanTarget::Ambiguous(candidates),
+            })
+        })
+        .await
+        .map_err(|join| crate::blocking_join_mcp_error("plan_work", &join))??;
+        let (issue, leaf) = match target {
+            PlanTarget::Found { issue, leaf } => (issue, leaf),
+            PlanTarget::NotFound => {
+                return Err(McpError::invalid_params(
                     format!(
                         "issue not found: {}; list issues with the list tool and retry with a live issue id or a title substring",
                         args.issue_id.trim()
                     ),
                     Some(json!({"prompt": "plan_work", "issue_id": args.issue_id})),
-                )
-            })?;
+                ));
+            }
+            PlanTarget::Ambiguous(candidates) => {
+                let listed: Vec<String> = candidates
+                    .iter()
+                    .map(|candidate| format!("{} — {}", candidate.id, candidate.title))
+                    .collect();
+                let candidate_ids: Vec<&str> = candidates
+                    .iter()
+                    .map(|candidate| candidate.id.as_str())
+                    .collect();
+                return Err(McpError::invalid_params(
+                    format!(
+                        "issue_id matches multiple issues: {}; pass an exact issue id or a more distinctive title substring",
+                        listed.join("; ")
+                    ),
+                    Some(json!({
+                        "prompt": "plan_work",
+                        "issue_id": args.issue_id,
+                        "candidates": candidate_ids,
+                    })),
+                ));
+            }
+        };
+        let parent_clause = if leaf {
+            format!(
+                "Issue {} has leaf type {}, which cannot parent children: present the plan without filing child issues, or re-home the work under a non-leaf parent first.",
+                issue.id, issue.r#type
+            )
+        } else {
+            format!(
+                "Issue {} has type {}, which can parent children.",
+                issue.id, issue.r#type
+            )
+        };
         let status = issue.status.to_string();
         let text = prompt_text(
             resources::PROMPT_PLAN_WORK,
             &[
                 ("id", &issue.id),
                 ("title", &issue.title),
+                ("type", &issue.r#type),
                 ("status", &status),
+                ("parent_clause", &parent_clause),
             ],
         )?;
         Ok(
@@ -363,17 +472,47 @@ fn require_non_blank(
     Ok(())
 }
 
-/// Resolve an issue by exact id or case-insensitive title substring.
-/// Lookup failures propagate so a vault read or parse error never reads
-/// as a missing issue.
-fn lookup_issue(
-    vault: &Vault,
-    id_or_title: &str,
-) -> Result<Option<issue::Issue>, issue::IssueError> {
-    let needle = id_or_title.to_lowercase();
-    Ok(issue::list_issues(vault)?.into_iter().find(|candidate| {
-        candidate.id == id_or_title || candidate.title.to_lowercase().contains(&needle)
-    }))
+/// Resolve an issue by an exact id (case-insensitive) or a
+/// case-insensitive title substring. Multiple title matches come back
+/// together so an ambiguous needle is rejected instead of resolved to
+/// the first match; lookup failures propagate so a vault read or parse
+/// error never reads as a missing issue.
+fn lookup_issue(vault: &Vault, id_or_title: &str) -> Result<IssueLookup, issue::IssueError> {
+    let needle = id_or_title.trim().to_lowercase();
+    if needle.is_empty() {
+        return Ok(IssueLookup::NotFound);
+    }
+    let issues = issue::list_issues(vault)?;
+    if let Some(exact) = issues
+        .iter()
+        .find(|candidate| candidate.id.to_lowercase() == needle)
+    {
+        return Ok(IssueLookup::Found(Box::new(exact.clone())));
+    }
+    let mut matches: Vec<issue::Issue> = issues
+        .into_iter()
+        .filter(|candidate| candidate.title.to_lowercase().contains(&needle))
+        .collect();
+    match matches.len() {
+        0 => Ok(IssueLookup::NotFound),
+        1 => Ok(matches.pop().map_or(IssueLookup::NotFound, |issue| {
+            IssueLookup::Found(Box::new(issue))
+        })),
+        _ => Ok(IssueLookup::Ambiguous(matches)),
+    }
+}
+
+/// State the vault's project requirement for prompts that call
+/// `issue_create`.
+fn project_note(vault: &Vault) -> String {
+    match vault.projects() {
+        Some(projects) => format!(
+            "This vault requires project on every issue; pass one of the configured projects: {}.",
+            projects.join(", ")
+        ),
+        None => "This vault configures no projects; pass project only when the request names one."
+            .to_string(),
+    }
 }
 
 /// Find one issue by id or a case-insensitive title substring; `None` when

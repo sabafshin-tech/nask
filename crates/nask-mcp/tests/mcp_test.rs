@@ -13681,6 +13681,18 @@ async fn create_issue_prompt_validates_and_renders() -> anyhow::Result<()> {
     assert!(created_text.contains("Preflight:"), "{created_text}");
     assert!(created_text.contains("vault_info"), "{created_text}");
     assert!(created_text.contains("nask://schema"), "{created_text}");
+    assert!(
+        created_text.contains("configures no projects"),
+        "a single-board vault states that project is not required: {created_text}"
+    );
+    assert!(
+        created_text.contains("priority, label, and fields"),
+        "create_issue names the label wire argument: {created_text}"
+    );
+    assert!(
+        created_text.contains("the read entry carries its path"),
+        "create_issue sources the issue path from the read-back: {created_text}"
+    );
     assert!(created_text.contains("Output contract:"), "{created_text}");
     assert!(created_text.contains("Recovery:"), "{created_text}");
     assert!(created_text.contains("applied:false"), "{created_text}");
@@ -13836,6 +13848,58 @@ async fn create_issue_prompt_validates_against_the_vault_type_map() -> anyhow::R
 }
 
 #[tokio::test]
+async fn create_issue_prompt_renders_the_project_requirement() -> anyhow::Result<()> {
+    let root = temp_vault("create-issue-projects");
+    let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
+    fs::write(
+        root.join(".nask/nask.yaml"),
+        "version: \"1\"\nprefix: TEST\nprojects:\n  - alpha\n  - beta\n",
+    )?;
+
+    let created = client
+        .get_prompt(
+            GetPromptRequestParams::new("create_issue")
+                .with_arguments(args(&json!({"title": "Capture the project work"}))),
+        )
+        .await?;
+    let created_text = created.messages[0]
+        .content
+        .as_text()
+        .expect("create_issue text message")
+        .text
+        .clone();
+    assert!(
+        created_text.contains("requires project on every issue"),
+        "a projects: vault states the project requirement: {created_text}"
+    );
+    assert!(
+        created_text.contains("configured projects: alpha, beta"),
+        "the prompt lists the configured projects: {created_text}"
+    );
+
+    let finding = client
+        .get_prompt(
+            GetPromptRequestParams::new("file_finding")
+                .with_arguments(args(&json!({"title": "Project finding"}))),
+        )
+        .await?;
+    let finding_text = finding.messages[0]
+        .content
+        .as_text()
+        .expect("file_finding text message")
+        .text
+        .clone();
+    assert!(
+        finding_text.contains("requires project on every issue")
+            && finding_text.contains("configured projects: alpha, beta"),
+        "file_finding carries the same project requirement: {finding_text}"
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn file_finding_prompt_validates_and_renders() -> anyhow::Result<()> {
     let (server_handle, client) =
         spawn_server(Vault::init(&temp_vault("file-finding-prompt"), "TEST")?).await;
@@ -13860,10 +13924,25 @@ async fn file_finding_prompt_validates_and_renders() -> anyhow::Result<()> {
         .text
         .clone();
     assert!(text.contains("\"Stale token accepted\""), "{text}");
-    assert!(text.contains("severity Major"), "{text}");
+    assert!(text.contains("Set the severity field to Major."), "{text}");
+    assert!(
+        text.contains("configured issue types are bug, epic, feature, sub-issue, task"),
+        "file_finding renders the vault's issue types: {text}"
+    );
+    assert!(text.contains("default type is task"), "{text}");
+    assert!(
+        text.contains(
+            "bug issue with the bug template when the vault configures that type and template"
+        ),
+        "file_finding phrases the bug type and template conditionally: {text}"
+    );
     assert!(text.contains("Preflight:"), "{text}");
     assert!(
-        text.contains("read the affected file or component with the read tool"),
+        text.contains("read the affected vault document with the read tool"),
+        "{text}"
+    );
+    assert!(
+        text.contains("inspect the affected source or configuration file with your own file tools"),
         "{text}"
     );
     assert!(text.contains("Output contract:"), "{text}");
@@ -13890,8 +13969,14 @@ async fn file_finding_prompt_validates_and_renders() -> anyhow::Result<()> {
         .text
         .clone();
     assert!(
-        unspecified_text.contains("severity unspecified"),
-        "omitted severity is marked for assessment: {unspecified_text}"
+        unspecified_text.contains(
+            "Assess the severity from the evidence using Blocker, Critical, Major, Minor, or SeverityUnassigned, and set that value before creating."
+        ),
+        "omitted severity routes to an evidence-based assessment: {unspecified_text}"
+    );
+    assert!(
+        !unspecified_text.contains("set to unspecified"),
+        "omitted severity does not render an unspecified assignment: {unspecified_text}"
     );
 
     let blank_title = client
@@ -13970,6 +14055,47 @@ async fn file_finding_prompt_validates_and_renders() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn file_finding_prompt_validates_against_the_vault_type_map() -> anyhow::Result<()> {
+    let root = temp_vault("file-finding-type-map");
+    let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
+    fs::write(
+        root.join(".nask/nask.yaml"),
+        "version: \"1\"\nprefix: TEST\ntypes:\n  task: {}\n  incident: {}\n",
+    )?;
+
+    let finding = client
+        .get_prompt(
+            GetPromptRequestParams::new("file_finding")
+                .with_arguments(args(&json!({"title": "Capture the incident"}))),
+        )
+        .await?;
+    let text = finding.messages[0]
+        .content
+        .as_text()
+        .expect("file_finding text message")
+        .text
+        .clone();
+    assert!(
+        text.contains("configured issue types are incident, task"),
+        "a custom type map is rendered instead of the built-in list: {text}"
+    );
+    assert!(
+        text.contains("default type is task"),
+        "the vault default type is rendered: {text}"
+    );
+    assert!(
+        text.contains(
+            "bug issue with the bug template when the vault configures that type and template"
+        ),
+        "the bug type and template are conditional: {text}"
+    );
+    assert!(!text.contains("bug, epic"), "{text}");
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn plan_work_prompt_validates_and_renders() -> anyhow::Result<()> {
     let (server_handle, client) =
         spawn_server(Vault::init(&temp_vault("plan-work-prompt"), "TEST")?).await;
@@ -14006,14 +14132,27 @@ async fn plan_work_prompt_validates_and_renders() -> anyhow::Result<()> {
         .clone();
     assert!(text.contains(&issue_id), "{text}");
     assert!(text.contains("Ship the prompt"), "{text}");
-    assert!(text.contains("currently open"), "{text}");
+    assert!(
+        text.contains("type task, currently open"),
+        "plan_work names the parent type and status: {text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "Issue {issue_id} has type task, which can parent children."
+        )),
+        "a non-leaf parent states that it can parent: {text}"
+    );
+    assert!(
+        !text.contains("missing or unreadable"),
+        "plan_work does not carry unreachable not-found recovery copy: {text}"
+    );
     assert!(text.contains("Preflight:"), "{text}");
     assert!(
         text.contains("read the issue first with the read tool"),
         "{text}"
     );
     assert!(
-        text.contains("list its live children with the list tool"),
+        text.contains("List its live children with the list tool"),
         "{text}"
     );
     assert!(text.contains("Output contract:"), "{text}");
@@ -14024,6 +14163,23 @@ async fn plan_work_prompt_validates_and_renders() -> anyhow::Result<()> {
             .as_deref()
             .is_some_and(|description| description.contains(&issue_id)),
         "plan_work description names the issue"
+    );
+
+    let lowercase = client
+        .get_prompt(
+            GetPromptRequestParams::new("plan_work")
+                .with_arguments(args(&json!({"issue_id": issue_id.to_lowercase()}))),
+        )
+        .await?;
+    let lowercase_text = lowercase.messages[0]
+        .content
+        .as_text()
+        .expect("plan_work text message")
+        .text
+        .clone();
+    assert!(
+        lowercase_text.contains(&issue_id),
+        "a lowercase issue id resolves the exact id case-insensitively: {lowercase_text}"
     );
 
     let by_title = client
@@ -14089,6 +14245,140 @@ async fn plan_work_prompt_validates_and_renders() -> anyhow::Result<()> {
         omitted.message.contains("issue_id"),
         "missing issue_id error names the argument: {}",
         omitted.message
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn plan_work_prompt_rejects_ambiguous_title_substring() -> anyhow::Result<()> {
+    let (server_handle, client) =
+        spawn_server(Vault::init(&temp_vault("plan-work-ambiguous"), "TEST")?).await;
+    let mut created_issues = Vec::new();
+    for title in ["Ship the prompt", "Ship the prompt layer"] {
+        let created = client
+            .call_tool(
+                CallToolRequestParams::new("issue_create")
+                    .with_arguments(args(&json!({"title": title}))),
+            )
+            .await?;
+        assert!(
+            !created.is_error.unwrap_or(false),
+            "{}",
+            first_text(&created)
+        );
+        let id = created.structured_content.expect("issue created")["id"]
+            .as_str()
+            .expect("issue id")
+            .to_string();
+        created_issues.push((id, title));
+    }
+
+    let error = client
+        .get_prompt(
+            GetPromptRequestParams::new("plan_work")
+                .with_arguments(args(&json!({"issue_id": "ship the prompt"}))),
+        )
+        .await
+        .expect_err("an ambiguous title substring should error");
+    let ServiceError::McpError(error) = error else {
+        panic!("expected McpError, got {error:?}");
+    };
+    assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        error.message.contains("multiple issues"),
+        "ambiguity error names the collision: {}",
+        error.message
+    );
+    for (id, title) in &created_issues {
+        let pair = format!("{id} — {title}");
+        assert!(
+            error.message.contains(&pair),
+            "ambiguity error lists the candidate pair {pair:?}: {}",
+            error.message
+        );
+    }
+    assert!(
+        error.message.contains("exact issue id")
+            && error.message.contains("distinctive title substring"),
+        "ambiguity error names the correction: {}",
+        error.message
+    );
+    let candidates = error
+        .data
+        .as_ref()
+        .and_then(|data| data.get("candidates"))
+        .and_then(serde_json::Value::as_array)
+        .expect("ambiguity error carries candidate ids");
+    assert_eq!(candidates.len(), 2, "{candidates:?}");
+    for (id, _) in &created_issues {
+        assert!(
+            candidates.iter().any(|value| value == id),
+            "candidate ids carry {id}: {candidates:?}"
+        );
+    }
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn plan_work_prompt_renders_leaf_parent_guidance() -> anyhow::Result<()> {
+    let (server_handle, client) =
+        spawn_server(Vault::init(&temp_vault("plan-work-leaf-parent"), "TEST")?).await;
+    let parent = client
+        .call_tool(
+            CallToolRequestParams::new("issue_create")
+                .with_arguments(args(&json!({"title": "Parent task"}))),
+        )
+        .await?;
+    assert!(!parent.is_error.unwrap_or(false), "{}", first_text(&parent));
+    let parent_id = parent.structured_content.expect("parent created")["id"]
+        .as_str()
+        .expect("parent id")
+        .to_string();
+    let child = client
+        .call_tool(
+            CallToolRequestParams::new("issue_create").with_arguments(args(&json!({
+                "title": "Leaf sub-issue",
+                "issue_type": "sub-issue",
+                "parent": parent_id,
+            }))),
+        )
+        .await?;
+    assert!(!child.is_error.unwrap_or(false), "{}", first_text(&child));
+    let child_id = child.structured_content.expect("child created")["id"]
+        .as_str()
+        .expect("child id")
+        .to_string();
+
+    let plan = client
+        .get_prompt(
+            GetPromptRequestParams::new("plan_work")
+                .with_arguments(args(&json!({"issue_id": child_id}))),
+        )
+        .await?;
+    let text = plan.messages[0]
+        .content
+        .as_text()
+        .expect("plan_work text message")
+        .text
+        .clone();
+    assert!(text.contains("type sub-issue"), "{text}");
+    assert!(
+        text.contains(&format!(
+            "Issue {child_id} has leaf type sub-issue, which cannot parent children"
+        )),
+        "a leaf parent is called out as unable to parent: {text}"
+    );
+    assert!(
+        text.contains("present the plan without filing child issues"),
+        "the leaf parent guidance names the non-filing route: {text}"
+    );
+    assert!(
+        !text.contains("which can parent children"),
+        "leaf parent guidance does not claim it can parent: {text}"
     );
 
     teardown(server_handle, client).await;
