@@ -20,6 +20,7 @@ use nask_core::{
     doctor::DoctorArea,
     graph::vault_relative_path,
     issue, query,
+    schema::DocSchema,
     target::{self, Target, TargetError},
     vault::Vault,
     workflow::TypeMachine,
@@ -124,7 +125,7 @@ pub struct SearchVaultArgs {
 pub struct ImportDocsArgs {
     /// Vault-relative path of the Markdown file to import.
     pub path: String,
-    /// Optional doc type to declare; omit it to keep the file's own declared type or the raw caliber.
+    /// Optional doc type for a file registered in place outside the docs tree; omit it for the route default (a docs-tree file takes its own declared type or the schema default, and a registered file imports as raw).
     #[serde(default)]
     pub doc_type: Option<String>,
 }
@@ -840,61 +841,21 @@ impl NaskServer {
             .as_deref()
             .map(|value| value.trim().to_string());
         let resolved =
-            tokio::task::spawn_blocking(move || -> Result<(String, String, Option<String>), McpError> {
-                let target = match doc::resolve_import(&vault, &input) {
-                    Ok(target) => target,
-                    Err(
-                        error @ (doc::DocError::NotFound(_) | doc::DocError::EntryPath { .. }),
-                    ) => {
-                        return Err(McpError::invalid_params(
-                            format!(
-                                "path is not importable: {error}; pass one vault-relative Markdown file path under the vault root (issues and storage paths are not importable)"
-                            ),
-                            Some(json!({
-                                "prompt": "import_docs",
-                                "argument": "path",
-                                "input": input,
-                            })),
-                        ));
-                    }
-                    Err(error) => {
-                        return Err(McpError::internal_error(
-                            format!("import_docs path lookup failed: {error}"),
-                            Some(json!({"prompt": "import_docs"})),
-                        ));
-                    }
-                };
-                if let Some(requested) = doc_type.as_deref() {
-                    let schema = doc::load_schema(&vault).map_err(|error| {
-                        McpError::internal_error(
-                            format!("import_docs schema load failed: {error}"),
-                            Some(json!({"prompt": "import_docs"})),
-                        )
-                    })?;
-                    if !schema.doc_types.contains_key(requested) {
-                        let valid: Vec<&str> =
-                            schema.doc_types.keys().map(String::as_str).collect();
-                        return Err(McpError::invalid_params(
-                            format!(
-                                "doc_type must be one of: {} (found {requested:?}); omit doc_type to import with the file's own type",
-                                valid.join(", ")
-                            ),
-                            Some(json!({"prompt": "import_docs", "doc_type": requested})),
-                        ));
-                    }
-                }
-                let path = vault_relative_path(&vault, &target.path);
-                Ok((path, target.route.as_str().to_string(), doc_type))
+            tokio::task::spawn_blocking(move || -> Result<(String, String, String), McpError> {
+                let (target, path) = resolve_import_file(&vault, &input)?;
+                let schema = doc::load_schema(&vault).map_err(|error| {
+                    McpError::internal_error(
+                        format!("import_docs schema load failed: {error}"),
+                        Some(json!({"prompt": "import_docs"})),
+                    )
+                })?;
+                let type_clause =
+                    import_type_clause(target.route, &path, doc_type.as_deref(), &schema)?;
+                Ok((path, target.route.as_str().to_string(), type_clause))
             })
             .await
             .map_err(|join| crate::blocking_join_mcp_error("import_docs", &join))??;
-        let (path, route, doc_type) = resolved;
-        let type_clause = match doc_type.as_deref() {
-            Some(requested) => {
-                format!("Pass doc_type \"{requested}\" on the import to declare that type.")
-            }
-            None => "Do not pass doc_type; the import keeps the file's own declared type, or uses raw when the file declares none.".to_string(),
-        };
+        let (path, route, type_clause) = resolved;
         let text = prompt_text(
             resources::PROMPT_IMPORT_DOCS,
             &[
@@ -975,6 +936,105 @@ fn project_note(vault: &Vault) -> String {
         ),
         None => "This vault configures no projects; pass project only when the request names one."
             .to_string(),
+    }
+}
+
+/// Resolve one `import_docs` path, enforcing the regular `.md` file rule
+/// and returning the resolved target beside its vault-relative path.
+fn resolve_import_file(
+    vault: &Vault,
+    input: &str,
+) -> Result<(doc::ImportTarget, String), McpError> {
+    let target = match doc::resolve_import(vault, input) {
+        Ok(target) => target,
+        Err(error @ (doc::DocError::NotFound(_) | doc::DocError::EntryPath { .. })) => {
+            return Err(McpError::invalid_params(
+                format!(
+                    "path is not importable: {error}; pass one vault-relative Markdown file path under the vault root (issues and storage paths are not importable)"
+                ),
+                Some(json!({"prompt": "import_docs", "argument": "path", "input": input})),
+            ));
+        }
+        Err(error) => {
+            return Err(McpError::internal_error(
+                format!("import_docs path lookup failed: {error}"),
+                Some(json!({"prompt": "import_docs"})),
+            ));
+        }
+    };
+    let path = vault_relative_path(vault, &target.path);
+    let metadata = std::fs::metadata(&target.path).map_err(|error| {
+        McpError::internal_error(
+            format!("import_docs path check failed: {error}"),
+            Some(json!({"prompt": "import_docs"})),
+        )
+    })?;
+    if !metadata.is_file() {
+        return Err(McpError::invalid_params(
+            format!("path must name a regular Markdown file: {path} is not a regular file"),
+            Some(json!({"prompt": "import_docs", "argument": "path", "input": input})),
+        ));
+    }
+    if target.path.extension().and_then(std::ffi::OsStr::to_str) != Some("md") {
+        return Err(McpError::invalid_params(
+            format!("path must name a Markdown file ending in .md: {path} is not a Markdown file"),
+            Some(json!({"prompt": "import_docs", "argument": "path", "input": input})),
+        ));
+    }
+    Ok((target, path))
+}
+
+/// Validate the requested `doc_type` against the live route and schema, and
+/// return the route-specific type clause rendered into the prompt.
+fn import_type_clause(
+    route: doc::ImportRoute,
+    path: &str,
+    doc_type: Option<&str>,
+    schema: &DocSchema,
+) -> Result<String, McpError> {
+    match (route, doc_type) {
+        (doc::ImportRoute::Frontmatter, Some(_)) => Err(McpError::invalid_params(
+            format!(
+                "doc_type must not be passed for a docs-tree file: {path} is in the docs tree, so its type comes from its own frontmatter; omit doc_type (use raw for the shape-free caliber) or register the file in place to declare a type"
+            ),
+            Some(json!({"prompt": "import_docs", "argument": "doc_type", "input": path})),
+        )),
+        (doc::ImportRoute::Register, Some(requested)) => {
+            if !schema.doc_types.contains_key(requested) {
+                let valid: Vec<&str> = schema.doc_types.keys().map(String::as_str).collect();
+                return Err(McpError::invalid_params(
+                    format!(
+                        "doc_type must be one of: {} (found {requested:?}); omit doc_type to import as raw",
+                        valid.join(", ")
+                    ),
+                    Some(json!({"prompt": "import_docs", "doc_type": requested})),
+                ));
+            }
+            Ok(format!(
+                "Pass doc_type \"{requested}\" on the import to declare that type."
+            ))
+        }
+        (doc::ImportRoute::Register, None) => Ok("Do not pass doc_type: the register route imports the file as raw; omitting doc_type on an already-registered path resets its declared type to raw.".to_string()),
+        (doc::ImportRoute::Frontmatter, None) => Ok(format!(
+            "Do not pass doc_type: a docs-tree file takes its type from its own frontmatter when the schema knows that type, and otherwise imports as the schema default type {}.",
+            default_doc_type_label(schema)
+        )),
+    }
+}
+
+/// The doc type a docs-tree import falls back to when the file's declared
+/// type is missing or unknown: `doc` when the schema declares it, else the
+/// first configured type.
+fn default_doc_type_label(schema: &DocSchema) -> String {
+    if schema.doc_types.contains_key("doc") {
+        "doc".to_string()
+    } else {
+        schema
+            .doc_types
+            .keys()
+            .next()
+            .cloned()
+            .unwrap_or_else(|| "doc".to_string())
     }
 }
 
@@ -1100,9 +1160,20 @@ const fn is_issue_target(target: &Target) -> bool {
     )
 }
 
-/// Whether two resolved targets address the same record.
+/// Whether two resolved targets address the same record. Archived issues
+/// share the archive log path, so their record identity is the id.
 fn same_record(left: &Target, right: &Target) -> bool {
-    left.kind() == right.kind() && left.path() == right.path()
+    match (left, right) {
+        (Target::ArchivedIssue { id: left, .. }, Target::ArchivedIssue { id: right, .. }) => {
+            left == right
+        }
+        _ => left.kind() == right.kind() && left.path() == right.path(),
+    }
+}
+
+/// Whether a resolved target is a registered in-place file.
+fn is_registered_file(vault: &Vault, target: &Target) -> bool {
+    target.protection_context(vault).is_registered()
 }
 
 /// Validate both `link_records` endpoints for the requested relation and
@@ -1140,6 +1211,15 @@ fn resolve_link_pair(
             format!(
                 "blocks links issue to issue: source must resolve to an issue (found a {})",
                 source_record.kind
+            ),
+            Some(json!({"prompt": prompt, "argument": "source", "input": source})),
+        ));
+    }
+    if relation == "supersedes" && is_registered_file(vault, &source_target) {
+        return Err(McpError::invalid_params(
+            format!(
+                "supersedes needs a frontmatter id: source {} is a registered file and carries no frontmatter; pass a docs-tree doc or an issue instead",
+                source_record.label
             ),
             Some(json!({"prompt": prompt, "argument": "source", "input": source})),
         ));
@@ -1212,6 +1292,15 @@ fn resolve_link_target(
             Some(json!({"prompt": prompt, "argument": "target", "input": target})),
         ));
     }
+    if relation == "supersedes" && is_registered_file(vault, &resolved) {
+        return Err(McpError::invalid_params(
+            format!(
+                "supersedes needs a frontmatter id: target {} is a registered file and carries no frontmatter; pass a docs-tree doc or an issue instead",
+                record.label
+            ),
+            Some(json!({"prompt": prompt, "argument": "target", "input": target})),
+        ));
+    }
     match relation {
         "blocks" if !is_issue_target(&resolved) => {
             return Err(McpError::invalid_params(
@@ -1243,7 +1332,7 @@ fn link_op_clause(relation: &str, source: &str, target: &str) -> String {
             "Call the edit tool with target {source} and a wikilink_add operation carrying target {target}, an optional alias, and the target section's path."
         ),
         "supersedes" => format!(
-            "Call the edit tool with target {source} and a solo supersedes_add operation carrying target {target}; the target's superseded_by list stays in sync."
+            "Call the edit tool with target {source} and a solo supersedes_add operation carrying target {target} and the source's current expect_version (the op is token-mandatory); the target's superseded_by list stays in sync."
         ),
         "blocks" => format!(
             "Call the edit tool with target {source} and a solo deps_add operation carrying target {target}; the target's blocks list stays in sync."

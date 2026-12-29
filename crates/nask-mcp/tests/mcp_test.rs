@@ -14750,6 +14750,27 @@ async fn review_issue_prompt_validates_and_renders() -> anyhow::Result<()> {
         omitted.message
     );
 
+    let archived_id = create_test_issue(&client, "Archived review target").await?;
+    close_and_archive_issue(&client, &archived_id).await?;
+    let archived = client
+        .get_prompt(
+            GetPromptRequestParams::new("review_issue")
+                .with_arguments(args(&json!({"issue_id": archived_id}))),
+        )
+        .await
+        .expect_err("an archived issue id is not a live issue");
+    let ServiceError::McpError(archived) = archived else {
+        panic!("expected McpError, got {archived:?}");
+    };
+    assert_eq!(archived.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        archived.message.contains("issue not found")
+            && archived.message.contains("list issues")
+            && archived.message.contains("live issue id"),
+        "archived issue id reports the live-id recovery: {}",
+        archived.message
+    );
+
     teardown(server_handle, client).await;
     Ok(())
 }
@@ -14866,8 +14887,9 @@ async fn create_test_issue(client: &Client, title: &str) -> anyhow::Result<Strin
         .to_string())
 }
 
-/// Create a doc through the live tool and return its vault-relative path.
-async fn create_test_doc(client: &Client, title: &str) -> anyhow::Result<String> {
+/// Create a doc through the live tool and return its id and vault-relative
+/// path.
+async fn create_test_doc_record(client: &Client, title: &str) -> anyhow::Result<(String, String)> {
     let body = format!(
         "# {title}\n\n## Summary\n\nx\n\n## Context\n\ny\n\n## Details\n\nz\n\n## Related\n\n- [seed](https://example.com/seed)\n"
     );
@@ -14885,10 +14907,36 @@ async fn create_test_doc(client: &Client, title: &str) -> anyhow::Result<String>
         "{}",
         first_text(&created)
     );
-    Ok(created.structured_content.expect("doc created")["path"]
-        .as_str()
-        .expect("doc path")
-        .to_string())
+    let json = created.structured_content.expect("doc created");
+    Ok((
+        json["id"].as_str().expect("doc id").to_string(),
+        json["path"].as_str().expect("doc path").to_string(),
+    ))
+}
+
+/// Create a doc through the live tool and return its vault-relative path.
+async fn create_test_doc(client: &Client, title: &str) -> anyhow::Result<String> {
+    Ok(create_test_doc_record(client, title).await?.1)
+}
+
+/// Close an issue and archive it into the JSONL archive.
+async fn close_and_archive_issue(client: &Client, issue_id: &str) -> anyhow::Result<()> {
+    let version = mcp_issue_version(client, issue_id).await;
+    call_tool_ok(
+        client,
+        "issue_update",
+        json!({"id": issue_id, "status": "in_progress", "expect_version": version}),
+    )
+    .await?;
+    let version = mcp_issue_version(client, issue_id).await;
+    call_tool_ok(
+        client,
+        "issue_update",
+        json!({"id": issue_id, "status": "closed", "expect_version": version}),
+    )
+    .await?;
+    call_tool_ok(client, "issue_archive", json!({"ids": [issue_id]})).await?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -14898,6 +14946,28 @@ async fn link_records_prompt_validates_and_renders() -> anyhow::Result<()> {
     let source_issue = create_test_issue(&client, "Colour the button").await?;
     let peer_issue = create_test_issue(&client, "Label the control").await?;
     let doc_path = create_test_doc(&client, "Design note").await?;
+    let peer_doc_path = create_test_doc(&client, "Peer note").await?;
+    fs::create_dir_all(root.join("docs")).expect("docs dir");
+    fs::write(
+        root.join("docs").join("plain-note.md"),
+        "# Plain note\n\nNot imported.\n",
+    )
+    .expect("write plain note");
+    fs::write(root.join("roots-note.md"), "# Root note\n\nNot imported.\n")
+        .expect("write root note");
+    let registered = client
+        .call_tool(
+            CallToolRequestParams::new("doc_import")
+                .with_arguments(args(&json!({"paths": ["roots-note.md"]}))),
+        )
+        .await?;
+    assert!(
+        !registered.is_error.unwrap_or(false),
+        "{}",
+        first_text(&registered)
+    );
+    let archived_source = create_test_issue(&client, "Archived link source").await?;
+    close_and_archive_issue(&client, &archived_source).await?;
 
     let related = client
         .get_prompt(
@@ -15011,6 +15081,38 @@ async fn link_records_prompt_validates_and_renders() -> anyhow::Result<()> {
         "{external_text}"
     );
     assert!(external_text.contains("link_add"), "{external_text}");
+
+    let supersedes = client
+        .get_prompt(
+            GetPromptRequestParams::new("link_records").with_arguments(args(&json!({
+                "source": doc_path,
+                "target": peer_doc_path,
+                "relation": "supersedes",
+            }))),
+        )
+        .await?;
+    let supersedes_text = supersedes.messages[0]
+        .content
+        .as_text()
+        .expect("link_records text message")
+        .text
+        .clone();
+    assert!(
+        supersedes_text.contains("supersedes relation"),
+        "{supersedes_text}"
+    );
+    assert!(
+        supersedes_text.contains("solo supersedes_add"),
+        "the supersedes relation names the solo op: {supersedes_text}"
+    );
+    assert!(
+        supersedes_text.contains("expect_version"),
+        "the supersedes op clause names the mandatory version token: {supersedes_text}"
+    );
+    assert!(
+        supersedes_text.contains("precondition_required"),
+        "the recovery names the missing-token outcome: {supersedes_text}"
+    );
 
     let blank_source = client
         .get_prompt(
@@ -15192,6 +15294,180 @@ async fn link_records_prompt_validates_and_renders() -> anyhow::Result<()> {
         link_issue.message
     );
 
+    let wikilink_url = client
+        .get_prompt(
+            GetPromptRequestParams::new("link_records").with_arguments(args(&json!({
+                "source": doc_path,
+                "target": "https://example.com/spec",
+                "relation": "wikilink",
+            }))),
+        )
+        .await
+        .expect_err("wikilink with an https target should error");
+    let ServiceError::McpError(wikilink_url) = wikilink_url else {
+        panic!("expected McpError, got {wikilink_url:?}");
+    };
+    assert_eq!(wikilink_url.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        wikilink_url.message.contains("URL")
+            && wikilink_url.message.contains("wikilink")
+            && wikilink_url.message.contains("related"),
+        "wikilink URL error points at related and link: {}",
+        wikilink_url.message
+    );
+
+    let invalid_url = client
+        .get_prompt(
+            GetPromptRequestParams::new("link_records").with_arguments(args(&json!({
+                "source": source_issue,
+                "target": "https://",
+                "relation": "link",
+            }))),
+        )
+        .await
+        .expect_err("a hostless URL should error");
+    let ServiceError::McpError(invalid_url) = invalid_url else {
+        panic!("expected McpError, got {invalid_url:?}");
+    };
+    assert_eq!(invalid_url.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        invalid_url.message.contains("not a valid URL"),
+        "hostless URL error names the fault: {}",
+        invalid_url.message
+    );
+
+    let plain_source = client
+        .get_prompt(
+            GetPromptRequestParams::new("link_records").with_arguments(args(&json!({
+                "source": "docs/plain-note.md",
+                "target": doc_path,
+            }))),
+        )
+        .await
+        .expect_err("a plain Markdown source should error");
+    let ServiceError::McpError(plain_source) = plain_source else {
+        panic!("expected McpError, got {plain_source:?}");
+    };
+    assert_eq!(plain_source.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        plain_source.message.contains("source")
+            && plain_source.message.contains("plain Markdown")
+            && plain_source.message.contains("doc_import"),
+        "plain Markdown source error names the import recovery: {}",
+        plain_source.message
+    );
+
+    let plain_target = client
+        .get_prompt(
+            GetPromptRequestParams::new("link_records").with_arguments(args(&json!({
+                "source": source_issue,
+                "target": "docs/plain-note.md",
+            }))),
+        )
+        .await
+        .expect_err("a plain Markdown target should error");
+    let ServiceError::McpError(plain_target) = plain_target else {
+        panic!("expected McpError, got {plain_target:?}");
+    };
+    assert_eq!(plain_target.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        plain_target.message.contains("target")
+            && plain_target.message.contains("plain Markdown")
+            && plain_target.message.contains("doc_import"),
+        "plain Markdown target error names the import recovery: {}",
+        plain_target.message
+    );
+
+    let archived_link = client
+        .get_prompt(
+            GetPromptRequestParams::new("link_records").with_arguments(args(&json!({
+                "source": archived_source,
+                "target": doc_path,
+                "relation": "link",
+            }))),
+        )
+        .await
+        .expect_err("an archived source for link should error");
+    let ServiceError::McpError(archived_link) = archived_link else {
+        panic!("expected McpError, got {archived_link:?}");
+    };
+    assert_eq!(archived_link.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        archived_link.message.contains("archived")
+            && archived_link.message.contains("live issue")
+            && archived_link.message.contains("link"),
+        "archived source error names the kind and relation: {}",
+        archived_link.message
+    );
+
+    let archived_wikilink = client
+        .get_prompt(
+            GetPromptRequestParams::new("link_records").with_arguments(args(&json!({
+                "source": archived_source,
+                "target": source_issue,
+                "relation": "wikilink",
+            }))),
+        )
+        .await
+        .expect_err("an archived source for wikilink should error");
+    let ServiceError::McpError(archived_wikilink) = archived_wikilink else {
+        panic!("expected McpError, got {archived_wikilink:?}");
+    };
+    assert_eq!(archived_wikilink.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        archived_wikilink.message.contains("archived")
+            && archived_wikilink.message.contains("live issue")
+            && archived_wikilink.message.contains("wikilink"),
+        "archived wikilink source error names the kind and relation: {}",
+        archived_wikilink.message
+    );
+
+    let registered_supersedes_source = client
+        .get_prompt(
+            GetPromptRequestParams::new("link_records").with_arguments(args(&json!({
+                "source": "roots-note.md",
+                "target": doc_path,
+                "relation": "supersedes",
+            }))),
+        )
+        .await
+        .expect_err("a registered file source for supersedes should error");
+    let ServiceError::McpError(registered_supersedes_source) = registered_supersedes_source else {
+        panic!("expected McpError, got {registered_supersedes_source:?}");
+    };
+    assert_eq!(registered_supersedes_source.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        registered_supersedes_source.message.contains("supersedes")
+            && registered_supersedes_source.message.contains("registered")
+            && registered_supersedes_source.message.contains("frontmatter")
+            && registered_supersedes_source.message.contains("source"),
+        "registered supersedes source error is actionable: {}",
+        registered_supersedes_source.message
+    );
+
+    let registered_supersedes_target = client
+        .get_prompt(
+            GetPromptRequestParams::new("link_records").with_arguments(args(&json!({
+                "source": doc_path,
+                "target": "roots-note.md",
+                "relation": "supersedes",
+            }))),
+        )
+        .await
+        .expect_err("a registered file target for supersedes should error");
+    let ServiceError::McpError(registered_supersedes_target) = registered_supersedes_target else {
+        panic!("expected McpError, got {registered_supersedes_target:?}");
+    };
+    assert_eq!(registered_supersedes_target.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        registered_supersedes_target.message.contains("supersedes")
+            && registered_supersedes_target.message.contains("registered")
+            && registered_supersedes_target.message.contains("frontmatter")
+            && registered_supersedes_target.message.contains("target"),
+        "registered supersedes target error is actionable: {}",
+        registered_supersedes_target.message
+    );
+
     let omitted_target = client
         .get_prompt(
             GetPromptRequestParams::new("link_records")
@@ -15207,6 +15483,72 @@ async fn link_records_prompt_validates_and_renders() -> anyhow::Result<()> {
         omitted_target.message.contains("target"),
         "missing target error names the argument: {}",
         omitted_target.message
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn link_records_prompt_handles_archived_issues() -> anyhow::Result<()> {
+    let root = temp_vault("link-records-archived");
+    let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
+    let first = create_test_issue(&client, "First archived issue").await?;
+    let second = create_test_issue(&client, "Second archived issue").await?;
+    close_and_archive_issue(&client, &first).await?;
+    close_and_archive_issue(&client, &second).await?;
+
+    for (relation, op) in [
+        ("related", "related_add"),
+        ("supersedes", "supersedes_add"),
+        ("blocks", "deps_add"),
+    ] {
+        let rendered = client
+            .get_prompt(
+                GetPromptRequestParams::new("link_records").with_arguments(args(&json!({
+                    "source": first,
+                    "target": second,
+                    "relation": relation,
+                }))),
+            )
+            .await
+            .unwrap_or_else(|error| {
+                panic!("two distinct archived issues must render for {relation}: {error}")
+            });
+        let text = rendered.messages[0]
+            .content
+            .as_text()
+            .expect("link_records text message")
+            .text
+            .clone();
+        assert!(
+            text.contains(&first) && text.contains(&second),
+            "the archived pair is named: {text}"
+        );
+        assert!(
+            text.contains("archived") && text.contains(relation) && text.contains(op),
+            "the archived pair renders the {relation} clause: {text}"
+        );
+    }
+
+    let self_link = client
+        .get_prompt(
+            GetPromptRequestParams::new("link_records").with_arguments(args(&json!({
+                "source": first,
+                "target": first,
+                "relation": "related",
+            }))),
+        )
+        .await
+        .expect_err("an archived self-link should error");
+    let ServiceError::McpError(self_link) = self_link else {
+        panic!("expected McpError, got {self_link:?}");
+    };
+    assert_eq!(self_link.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        self_link.message.contains("same record"),
+        "archived self-link error names the collision: {}",
+        self_link.message
     );
 
     teardown(server_handle, client).await;
@@ -15250,7 +15592,7 @@ async fn link_records_prompt_propagates_lookup_failures() -> anyhow::Result<()> 
 async fn repair_vault_prompt_validates_and_renders() -> anyhow::Result<()> {
     let root = temp_vault("repair-vault-prompt");
     let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
-    let doc_path = create_test_doc(&client, "Health report").await?;
+    let (doc_id, doc_path) = create_test_doc_record(&client, "Health report").await?;
 
     let whole = client
         .get_prompt(GetPromptRequestParams::new("repair_vault"))
@@ -15443,6 +15785,89 @@ async fn repair_vault_prompt_validates_and_renders() -> anyhow::Result<()> {
         conflicting.message
     );
 
+    let by_doc_id = client
+        .get_prompt(
+            GetPromptRequestParams::new("repair_vault")
+                .with_arguments(args(&json!({"path": doc_id}))),
+        )
+        .await?;
+    let by_doc_id_text = by_doc_id.messages[0]
+        .content
+        .as_text()
+        .expect("repair_vault text message")
+        .text
+        .clone();
+    assert!(
+        by_doc_id_text.contains(&format!(
+            "Scope: the document scope at {doc_path} for the sections repair."
+        )),
+        "a doc frontmatter id resolves to its path: {by_doc_id_text}"
+    );
+
+    let issue_id = create_test_issue(&client, "Health issue").await?;
+    let by_issue_id = client
+        .get_prompt(
+            GetPromptRequestParams::new("repair_vault")
+                .with_arguments(args(&json!({"path": issue_id}))),
+        )
+        .await?;
+    let by_issue_id_text = by_issue_id.messages[0]
+        .content
+        .as_text()
+        .expect("repair_vault text message")
+        .text
+        .clone();
+    assert!(
+        by_issue_id_text.contains("Scope: the document scope at issues/"),
+        "an issue id resolves to its issue path: {by_issue_id_text}"
+    );
+
+    fs::create_dir_all(root.join("docs")).expect("docs dir");
+    fs::write(
+        root.join("docs").join("plain-note.md"),
+        "# Plain note\n\nNot imported.\n",
+    )
+    .expect("write plain note");
+    let plain_path = client
+        .get_prompt(
+            GetPromptRequestParams::new("repair_vault")
+                .with_arguments(args(&json!({"path": "docs/plain-note.md"}))),
+        )
+        .await
+        .expect_err("a plain Markdown path should error");
+    let ServiceError::McpError(plain_path) = plain_path else {
+        panic!("expected McpError, got {plain_path:?}");
+    };
+    assert_eq!(plain_path.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        plain_path.message.contains("path")
+            && plain_path.message.contains("plain Markdown")
+            && plain_path.message.contains("doc or an issue"),
+        "plain Markdown path error names the kind: {}",
+        plain_path.message
+    );
+
+    let archived_issue = create_test_issue(&client, "Archived health issue").await?;
+    close_and_archive_issue(&client, &archived_issue).await?;
+    let archived_path = client
+        .get_prompt(
+            GetPromptRequestParams::new("repair_vault")
+                .with_arguments(args(&json!({"path": archived_issue}))),
+        )
+        .await
+        .expect_err("an archived issue path should error");
+    let ServiceError::McpError(archived_path) = archived_path else {
+        panic!("expected McpError, got {archived_path:?}");
+    };
+    assert_eq!(archived_path.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        archived_path.message.contains("path")
+            && archived_path.message.contains("archived issue")
+            && archived_path.message.contains("doc or an issue"),
+        "archived issue path error names the kind: {}",
+        archived_path.message
+    );
+
     teardown(server_handle, client).await;
     Ok(())
 }
@@ -15482,6 +15907,18 @@ async fn search_vault_prompt_validates_and_renders() -> anyhow::Result<()> {
     assert!(text.contains("Output contract:"), "{text}");
     assert!(text.contains("Recovery:"), "{text}");
     assert!(
+        text.contains("matches nothing rather than erroring"),
+        "search_vault states that unknown filter values match nothing: {text}"
+    );
+    assert!(
+        text.contains("list tool's doc_type and status filters reject"),
+        "search_vault attributes the valid-values rejection to the list filters: {text}"
+    );
+    assert!(
+        !text.contains("an unknown doc_type or status filter is rejected"),
+        "search_vault does not claim the search filters reject unknown values: {text}"
+    );
+    assert!(
         found
             .description
             .as_deref()
@@ -15504,6 +15941,46 @@ async fn search_vault_prompt_validates_and_renders() -> anyhow::Result<()> {
     assert!(
         scoped_text.contains("scope issues"),
         "search_vault honours the requested scope: {scoped_text}"
+    );
+
+    // `status:` is an exact-term search field: an unknown value is valid
+    // query syntax that matches nothing; only an unknown field name is a
+    // loud syntax error.
+    let unknown_value = client
+        .get_prompt(
+            GetPromptRequestParams::new("search_vault")
+                .with_arguments(args(&json!({"query": "status:bogus"}))),
+        )
+        .await?;
+    let unknown_value_text = unknown_value.messages[0]
+        .content
+        .as_text()
+        .expect("search_vault text message")
+        .text
+        .clone();
+    assert!(
+        unknown_value_text.contains("status:bogus"),
+        "an unknown status value is valid query syntax: {unknown_value_text}"
+    );
+
+    // `bogus:x` parses as a field-value pair; the unknown field name is a
+    // loud search-time rejection, so the prompt still renders and the
+    // recovery names the fault.
+    let unknown_field = client
+        .get_prompt(
+            GetPromptRequestParams::new("search_vault")
+                .with_arguments(args(&json!({"query": "bogus:x"}))),
+        )
+        .await?;
+    let unknown_field_text = unknown_field.messages[0]
+        .content
+        .as_text()
+        .expect("search_vault text message")
+        .text
+        .clone();
+    assert!(
+        unknown_field_text.contains("bogus:x") && unknown_field_text.contains("unknown field name"),
+        "an unknown field name renders with the recovery naming it: {unknown_field_text}"
     );
 
     let blank_query = client
@@ -15611,6 +16088,7 @@ async fn import_docs_prompt_validates_and_renders() -> anyhow::Result<()> {
     .expect("write foreign doc");
     fs::write(root.join("roots-note.md"), "# Root note\n\nSome prose.\n")
         .expect("write foreign root file");
+    fs::write(root.join("NOTES.txt"), "plain text\n").expect("write non-markdown file");
 
     let imported = client
         .get_prompt(
@@ -15642,8 +16120,16 @@ async fn import_docs_prompt_validates_and_renders() -> anyhow::Result<()> {
     assert!(text.contains("doc_import"), "{text}");
     assert!(text.contains("dry_run: true"), "{text}");
     assert!(
-        text.contains("keeps the file's own declared type"),
-        "import_docs states the omitted-type behavior: {text}"
+        text.contains("takes its type from its own frontmatter"),
+        "import_docs states the frontmatter route type rule: {text}"
+    );
+    assert!(
+        text.contains("schema default type doc"),
+        "import_docs names the schema default type for a docs-tree file: {text}"
+    );
+    assert!(
+        !text.contains("keeps the file's own declared type"),
+        "import_docs does not promise the register-route default on a docs-tree file: {text}"
     );
     assert!(text.contains("Output contract:"), "{text}");
     assert!(text.contains("Recovery:"), "{text}");
@@ -15655,6 +16141,8 @@ async fn import_docs_prompt_validates_and_renders() -> anyhow::Result<()> {
         "import_docs description names the path"
     );
 
+    // `doc_type` is refused on the docs-tree (frontmatter) route: the file's
+    // own frontmatter declares the type there.
     let typed = client
         .get_prompt(
             GetPromptRequestParams::new("import_docs").with_arguments(args(&json!({
@@ -15662,16 +16150,18 @@ async fn import_docs_prompt_validates_and_renders() -> anyhow::Result<()> {
                 "doc_type": "doc",
             }))),
         )
-        .await?;
-    let typed_text = typed.messages[0]
-        .content
-        .as_text()
-        .expect("import_docs text message")
-        .text
-        .clone();
+        .await
+        .expect_err("doc_type on the docs-tree route should error");
+    let ServiceError::McpError(typed) = typed else {
+        panic!("expected McpError, got {typed:?}");
+    };
+    assert_eq!(typed.code, ErrorCode::INVALID_PARAMS);
     assert!(
-        typed_text.contains("Pass doc_type \"doc\""),
-        "import_docs states the requested doc type: {typed_text}"
+        typed.message.contains("doc_type")
+            && typed.message.contains("docs tree")
+            && typed.message.contains("frontmatter"),
+        "frontmatter-route doc_type error names the argument and route rule: {}",
+        typed.message
     );
 
     let register = client
@@ -15689,6 +16179,30 @@ async fn import_docs_prompt_validates_and_renders() -> anyhow::Result<()> {
     assert!(
         register_text.contains("register route"),
         "import_docs names the register route: {register_text}"
+    );
+    assert!(
+        register_text.contains("imports the file as raw")
+            && register_text.contains("resets its declared type to raw"),
+        "import_docs states the register-route default and the reset behavior: {register_text}"
+    );
+
+    let register_typed = client
+        .get_prompt(
+            GetPromptRequestParams::new("import_docs").with_arguments(args(&json!({
+                "path": "roots-note.md",
+                "doc_type": "doc",
+            }))),
+        )
+        .await?;
+    let register_typed_text = register_typed.messages[0]
+        .content
+        .as_text()
+        .expect("import_docs text message")
+        .text
+        .clone();
+    assert!(
+        register_typed_text.contains("Pass doc_type \"doc\""),
+        "import_docs accepts doc_type on the register route: {register_typed_text}"
     );
 
     let blank_path = client
@@ -15748,7 +16262,7 @@ async fn import_docs_prompt_validates_and_renders() -> anyhow::Result<()> {
     let unknown_type = client
         .get_prompt(
             GetPromptRequestParams::new("import_docs").with_arguments(args(&json!({
-                "path": "docs/foreign-note.md",
+                "path": "roots-note.md",
                 "doc_type": "story",
             }))),
         )
@@ -15764,6 +16278,43 @@ async fn import_docs_prompt_validates_and_renders() -> anyhow::Result<()> {
             && unknown_type.message.contains("adr"),
         "unknown doc_type error lists the configured doc types: {}",
         unknown_type.message
+    );
+
+    let directory_path = client
+        .get_prompt(
+            GetPromptRequestParams::new("import_docs")
+                .with_arguments(args(&json!({"path": "docs"}))),
+        )
+        .await
+        .expect_err("a directory path should error");
+    let ServiceError::McpError(directory_path) = directory_path else {
+        panic!("expected McpError, got {directory_path:?}");
+    };
+    assert_eq!(directory_path.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        directory_path.message.contains("path")
+            && directory_path.message.contains("not a regular file"),
+        "directory path error names the argument and the file rule: {}",
+        directory_path.message
+    );
+
+    let non_markdown = client
+        .get_prompt(
+            GetPromptRequestParams::new("import_docs")
+                .with_arguments(args(&json!({"path": "NOTES.txt"}))),
+        )
+        .await
+        .expect_err("a non-markdown file should error");
+    let ServiceError::McpError(non_markdown) = non_markdown else {
+        panic!("expected McpError, got {non_markdown:?}");
+    };
+    assert_eq!(non_markdown.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        non_markdown.message.contains("path")
+            && non_markdown.message.contains(".md")
+            && non_markdown.message.contains("NOTES.txt"),
+        "non-markdown error names the argument and the extension rule: {}",
+        non_markdown.message
     );
 
     let omitted_path = client
