@@ -65,6 +65,11 @@ fn guides_prompts_schema_and_gitignore_load_from_resource_files() {
         (resources::PROMPT_CREATE_ISSUE, "prompts/create_issue.md"),
         (resources::PROMPT_FILE_FINDING, "prompts/file_finding.md"),
         (resources::PROMPT_PLAN_WORK, "prompts/plan_work.md"),
+        (resources::PROMPT_REVIEW_ISSUE, "prompts/review_issue.md"),
+        (resources::PROMPT_LINK_RECORDS, "prompts/link_records.md"),
+        (resources::PROMPT_REPAIR_VAULT, "prompts/repair_vault.md"),
+        (resources::PROMPT_SEARCH_VAULT, "prompts/search_vault.md"),
+        (resources::PROMPT_IMPORT_DOCS, "prompts/import_docs.md"),
         (resources::DEFAULT_SCHEMA_YAML, "schemas/default.yaml"),
         (
             resources::ARCHIVE_GITIGNORE_SECTION,
@@ -375,6 +380,200 @@ fn workflow_prompt_preflights_name_the_right_context_sources() {
         assert!(
             text.contains("nask://guide/issues"),
             "{label} names nask://guide/issues for the workflow and type prose: {text}"
+        );
+    }
+}
+
+/// Render the five vault-operation workflow prompts with their fixture values.
+fn render_vault_operation_prompts() -> [(&'static str, String); 5] {
+    let review = resources::render_prompt(
+        resources::PROMPT_REVIEW_ISSUE,
+        &[
+            ("id", "TEST-0001"),
+            ("title", "Ship the review prompt"),
+            ("type", "task"),
+            ("status", "open"),
+        ],
+    )
+    .unwrap();
+    let link = resources::render_prompt(
+        resources::PROMPT_LINK_RECORDS,
+        &[
+            ("source", "TEST-0001"),
+            ("source_kind", "issue"),
+            ("target", "docs/design-note.md"),
+            ("target_kind", "doc"),
+            ("relation", "related"),
+            (
+                "op_clause",
+                "Call the edit tool with target TEST-0001 and a related_add operation naming docs/design-note.md through the issue, doc, or uri field that matches its kind, with an optional label; docs gain a ## Related entry and issues gain a history entry.",
+            ),
+        ],
+    )
+    .unwrap();
+    let repair = resources::render_prompt(
+        resources::PROMPT_REPAIR_VAULT,
+        &[(
+            "scope_clause",
+            "Scope: the whole vault across every repair area.",
+        )],
+    )
+    .unwrap();
+    let search = resources::render_prompt(
+        resources::PROMPT_SEARCH_VAULT,
+        &[("query", "type:adr \"decision\""), ("scope", "all")],
+    )
+    .unwrap();
+    let import = resources::render_prompt(
+        resources::PROMPT_IMPORT_DOCS,
+        &[
+            ("path", "docs/foreign-note.md"),
+            ("route", "frontmatter"),
+            (
+                "type_clause",
+                "Do not pass doc_type; the import keeps the file's own declared type, or uses raw when the file declares none.",
+            ),
+        ],
+    )
+    .unwrap();
+    [
+        ("review_issue", review),
+        ("link_records", link),
+        ("repair_vault", repair),
+        ("search_vault", search),
+        ("import_docs", import),
+    ]
+}
+
+#[test]
+fn vault_operation_prompt_templates_render_preflight_contract_and_recovery() {
+    let prompts = render_vault_operation_prompts();
+    let cases: [(&str, &[&str]); 5] = [
+        (
+            "review_issue",
+            &[
+                "TEST-0001",
+                "Ship the review prompt",
+                "type task, currently open",
+                "Preflight:",
+                "vault_info",
+                "nask://schema",
+                "nask://guide/validation",
+                "Run the validate tool",
+                "comments tool with op add",
+                "file_finding prompt",
+                "Output contract:",
+                "Recovery:",
+                "applied:false",
+            ],
+        ),
+        (
+            "link_records",
+            &[
+                "Relate the issue TEST-0001 and the doc docs/design-note.md through the related relation.",
+                "Preflight:",
+                "nask://guide/links",
+                "nask://reference/op",
+                "vault_info",
+                "nask://schema",
+                "related_add",
+                "Output contract:",
+                "Recovery:",
+            ],
+        ),
+        (
+            "repair_vault",
+            &[
+                "Scope: the whole vault across every repair area.",
+                "Preflight:",
+                "vault_info",
+                "nask://schema",
+                "nask://guide/validation",
+                "validate tool",
+                "doctor_fix",
+                "dry_run: true",
+                "vault_fmt",
+                "workflow, gating, layout, slugs, sections, templates, archive, managed, and index",
+                "Output contract:",
+                "Recovery:",
+            ],
+        ),
+        (
+            "search_vault",
+            &[
+                "Search the vault for type:adr \"decision\" with scope all.",
+                "Preflight:",
+                "vault_info",
+                "nask://reference/query-dsl",
+                "nask://guide/search",
+                "nask://schema",
+                "search tool",
+                "list tool",
+                "reindex",
+                "Output contract:",
+                "Recovery:",
+            ],
+        ),
+        (
+            "import_docs",
+            &[
+                "Import the foreign Markdown file docs/foreign-note.md as a nask doc on the frontmatter route.",
+                "Preflight:",
+                "vault_info",
+                "nask://schema",
+                "nask://guide/docs",
+                "doc_import",
+                "dry_run: true",
+                "keeps the file's own declared type",
+                "Output contract:",
+                "Recovery:",
+            ],
+        ),
+    ];
+    for (label, fragments) in cases {
+        let text = prompts
+            .iter()
+            .find(|(name, _)| *name == label)
+            .map_or("", |(_, text)| text.as_str());
+        for fragment in fragments {
+            assert!(
+                text.contains(fragment),
+                "{label} must carry {fragment:?}: {text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn vault_operation_prompt_preflights_name_the_right_context_sources() {
+    for (label, text) in render_vault_operation_prompts() {
+        let schema_sentences: Vec<&str> = text
+            .split(". ")
+            .filter(|sentence| sentence.contains("nask://schema"))
+            .collect();
+        assert!(
+            !schema_sentences.is_empty(),
+            "{label} names nask://schema: {text}"
+        );
+        for sentence in schema_sentences {
+            assert!(
+                !sentence.contains("issue type")
+                    && !sentence.contains("workflow")
+                    && !sentence.contains("status machine"),
+                "{label} must not point nask://schema at issue types or workflow: {sentence}"
+            );
+            assert!(
+                sentence.contains("issue_fields") || sentence.contains("doc types"),
+                "{label} states what nask://schema carries: {sentence}"
+            );
+        }
+        assert!(
+            text.contains("vault_info"),
+            "{label} names vault_info for the workflow and type map: {text}"
+        );
+        assert!(
+            text.contains("nask://guide/"),
+            "{label} names a guide page for the task prose: {text}"
         );
     }
 }

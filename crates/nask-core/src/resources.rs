@@ -16,7 +16,9 @@
 //!                     registry (the single source for the read dispatch,
 //!                     the listing, and the guide gates)
 //! prompts/           MCP prompt templates (create_issue, file_finding,
-//!                     plan_work, vault_guide, new_adr, triage_issue)
+//!                     import_docs, link_records, new_adr, plan_work,
+//!                     repair_vault, review_issue, search_vault,
+//!                     triage_issue, vault_guide)
 //! instructions.md    the system-instruction payload wired onto
 //!                     InitializeResult.instructions via
 //!                     `ServerConfig::with_instructions` (both protocol
@@ -95,16 +97,37 @@ pub const PROMPT_NEW_ADR: &str = include_str!("../resources/prompts/new_adr.md")
 pub const PROMPT_TRIAGE_ISSUE: &str = include_str!("../resources/prompts/triage_issue.md");
 
 /// The `create_issue` MCP prompt template (`{{ title }}`, `{{ type }}`,
-/// `{{ issue_types }}`, `{{ default_type }}`).
+/// `{{ issue_types }}`, `{{ default_type }}`, `{{ project_note }}`).
 pub const PROMPT_CREATE_ISSUE: &str = include_str!("../resources/prompts/create_issue.md");
 
 /// The `file_finding` MCP prompt template (`{{ title }}`,
-/// `{{ severity }}`).
+/// `{{ issue_types }}`, `{{ default_type }}`, `{{ project_note }}`,
+/// `{{ severity_clause }}`).
 pub const PROMPT_FILE_FINDING: &str = include_str!("../resources/prompts/file_finding.md");
 
 /// The `plan_work` MCP prompt template (`{{ id }}`, `{{ title }}`,
-/// `{{ status }}`).
+/// `{{ type }}`, `{{ status }}`, `{{ parent_clause }}`,
+/// `{{ project_note }}`).
 pub const PROMPT_PLAN_WORK: &str = include_str!("../resources/prompts/plan_work.md");
+
+/// The `review_issue` MCP prompt template (`{{ id }}`, `{{ title }}`,
+/// `{{ type }}`, `{{ status }}`).
+pub const PROMPT_REVIEW_ISSUE: &str = include_str!("../resources/prompts/review_issue.md");
+
+/// The `link_records` MCP prompt template (`{{ source }}`,
+/// `{{ source_kind }}`, `{{ target }}`, `{{ target_kind }}`,
+/// `{{ relation }}`, `{{ op_clause }}`).
+pub const PROMPT_LINK_RECORDS: &str = include_str!("../resources/prompts/link_records.md");
+
+/// The `repair_vault` MCP prompt template (`{{ scope_clause }}`).
+pub const PROMPT_REPAIR_VAULT: &str = include_str!("../resources/prompts/repair_vault.md");
+
+/// The `search_vault` MCP prompt template (`{{ query }}`, `{{ scope }}`).
+pub const PROMPT_SEARCH_VAULT: &str = include_str!("../resources/prompts/search_vault.md");
+
+/// The `import_docs` MCP prompt template (`{{ path }}`, `{{ route }}`,
+/// `{{ type_clause }}`).
+pub const PROMPT_IMPORT_DOCS: &str = include_str!("../resources/prompts/import_docs.md");
 
 /// The built-in default doc-type schema (compiled into the binary, never
 /// written to disk by `nask init`). Per-vault customization lives in the
