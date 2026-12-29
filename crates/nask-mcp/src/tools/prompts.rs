@@ -105,12 +105,22 @@ enum IssueLookup {
     Ambiguous(Vec<issue::Issue>),
 }
 
-/// The resolved `plan_work` target, carrying whether the issue's type is
-/// a leaf type (leaf types cannot parent children).
+/// Whether an issue's type can parent children under the vault's type
+/// map: a leaf type cannot parent, a configured non-leaf type can, and
+/// an unconfigured type is rejected as a parent by `issue_create`.
+enum ParentCapability {
+    Leaf,
+    Parent,
+    Unconfigured,
+}
+
+/// The resolved `plan_work` target, carrying the parent capability of
+/// the issue's type and the vault project note.
 enum PlanTarget {
     Found {
         issue: Box<issue::Issue>,
-        leaf: bool,
+        parent: ParentCapability,
+        project_note: String,
     },
     NotFound,
     Ambiguous(Vec<issue::Issue>),
@@ -374,10 +384,16 @@ impl NaskServer {
                             Some(json!({"prompt": "plan_work"})),
                         )
                     })?;
-                    let leaf = machine
-                        .machine_for(&issue.r#type)
-                        .is_ok_and(|config| config.leaf);
-                    PlanTarget::Found { issue, leaf }
+                    let parent = match machine.machine_for(&issue.r#type) {
+                        Ok(config) if config.leaf => ParentCapability::Leaf,
+                        Ok(_) => ParentCapability::Parent,
+                        Err(_) => ParentCapability::Unconfigured,
+                    };
+                    PlanTarget::Found {
+                        issue,
+                        parent,
+                        project_note: project_note(&vault),
+                    }
                 }
                 IssueLookup::NotFound => PlanTarget::NotFound,
                 IssueLookup::Ambiguous(candidates) => PlanTarget::Ambiguous(candidates),
@@ -385,8 +401,12 @@ impl NaskServer {
         })
         .await
         .map_err(|join| crate::blocking_join_mcp_error("plan_work", &join))??;
-        let (issue, leaf) = match target {
-            PlanTarget::Found { issue, leaf } => (issue, leaf),
+        let (issue, parent, project_note) = match target {
+            PlanTarget::Found {
+                issue,
+                parent,
+                project_note,
+            } => (issue, parent, project_note),
             PlanTarget::NotFound => {
                 return Err(McpError::invalid_params(
                     format!(
@@ -418,16 +438,19 @@ impl NaskServer {
                 ));
             }
         };
-        let parent_clause = if leaf {
-            format!(
+        let parent_clause = match parent {
+            ParentCapability::Leaf => format!(
                 "Issue {} has leaf type {}, which cannot parent children: present the plan without filing child issues, or re-home the work under a non-leaf parent first.",
                 issue.id, issue.r#type
-            )
-        } else {
-            format!(
+            ),
+            ParentCapability::Parent => format!(
                 "Issue {} has type {}, which can parent children.",
                 issue.id, issue.r#type
-            )
+            ),
+            ParentCapability::Unconfigured => format!(
+                "Issue {} has type {}, which the vault's type map does not configure: issue_create rejects an unconfigured parent type, so present the plan without filing child issues or re-home the work under a configured non-leaf parent first.",
+                issue.id, issue.r#type
+            ),
         };
         let status = issue.status.to_string();
         let text = prompt_text(
@@ -438,6 +461,7 @@ impl NaskServer {
                 ("type", &issue.r#type),
                 ("status", &status),
                 ("parent_clause", &parent_clause),
+                ("project_note", &project_note),
             ],
         )?;
         Ok(

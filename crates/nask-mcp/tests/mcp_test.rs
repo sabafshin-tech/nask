@@ -13895,6 +13895,37 @@ async fn create_issue_prompt_renders_the_project_requirement() -> anyhow::Result
         "file_finding carries the same project requirement: {finding_text}"
     );
 
+    let issue = client
+        .call_tool(
+            CallToolRequestParams::new("issue_create").with_arguments(args(&json!({
+                "title": "Project slice parent",
+                "project": "alpha",
+            }))),
+        )
+        .await?;
+    assert!(!issue.is_error.unwrap_or(false), "{}", first_text(&issue));
+    let issue_id = issue.structured_content.expect("issue created")["id"]
+        .as_str()
+        .expect("issue id")
+        .to_string();
+    let plan = client
+        .get_prompt(
+            GetPromptRequestParams::new("plan_work")
+                .with_arguments(args(&json!({"issue_id": issue_id}))),
+        )
+        .await?;
+    let plan_text = plan.messages[0]
+        .content
+        .as_text()
+        .expect("plan_work text message")
+        .text
+        .clone();
+    assert!(
+        plan_text.contains("requires project on every issue")
+            && plan_text.contains("configured projects: alpha, beta"),
+        "plan_work carries the same project requirement: {plan_text}"
+    );
+
     teardown(server_handle, client).await;
     Ok(())
 }
@@ -14146,6 +14177,11 @@ async fn plan_work_prompt_validates_and_renders() -> anyhow::Result<()> {
         !text.contains("missing or unreadable"),
         "plan_work does not carry unreachable not-found recovery copy: {text}"
     );
+    assert!(
+        text.contains("configures no projects")
+            && text.contains("pass project only when the request names one"),
+        "plan_work states the no-project note on a single-board vault: {text}"
+    );
     assert!(text.contains("Preflight:"), "{text}");
     assert!(
         text.contains("read the issue first with the read tool"),
@@ -14379,6 +14415,61 @@ async fn plan_work_prompt_renders_leaf_parent_guidance() -> anyhow::Result<()> {
     assert!(
         !text.contains("which can parent children"),
         "leaf parent guidance does not claim it can parent: {text}"
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn plan_work_prompt_renders_unconfigured_parent_type_clause() -> anyhow::Result<()> {
+    let root = temp_vault("plan-work-unconfigured-parent");
+    let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("issue_create")
+                .with_arguments(args(&json!({"title": "Stale type parent"}))),
+        )
+        .await?;
+    assert!(
+        !created.is_error.unwrap_or(false),
+        "{}",
+        first_text(&created)
+    );
+    let issue_id = created.structured_content.expect("issue created")["id"]
+        .as_str()
+        .expect("issue id")
+        .to_string();
+    fs::write(
+        root.join(".nask/nask.yaml"),
+        "version: \"1\"\nprefix: TEST\ntypes:\n  incident: {}\n",
+    )?;
+
+    let plan = client
+        .get_prompt(
+            GetPromptRequestParams::new("plan_work")
+                .with_arguments(args(&json!({"issue_id": issue_id}))),
+        )
+        .await?;
+    let text = plan.messages[0]
+        .content
+        .as_text()
+        .expect("plan_work text message")
+        .text
+        .clone();
+    assert!(
+        text.contains(&format!(
+            "Issue {issue_id} has type task, which the vault's type map does not configure"
+        )),
+        "an unconfigured parent type is called out: {text}"
+    );
+    assert!(
+        text.contains("issue_create rejects an unconfigured parent type"),
+        "the unconfigured clause names the create rejection: {text}"
+    );
+    assert!(
+        !text.contains("which can parent children"),
+        "an unconfigured parent type must not claim it can parent: {text}"
     );
 
     teardown(server_handle, client).await;

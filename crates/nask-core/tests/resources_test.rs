@@ -253,6 +253,10 @@ fn render_workflow_prompts() -> (String, String, String) {
             ("type", "task"),
             ("status", "open"),
             (
+                "project_note",
+                "This vault configures no projects; pass project only when the request names one.",
+            ),
+            (
                 "parent_clause",
                 "Issue TEST-0001 has type task, which can parent children.",
             ),
@@ -312,6 +316,7 @@ fn workflow_prompt_templates_render_preflight_contract_and_recovery() {
     for fragment in [
         "issue TEST-0001 (Ship the prompt), type task, currently open",
         "can parent children",
+        "configures no projects",
         "Preflight:",
         "read the issue first with the read tool",
         "List its live children with the list tool",
