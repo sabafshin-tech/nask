@@ -468,6 +468,11 @@ fn served_bodies_and_shipped_prose_resolve_their_nask_tokens() {
         ("prompts/create_issue.md", resources::PROMPT_CREATE_ISSUE),
         ("prompts/file_finding.md", resources::PROMPT_FILE_FINDING),
         ("prompts/plan_work.md", resources::PROMPT_PLAN_WORK),
+        ("prompts/review_issue.md", resources::PROMPT_REVIEW_ISSUE),
+        ("prompts/link_records.md", resources::PROMPT_LINK_RECORDS),
+        ("prompts/repair_vault.md", resources::PROMPT_REPAIR_VAULT),
+        ("prompts/search_vault.md", resources::PROMPT_SEARCH_VAULT),
+        ("prompts/import_docs.md", resources::PROMPT_IMPORT_DOCS),
     ] {
         let findings = guide::nask_liveness_findings(text);
         assert!(
