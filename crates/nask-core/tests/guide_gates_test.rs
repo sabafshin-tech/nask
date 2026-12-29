@@ -465,6 +465,9 @@ fn served_bodies_and_shipped_prose_resolve_their_nask_tokens() {
         ("prompts/vault-guide.md", resources::PROMPT_VAULT_GUIDE),
         ("prompts/new_adr.md", resources::PROMPT_NEW_ADR),
         ("prompts/triage_issue.md", resources::PROMPT_TRIAGE_ISSUE),
+        ("prompts/create_issue.md", resources::PROMPT_CREATE_ISSUE),
+        ("prompts/file_finding.md", resources::PROMPT_FILE_FINDING),
+        ("prompts/plan_work.md", resources::PROMPT_PLAN_WORK),
     ] {
         let findings = guide::nask_liveness_findings(text);
         assert!(

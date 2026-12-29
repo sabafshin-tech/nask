@@ -62,6 +62,9 @@ fn guides_prompts_schema_and_gitignore_load_from_resource_files() {
         (resources::PROMPT_VAULT_GUIDE, "prompts/vault-guide.md"),
         (resources::PROMPT_NEW_ADR, "prompts/new_adr.md"),
         (resources::PROMPT_TRIAGE_ISSUE, "prompts/triage_issue.md"),
+        (resources::PROMPT_CREATE_ISSUE, "prompts/create_issue.md"),
+        (resources::PROMPT_FILE_FINDING, "prompts/file_finding.md"),
+        (resources::PROMPT_PLAN_WORK, "prompts/plan_work.md"),
         (resources::DEFAULT_SCHEMA_YAML, "schemas/default.yaml"),
         (
             resources::ARCHIVE_GITIGNORE_SECTION,
@@ -210,6 +213,170 @@ fn prompt_templates_render_with_context() {
         !guide.contains("scratch vault"),
         "vault_guide must not carry test-scaffold wording: {guide}"
     );
+}
+
+/// Render the three workflow prompts with their fixture values.
+fn render_workflow_prompts() -> (String, String, String) {
+    let create = resources::render_prompt(
+        resources::PROMPT_CREATE_ISSUE,
+        &[
+            ("title", "Capture the sync gap"),
+            ("type", "task"),
+            ("issue_types", "bug, epic, feature, sub-issue, task"),
+            ("default_type", "task"),
+            (
+                "project_note",
+                "This vault requires project on every issue; pass one of the configured projects: alpha, beta.",
+            ),
+        ],
+    )
+    .unwrap();
+    let finding = resources::render_prompt(
+        resources::PROMPT_FILE_FINDING,
+        &[
+            ("title", "Stale token accepted"),
+            ("issue_types", "bug, epic, feature, sub-issue, task"),
+            ("default_type", "task"),
+            (
+                "project_note",
+                "This vault configures no projects; pass project only when the request names one.",
+            ),
+            ("severity_clause", "Set the severity field to Major."),
+        ],
+    )
+    .unwrap();
+    let plan = resources::render_prompt(
+        resources::PROMPT_PLAN_WORK,
+        &[
+            ("id", "TEST-0001"),
+            ("title", "Ship the prompt"),
+            ("type", "task"),
+            ("status", "open"),
+            (
+                "project_note",
+                "This vault configures no projects; pass project only when the request names one.",
+            ),
+            (
+                "parent_clause",
+                "Issue TEST-0001 has type task, which can parent children.",
+            ),
+        ],
+    )
+    .unwrap();
+    (create, finding, plan)
+}
+
+#[test]
+fn workflow_prompt_templates_render_preflight_contract_and_recovery() {
+    let (create, finding, plan) = render_workflow_prompts();
+    for fragment in [
+        "\"Capture the sync gap\"",
+        "with type task",
+        "Preflight:",
+        "vault_info",
+        "nask://schema",
+        "bug, epic, feature, sub-issue, task",
+        "default type is task",
+        "configured projects: alpha, beta",
+        "priority, label, and fields",
+        "the read entry carries its path",
+        "Output contract:",
+        "Recovery:",
+        "applied:false",
+    ] {
+        assert!(
+            create.contains(fragment),
+            "create_issue must carry {fragment:?}: {create}"
+        );
+    }
+    assert!(
+        !create.contains("labels, and fields"),
+        "create_issue must not name a labels argument: {create}"
+    );
+
+    for fragment in [
+        "\"Stale token accepted\"",
+        "Set the severity field to Major.",
+        "configured issue types are bug, epic, feature, sub-issue, task",
+        "default type is task",
+        "bug issue with the bug template when the vault configures that type and template",
+        "Preflight:",
+        "read the affected vault document with the read tool",
+        "inspect the affected source or configuration file with your own file tools",
+        "Output contract:",
+        "Recovery:",
+        "applied:false",
+    ] {
+        assert!(
+            finding.contains(fragment),
+            "file_finding must carry {fragment:?}: {finding}"
+        );
+    }
+
+    for fragment in [
+        "issue TEST-0001 (Ship the prompt), type task, currently open",
+        "can parent children",
+        "configures no projects",
+        "Preflight:",
+        "read the issue first with the read tool",
+        "List its live children with the list tool",
+        "Output contract:",
+        "Recovery:",
+        "applied:false",
+    ] {
+        assert!(
+            plan.contains(fragment),
+            "plan_work must carry {fragment:?}: {plan}"
+        );
+    }
+    assert!(
+        !plan.contains("missing or unreadable"),
+        "plan_work recovery does not duplicate the handler's not-found recovery: {plan}"
+    );
+}
+
+#[test]
+fn workflow_prompt_preflights_name_the_right_context_sources() {
+    let (create, finding, plan) = render_workflow_prompts();
+    // vault_info carries the status workflow and issue type map;
+    // nask://schema carries declared issue_fields and doc types;
+    // nask://guide/issues carries the workflow and type prose. A
+    // sentence naming nask://schema must not claim issue types or the
+    // workflow.
+    for (label, text) in [
+        ("create_issue", &create),
+        ("file_finding", &finding),
+        ("plan_work", &plan),
+    ] {
+        let schema_sentences: Vec<&str> = text
+            .split(". ")
+            .filter(|sentence| sentence.contains("nask://schema"))
+            .collect();
+        assert!(
+            !schema_sentences.is_empty(),
+            "{label} names nask://schema: {text}"
+        );
+        for sentence in schema_sentences {
+            assert!(
+                !sentence.contains("issue type")
+                    && !sentence.contains("workflow")
+                    && !sentence.contains("status machine"),
+                "{label} must not point nask://schema at issue types or workflow: {sentence}"
+            );
+            assert!(
+                sentence.contains("issue_fields") || sentence.contains("doc types"),
+                "{label} states what nask://schema carries: {sentence}"
+            );
+        }
+        assert!(
+            text.contains("vault_info"),
+            "{label} names vault_info for the workflow and type map: {text}"
+        );
+        assert!(
+            text.contains("nask://guide/issues"),
+            "{label} names nask://guide/issues for the workflow and type prose: {text}"
+        );
+    }
 }
 
 #[test]

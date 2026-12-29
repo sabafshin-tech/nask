@@ -19,8 +19,9 @@ The server's instruction text is directive-shaped: the close wall, template-foll
   (`nask://template/docs/{name}` and `nask://template/issues/{name}`).
   `resource_get` fetches any served resource for clients that cannot read
   resources directly.
-- **Prompts** are user-invoked templates: `new_adr`, `triage_issue`,
-  and `vault_guide` (a vault orientation prompt).
+- **Prompts** are user-invoked templates: `create_issue`, `file_finding`,
+  `new_adr`, `plan_work`, `triage_issue`, and `vault_guide` (a vault
+  orientation prompt).
 
 The resource listing carries per-entry discovery metadata: a display title and MIME type (`text/markdown`; YAML for the effective schema), and page entries carry audience/priority annotations derived from the page registry, so tree and list UIs can order and label entries. The server declares the
 `completions` capability: each advertised template reference

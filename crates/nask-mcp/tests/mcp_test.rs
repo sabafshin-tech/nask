@@ -13415,10 +13415,43 @@ async fn prompts_listed_and_gettable() -> anyhow::Result<()> {
     assert!(names.contains(&"vault_guide"), "{names:?}");
     assert!(names.contains(&"new_adr"), "{names:?}");
     assert!(names.contains(&"triage_issue"), "{names:?}");
-    // Every prompt advertises a description.
-    assert!(prompts.iter().all(|prompt| prompt.description.is_some()));
+    assert!(names.contains(&"create_issue"), "{names:?}");
+    assert!(names.contains(&"file_finding"), "{names:?}");
+    assert!(names.contains(&"plan_work"), "{names:?}");
+    assert_eq!(names.len(), 6, "expected six prompts: {names:?}");
+    // Every prompt advertises a single-line plain-prose description and
+    // every argument advertises a plain-prose description.
+    for prompt in &prompts {
+        let description = prompt
+            .description
+            .as_deref()
+            .unwrap_or_else(|| panic!("missing description for {}", prompt.name));
+        assert!(
+            !description.contains('\n') && !description.contains('`'),
+            "{} description must be plain prose: {description}",
+            prompt.name
+        );
+        for argument in prompt.arguments.iter().flatten() {
+            let argument_description = argument.description.as_deref().unwrap_or_else(|| {
+                panic!(
+                    "{} argument {} lacks a description",
+                    prompt.name, argument.name
+                )
+            });
+            assert!(
+                !argument_description.contains('\n')
+                    && !argument_description.contains('`')
+                    && !argument_description.contains("://"),
+                "{} argument {} description must be plain prose: {argument_description}",
+                prompt.name,
+                argument.name
+            );
+        }
+    }
     // Argument contracts: vault_guide takes none, new_adr requires title
-    // with an optional status, triage_issue requires issue_id.
+    // with an optional status, triage_issue requires issue_id, create_issue
+    // requires title with an optional issue_type, file_finding requires
+    // title with an optional severity, plan_work requires issue_id.
     let find_prompt = |name: &str| {
         prompts
             .iter()
@@ -13457,6 +13490,47 @@ async fn prompts_listed_and_gettable() -> anyhow::Result<()> {
     assert!(
         triage_args.contains(&("issue_id", Some(true))),
         "triage_issue issue_id is required: {triage_args:?}"
+    );
+    let create_args: Vec<(&str, Option<bool>)> = find_prompt("create_issue")
+        .arguments
+        .as_ref()
+        .expect("create_issue advertises arguments")
+        .iter()
+        .map(|argument| (argument.name.as_str(), argument.required))
+        .collect();
+    assert!(
+        create_args.contains(&("title", Some(true))),
+        "create_issue title is required: {create_args:?}"
+    );
+    assert!(
+        create_args.contains(&("issue_type", Some(false))),
+        "create_issue issue_type is optional: {create_args:?}"
+    );
+    let finding_args: Vec<(&str, Option<bool>)> = find_prompt("file_finding")
+        .arguments
+        .as_ref()
+        .expect("file_finding advertises arguments")
+        .iter()
+        .map(|argument| (argument.name.as_str(), argument.required))
+        .collect();
+    assert!(
+        finding_args.contains(&("title", Some(true))),
+        "file_finding title is required: {finding_args:?}"
+    );
+    assert!(
+        finding_args.contains(&("severity", Some(false))),
+        "file_finding severity is optional: {finding_args:?}"
+    );
+    let plan_args: Vec<(&str, Option<bool>)> = find_prompt("plan_work")
+        .arguments
+        .as_ref()
+        .expect("plan_work advertises arguments")
+        .iter()
+        .map(|argument| (argument.name.as_str(), argument.required))
+        .collect();
+    assert!(
+        plan_args.contains(&("issue_id", Some(true))),
+        "plan_work issue_id is required: {plan_args:?}"
     );
 
     let guide = client
@@ -13568,6 +13642,868 @@ async fn prompts_listed_and_gettable() -> anyhow::Result<()> {
         .await
         .expect_err("unknown issue should error");
     assert!(matches!(missing, ServiceError::McpError(_)));
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn create_issue_prompt_validates_and_renders() -> anyhow::Result<()> {
+    let (server_handle, client) =
+        spawn_server(Vault::init(&temp_vault("create-issue-prompt"), "TEST")?).await;
+
+    let created = client
+        .get_prompt(
+            GetPromptRequestParams::new("create_issue")
+                .with_arguments(args(&json!({"title": "Capture the sync gap"}))),
+        )
+        .await?;
+    assert_eq!(
+        created.messages.len(),
+        1,
+        "create_issue returns one message"
+    );
+    assert_eq!(created.messages[0].role, rmcp::model::Role::User);
+    let created_text = created.messages[0]
+        .content
+        .as_text()
+        .expect("create_issue text message")
+        .text
+        .clone();
+    assert!(
+        created_text.contains("\"Capture the sync gap\""),
+        "{created_text}"
+    );
+    assert!(
+        created_text.contains("with type task"),
+        "create_issue applies the default type: {created_text}"
+    );
+    assert!(created_text.contains("Preflight:"), "{created_text}");
+    assert!(created_text.contains("vault_info"), "{created_text}");
+    assert!(created_text.contains("nask://schema"), "{created_text}");
+    assert!(
+        created_text.contains("configures no projects"),
+        "a single-board vault states that project is not required: {created_text}"
+    );
+    assert!(
+        created_text.contains("priority, label, and fields"),
+        "create_issue names the label wire argument: {created_text}"
+    );
+    assert!(
+        created_text.contains("the read entry carries its path"),
+        "create_issue sources the issue path from the read-back: {created_text}"
+    );
+    assert!(created_text.contains("Output contract:"), "{created_text}");
+    assert!(created_text.contains("Recovery:"), "{created_text}");
+    assert!(created_text.contains("applied:false"), "{created_text}");
+    assert!(
+        created
+            .description
+            .as_deref()
+            .is_some_and(|description| description.contains("Capture the sync gap")),
+        "create_issue description names the title"
+    );
+
+    let typed = client
+        .get_prompt(
+            GetPromptRequestParams::new("create_issue").with_arguments(args(
+                &json!({"title": "Capture the sync gap", "issue_type": "bug"}),
+            )),
+        )
+        .await?;
+    let typed_text = typed.messages[0]
+        .content
+        .as_text()
+        .expect("typed create_issue text message")
+        .text
+        .clone();
+    assert!(typed_text.contains("with type bug"), "{typed_text}");
+
+    let blank_title = client
+        .get_prompt(
+            GetPromptRequestParams::new("create_issue")
+                .with_arguments(args(&json!({"title": "  "}))),
+        )
+        .await
+        .expect_err("blank title should error");
+    let ServiceError::McpError(blank_title) = blank_title else {
+        panic!("expected McpError, got {blank_title:?}");
+    };
+    assert_eq!(blank_title.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        blank_title.message.contains("title") && blank_title.message.contains("not be blank"),
+        "blank title error names the argument and fix: {}",
+        blank_title.message
+    );
+
+    let blank_type = client
+        .get_prompt(
+            GetPromptRequestParams::new("create_issue").with_arguments(args(
+                &json!({"title": "Capture the sync gap", "issue_type": " "}),
+            )),
+        )
+        .await
+        .expect_err("blank issue_type should error");
+    let ServiceError::McpError(blank_type) = blank_type else {
+        panic!("expected McpError, got {blank_type:?}");
+    };
+    assert_eq!(blank_type.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        blank_type.message.contains("issue_type") && blank_type.message.contains("not be blank"),
+        "blank issue_type error names the argument: {}",
+        blank_type.message
+    );
+
+    let unknown_type = client
+        .get_prompt(
+            GetPromptRequestParams::new("create_issue").with_arguments(args(
+                &json!({"title": "Capture the sync gap", "issue_type": "story"}),
+            )),
+        )
+        .await
+        .expect_err("unknown issue_type should error");
+    let ServiceError::McpError(unknown_type) = unknown_type else {
+        panic!("expected McpError, got {unknown_type:?}");
+    };
+    assert_eq!(unknown_type.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        unknown_type.message.contains("issue_type")
+            && unknown_type.message.contains("must be one of")
+            && unknown_type.message.contains("bug"),
+        "unknown issue_type error lists the configured types: {}",
+        unknown_type.message
+    );
+
+    let missing_title = client
+        .get_prompt(GetPromptRequestParams::new("create_issue"))
+        .await
+        .expect_err("omitted title should error");
+    let ServiceError::McpError(missing_title) = missing_title else {
+        panic!("expected McpError, got {missing_title:?}");
+    };
+    assert_eq!(missing_title.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        missing_title.message.contains("title"),
+        "missing title error names the argument: {}",
+        missing_title.message
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn create_issue_prompt_validates_against_the_vault_type_map() -> anyhow::Result<()> {
+    let root = temp_vault("create-issue-type-map");
+    let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
+    fs::write(
+        root.join(".nask/nask.yaml"),
+        "version: \"1\"\nprefix: TEST\ntypes:\n  task: {}\n  incident: {}\n",
+    )?;
+
+    let configured = client
+        .get_prompt(
+            GetPromptRequestParams::new("create_issue").with_arguments(args(
+                &json!({"title": "Capture the incident", "issue_type": "incident"}),
+            )),
+        )
+        .await?;
+    let configured_text = configured.messages[0]
+        .content
+        .as_text()
+        .expect("create_issue text message")
+        .text
+        .clone();
+    assert!(
+        configured_text.contains("with type incident"),
+        "a vault-configured type is accepted: {configured_text}"
+    );
+    assert!(
+        configured_text.contains("configured issue types are incident, task"),
+        "the rendered prompt lists the vault's types: {configured_text}"
+    );
+
+    let unconfigured = client
+        .get_prompt(
+            GetPromptRequestParams::new("create_issue").with_arguments(args(
+                &json!({"title": "Capture the incident", "issue_type": "bug"}),
+            )),
+        )
+        .await
+        .expect_err("a built-in type absent from the vault map should error");
+    let ServiceError::McpError(unconfigured) = unconfigured else {
+        panic!("expected McpError, got {unconfigured:?}");
+    };
+    assert_eq!(unconfigured.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        unconfigured
+            .message
+            .contains("must be one of: incident, task (found \"bug\")"),
+        "the error lists the vault's configured types: {}",
+        unconfigured.message
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn create_issue_prompt_renders_the_project_requirement() -> anyhow::Result<()> {
+    let root = temp_vault("create-issue-projects");
+    let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
+    fs::write(
+        root.join(".nask/nask.yaml"),
+        "version: \"1\"\nprefix: TEST\nprojects:\n  - alpha\n  - beta\n",
+    )?;
+
+    let created = client
+        .get_prompt(
+            GetPromptRequestParams::new("create_issue")
+                .with_arguments(args(&json!({"title": "Capture the project work"}))),
+        )
+        .await?;
+    let created_text = created.messages[0]
+        .content
+        .as_text()
+        .expect("create_issue text message")
+        .text
+        .clone();
+    assert!(
+        created_text.contains("requires project on every issue"),
+        "a projects: vault states the project requirement: {created_text}"
+    );
+    assert!(
+        created_text.contains("configured projects: alpha, beta"),
+        "the prompt lists the configured projects: {created_text}"
+    );
+
+    let finding = client
+        .get_prompt(
+            GetPromptRequestParams::new("file_finding")
+                .with_arguments(args(&json!({"title": "Project finding"}))),
+        )
+        .await?;
+    let finding_text = finding.messages[0]
+        .content
+        .as_text()
+        .expect("file_finding text message")
+        .text
+        .clone();
+    assert!(
+        finding_text.contains("requires project on every issue")
+            && finding_text.contains("configured projects: alpha, beta"),
+        "file_finding carries the same project requirement: {finding_text}"
+    );
+
+    let issue = client
+        .call_tool(
+            CallToolRequestParams::new("issue_create").with_arguments(args(&json!({
+                "title": "Project slice parent",
+                "project": "alpha",
+            }))),
+        )
+        .await?;
+    assert!(!issue.is_error.unwrap_or(false), "{}", first_text(&issue));
+    let issue_id = issue.structured_content.expect("issue created")["id"]
+        .as_str()
+        .expect("issue id")
+        .to_string();
+    let plan = client
+        .get_prompt(
+            GetPromptRequestParams::new("plan_work")
+                .with_arguments(args(&json!({"issue_id": issue_id}))),
+        )
+        .await?;
+    let plan_text = plan.messages[0]
+        .content
+        .as_text()
+        .expect("plan_work text message")
+        .text
+        .clone();
+    assert!(
+        plan_text.contains("requires project on every issue")
+            && plan_text.contains("configured projects: alpha, beta"),
+        "plan_work carries the same project requirement: {plan_text}"
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn file_finding_prompt_validates_and_renders() -> anyhow::Result<()> {
+    let (server_handle, client) =
+        spawn_server(Vault::init(&temp_vault("file-finding-prompt"), "TEST")?).await;
+
+    let finding = client
+        .get_prompt(
+            GetPromptRequestParams::new("file_finding").with_arguments(args(
+                &json!({"title": "Stale token accepted", "severity": "Major"}),
+            )),
+        )
+        .await?;
+    assert_eq!(
+        finding.messages.len(),
+        1,
+        "file_finding returns one message"
+    );
+    assert_eq!(finding.messages[0].role, rmcp::model::Role::User);
+    let text = finding.messages[0]
+        .content
+        .as_text()
+        .expect("file_finding text message")
+        .text
+        .clone();
+    assert!(text.contains("\"Stale token accepted\""), "{text}");
+    assert!(text.contains("Set the severity field to Major."), "{text}");
+    assert!(
+        text.contains("configured issue types are bug, epic, feature, sub-issue, task"),
+        "file_finding renders the vault's issue types: {text}"
+    );
+    assert!(text.contains("default type is task"), "{text}");
+    assert!(
+        text.contains(
+            "bug issue with the bug template when the vault configures that type and template"
+        ),
+        "file_finding phrases the bug type and template conditionally: {text}"
+    );
+    assert!(text.contains("Preflight:"), "{text}");
+    assert!(
+        text.contains("read the affected vault document with the read tool"),
+        "{text}"
+    );
+    assert!(
+        text.contains("inspect the affected source or configuration file with your own file tools"),
+        "{text}"
+    );
+    assert!(text.contains("Output contract:"), "{text}");
+    assert!(text.contains("Recovery:"), "{text}");
+    assert!(text.contains("applied:false"), "{text}");
+    assert!(
+        finding
+            .description
+            .as_deref()
+            .is_some_and(|description| description.contains("Stale token accepted")),
+        "file_finding description names the title"
+    );
+
+    let unspecified = client
+        .get_prompt(
+            GetPromptRequestParams::new("file_finding")
+                .with_arguments(args(&json!({"title": "Stale token accepted"}))),
+        )
+        .await?;
+    let unspecified_text = unspecified.messages[0]
+        .content
+        .as_text()
+        .expect("file_finding text message")
+        .text
+        .clone();
+    assert!(
+        unspecified_text.contains(
+            "Assess the severity from the evidence using Blocker, Critical, Major, Minor, or SeverityUnassigned, and set that value before creating."
+        ),
+        "omitted severity routes to an evidence-based assessment: {unspecified_text}"
+    );
+    assert!(
+        !unspecified_text.contains("set to unspecified"),
+        "omitted severity does not render an unspecified assignment: {unspecified_text}"
+    );
+
+    let blank_title = client
+        .get_prompt(
+            GetPromptRequestParams::new("file_finding")
+                .with_arguments(args(&json!({"title": "\t"}))),
+        )
+        .await
+        .expect_err("blank title should error");
+    let ServiceError::McpError(blank_title) = blank_title else {
+        panic!("expected McpError, got {blank_title:?}");
+    };
+    assert_eq!(blank_title.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        blank_title.message.contains("title") && blank_title.message.contains("not be blank"),
+        "blank title error names the argument and fix: {}",
+        blank_title.message
+    );
+
+    let blank_severity = client
+        .get_prompt(
+            GetPromptRequestParams::new("file_finding").with_arguments(args(
+                &json!({"title": "Stale token accepted", "severity": "   "}),
+            )),
+        )
+        .await
+        .expect_err("blank severity should error");
+    let ServiceError::McpError(blank_severity) = blank_severity else {
+        panic!("expected McpError, got {blank_severity:?}");
+    };
+    assert_eq!(blank_severity.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        blank_severity.message.contains("severity")
+            && blank_severity.message.contains("not be blank"),
+        "blank severity error names the argument: {}",
+        blank_severity.message
+    );
+
+    let unknown_severity = client
+        .get_prompt(
+            GetPromptRequestParams::new("file_finding").with_arguments(args(
+                &json!({"title": "Stale token accepted", "severity": "Huge"}),
+            )),
+        )
+        .await
+        .expect_err("unknown severity should error");
+    let ServiceError::McpError(unknown_severity) = unknown_severity else {
+        panic!("expected McpError, got {unknown_severity:?}");
+    };
+    assert_eq!(unknown_severity.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        unknown_severity.message.contains("severity")
+            && unknown_severity.message.contains("must be one of")
+            && unknown_severity.message.contains("Blocker")
+            && unknown_severity.message.contains("SeverityUnassigned"),
+        "unknown severity error lists the allowed values: {}",
+        unknown_severity.message
+    );
+
+    let missing_title = client
+        .get_prompt(GetPromptRequestParams::new("file_finding"))
+        .await
+        .expect_err("omitted title should error");
+    let ServiceError::McpError(missing_title) = missing_title else {
+        panic!("expected McpError, got {missing_title:?}");
+    };
+    assert_eq!(missing_title.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        missing_title.message.contains("title"),
+        "missing title error names the argument: {}",
+        missing_title.message
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn file_finding_prompt_validates_against_the_vault_type_map() -> anyhow::Result<()> {
+    let root = temp_vault("file-finding-type-map");
+    let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
+    fs::write(
+        root.join(".nask/nask.yaml"),
+        "version: \"1\"\nprefix: TEST\ntypes:\n  task: {}\n  incident: {}\n",
+    )?;
+
+    let finding = client
+        .get_prompt(
+            GetPromptRequestParams::new("file_finding")
+                .with_arguments(args(&json!({"title": "Capture the incident"}))),
+        )
+        .await?;
+    let text = finding.messages[0]
+        .content
+        .as_text()
+        .expect("file_finding text message")
+        .text
+        .clone();
+    assert!(
+        text.contains("configured issue types are incident, task"),
+        "a custom type map is rendered instead of the built-in list: {text}"
+    );
+    assert!(
+        text.contains("default type is task"),
+        "the vault default type is rendered: {text}"
+    );
+    assert!(
+        text.contains(
+            "bug issue with the bug template when the vault configures that type and template"
+        ),
+        "the bug type and template are conditional: {text}"
+    );
+    assert!(!text.contains("bug, epic"), "{text}");
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn plan_work_prompt_validates_and_renders() -> anyhow::Result<()> {
+    let (server_handle, client) =
+        spawn_server(Vault::init(&temp_vault("plan-work-prompt"), "TEST")?).await;
+
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("issue_create")
+                .with_arguments(args(&json!({"title": "Ship the prompt"}))),
+        )
+        .await?;
+    assert!(
+        !created.is_error.unwrap_or(false),
+        "{}",
+        first_text(&created)
+    );
+    let issue_id = created.structured_content.expect("issue created")["id"]
+        .as_str()
+        .expect("issue id")
+        .to_string();
+
+    let plan = client
+        .get_prompt(
+            GetPromptRequestParams::new("plan_work")
+                .with_arguments(args(&json!({"issue_id": issue_id}))),
+        )
+        .await?;
+    assert_eq!(plan.messages.len(), 1, "plan_work returns one message");
+    assert_eq!(plan.messages[0].role, rmcp::model::Role::User);
+    let text = plan.messages[0]
+        .content
+        .as_text()
+        .expect("plan_work text message")
+        .text
+        .clone();
+    assert!(text.contains(&issue_id), "{text}");
+    assert!(text.contains("Ship the prompt"), "{text}");
+    assert!(
+        text.contains("type task, currently open"),
+        "plan_work names the parent type and status: {text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "Issue {issue_id} has type task, which can parent children."
+        )),
+        "a non-leaf parent states that it can parent: {text}"
+    );
+    assert!(
+        !text.contains("missing or unreadable"),
+        "plan_work does not carry unreachable not-found recovery copy: {text}"
+    );
+    assert!(
+        text.contains("configures no projects")
+            && text.contains("pass project only when the request names one"),
+        "plan_work states the no-project note on a single-board vault: {text}"
+    );
+    assert!(text.contains("Preflight:"), "{text}");
+    assert!(
+        text.contains("read the issue first with the read tool"),
+        "{text}"
+    );
+    assert!(
+        text.contains("List its live children with the list tool"),
+        "{text}"
+    );
+    assert!(text.contains("Output contract:"), "{text}");
+    assert!(text.contains("Recovery:"), "{text}");
+    assert!(text.contains("applied:false"), "{text}");
+    assert!(
+        plan.description
+            .as_deref()
+            .is_some_and(|description| description.contains(&issue_id)),
+        "plan_work description names the issue"
+    );
+
+    let lowercase = client
+        .get_prompt(
+            GetPromptRequestParams::new("plan_work")
+                .with_arguments(args(&json!({"issue_id": issue_id.to_lowercase()}))),
+        )
+        .await?;
+    let lowercase_text = lowercase.messages[0]
+        .content
+        .as_text()
+        .expect("plan_work text message")
+        .text
+        .clone();
+    assert!(
+        lowercase_text.contains(&issue_id),
+        "a lowercase issue id resolves the exact id case-insensitively: {lowercase_text}"
+    );
+
+    let by_title = client
+        .get_prompt(
+            GetPromptRequestParams::new("plan_work")
+                .with_arguments(args(&json!({"issue_id": "ship the prompt"}))),
+        )
+        .await?;
+    let by_title_text = by_title.messages[0]
+        .content
+        .as_text()
+        .expect("plan_work text message")
+        .text
+        .clone();
+    assert!(
+        by_title_text.contains(&issue_id),
+        "title substring resolves the issue: {by_title_text}"
+    );
+
+    let blank = client
+        .get_prompt(
+            GetPromptRequestParams::new("plan_work")
+                .with_arguments(args(&json!({"issue_id": "   "}))),
+        )
+        .await
+        .expect_err("blank issue_id should error");
+    let ServiceError::McpError(blank) = blank else {
+        panic!("expected McpError, got {blank:?}");
+    };
+    assert_eq!(blank.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        blank.message.contains("issue_id") && blank.message.contains("not be blank"),
+        "blank issue_id error names the argument and fix: {}",
+        blank.message
+    );
+
+    let missing = client
+        .get_prompt(
+            GetPromptRequestParams::new("plan_work")
+                .with_arguments(args(&json!({"issue_id": "TEST-nope"}))),
+        )
+        .await
+        .expect_err("unknown issue should error");
+    let ServiceError::McpError(missing) = missing else {
+        panic!("expected McpError, got {missing:?}");
+    };
+    assert_eq!(missing.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        missing.message.contains("issue not found") && missing.message.contains("list issues"),
+        "unknown issue error names the recovery: {}",
+        missing.message
+    );
+
+    let omitted = client
+        .get_prompt(GetPromptRequestParams::new("plan_work"))
+        .await
+        .expect_err("omitted issue_id should error");
+    let ServiceError::McpError(omitted) = omitted else {
+        panic!("expected McpError, got {omitted:?}");
+    };
+    assert_eq!(omitted.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        omitted.message.contains("issue_id"),
+        "missing issue_id error names the argument: {}",
+        omitted.message
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn plan_work_prompt_rejects_ambiguous_title_substring() -> anyhow::Result<()> {
+    let (server_handle, client) =
+        spawn_server(Vault::init(&temp_vault("plan-work-ambiguous"), "TEST")?).await;
+    let mut created_issues = Vec::new();
+    for title in ["Ship the prompt", "Ship the prompt layer"] {
+        let created = client
+            .call_tool(
+                CallToolRequestParams::new("issue_create")
+                    .with_arguments(args(&json!({"title": title}))),
+            )
+            .await?;
+        assert!(
+            !created.is_error.unwrap_or(false),
+            "{}",
+            first_text(&created)
+        );
+        let id = created.structured_content.expect("issue created")["id"]
+            .as_str()
+            .expect("issue id")
+            .to_string();
+        created_issues.push((id, title));
+    }
+
+    let error = client
+        .get_prompt(
+            GetPromptRequestParams::new("plan_work")
+                .with_arguments(args(&json!({"issue_id": "ship the prompt"}))),
+        )
+        .await
+        .expect_err("an ambiguous title substring should error");
+    let ServiceError::McpError(error) = error else {
+        panic!("expected McpError, got {error:?}");
+    };
+    assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        error.message.contains("multiple issues"),
+        "ambiguity error names the collision: {}",
+        error.message
+    );
+    for (id, title) in &created_issues {
+        let pair = format!("{id} — {title}");
+        assert!(
+            error.message.contains(&pair),
+            "ambiguity error lists the candidate pair {pair:?}: {}",
+            error.message
+        );
+    }
+    assert!(
+        error.message.contains("exact issue id")
+            && error.message.contains("distinctive title substring"),
+        "ambiguity error names the correction: {}",
+        error.message
+    );
+    let candidates = error
+        .data
+        .as_ref()
+        .and_then(|data| data.get("candidates"))
+        .and_then(serde_json::Value::as_array)
+        .expect("ambiguity error carries candidate ids");
+    assert_eq!(candidates.len(), 2, "{candidates:?}");
+    for (id, _) in &created_issues {
+        assert!(
+            candidates.iter().any(|value| value == id),
+            "candidate ids carry {id}: {candidates:?}"
+        );
+    }
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn plan_work_prompt_renders_leaf_parent_guidance() -> anyhow::Result<()> {
+    let (server_handle, client) =
+        spawn_server(Vault::init(&temp_vault("plan-work-leaf-parent"), "TEST")?).await;
+    let parent = client
+        .call_tool(
+            CallToolRequestParams::new("issue_create")
+                .with_arguments(args(&json!({"title": "Parent task"}))),
+        )
+        .await?;
+    assert!(!parent.is_error.unwrap_or(false), "{}", first_text(&parent));
+    let parent_id = parent.structured_content.expect("parent created")["id"]
+        .as_str()
+        .expect("parent id")
+        .to_string();
+    let child = client
+        .call_tool(
+            CallToolRequestParams::new("issue_create").with_arguments(args(&json!({
+                "title": "Leaf sub-issue",
+                "issue_type": "sub-issue",
+                "parent": parent_id,
+            }))),
+        )
+        .await?;
+    assert!(!child.is_error.unwrap_or(false), "{}", first_text(&child));
+    let child_id = child.structured_content.expect("child created")["id"]
+        .as_str()
+        .expect("child id")
+        .to_string();
+
+    let plan = client
+        .get_prompt(
+            GetPromptRequestParams::new("plan_work")
+                .with_arguments(args(&json!({"issue_id": child_id}))),
+        )
+        .await?;
+    let text = plan.messages[0]
+        .content
+        .as_text()
+        .expect("plan_work text message")
+        .text
+        .clone();
+    assert!(text.contains("type sub-issue"), "{text}");
+    assert!(
+        text.contains(&format!(
+            "Issue {child_id} has leaf type sub-issue, which cannot parent children"
+        )),
+        "a leaf parent is called out as unable to parent: {text}"
+    );
+    assert!(
+        text.contains("present the plan without filing child issues"),
+        "the leaf parent guidance names the non-filing route: {text}"
+    );
+    assert!(
+        !text.contains("which can parent children"),
+        "leaf parent guidance does not claim it can parent: {text}"
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn plan_work_prompt_renders_unconfigured_parent_type_clause() -> anyhow::Result<()> {
+    let root = temp_vault("plan-work-unconfigured-parent");
+    let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("issue_create")
+                .with_arguments(args(&json!({"title": "Stale type parent"}))),
+        )
+        .await?;
+    assert!(
+        !created.is_error.unwrap_or(false),
+        "{}",
+        first_text(&created)
+    );
+    let issue_id = created.structured_content.expect("issue created")["id"]
+        .as_str()
+        .expect("issue id")
+        .to_string();
+    fs::write(
+        root.join(".nask/nask.yaml"),
+        "version: \"1\"\nprefix: TEST\ntypes:\n  incident: {}\n",
+    )?;
+
+    let plan = client
+        .get_prompt(
+            GetPromptRequestParams::new("plan_work")
+                .with_arguments(args(&json!({"issue_id": issue_id}))),
+        )
+        .await?;
+    let text = plan.messages[0]
+        .content
+        .as_text()
+        .expect("plan_work text message")
+        .text
+        .clone();
+    assert!(
+        text.contains(&format!(
+            "Issue {issue_id} has type task, which the vault's type map does not configure"
+        )),
+        "an unconfigured parent type is called out: {text}"
+    );
+    assert!(
+        text.contains("issue_create rejects an unconfigured parent type"),
+        "the unconfigured clause names the create rejection: {text}"
+    );
+    assert!(
+        !text.contains("which can parent children"),
+        "an unconfigured parent type must not claim it can parent: {text}"
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn plan_work_prompt_propagates_issue_lookup_failures() -> anyhow::Result<()> {
+    let vault_dir = temp_vault("plan-work-lookup-error");
+    let (server_handle, client) = spawn_server(Vault::init(&vault_dir, "TEST")?).await;
+    let broken = vault_dir.join("issues").join("open").join("broken.md");
+    fs::create_dir_all(broken.parent().expect("issues parent")).expect("issues dir");
+    fs::write(&broken, "not an issue file").expect("write malformed issue");
+
+    let error = client
+        .get_prompt(
+            GetPromptRequestParams::new("plan_work")
+                .with_arguments(args(&json!({"issue_id": "TEST-0001"}))),
+        )
+        .await
+        .expect_err("a malformed issue file must fail the lookup");
+    let ServiceError::McpError(error) = error else {
+        panic!("expected McpError, got {error:?}");
+    };
+    assert!(
+        error.message.contains("lookup failed"),
+        "lookup errors must propagate: {}",
+        error.message
+    );
+    assert!(
+        !error.message.contains("issue not found"),
+        "lookup failure must not read as not-found: {}",
+        error.message
+    );
 
     teardown(server_handle, client).await;
     Ok(())
