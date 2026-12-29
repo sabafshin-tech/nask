@@ -62,6 +62,9 @@ fn guides_prompts_schema_and_gitignore_load_from_resource_files() {
         (resources::PROMPT_VAULT_GUIDE, "prompts/vault-guide.md"),
         (resources::PROMPT_NEW_ADR, "prompts/new_adr.md"),
         (resources::PROMPT_TRIAGE_ISSUE, "prompts/triage_issue.md"),
+        (resources::PROMPT_CREATE_ISSUE, "prompts/create_issue.md"),
+        (resources::PROMPT_FILE_FINDING, "prompts/file_finding.md"),
+        (resources::PROMPT_PLAN_WORK, "prompts/plan_work.md"),
         (resources::DEFAULT_SCHEMA_YAML, "schemas/default.yaml"),
         (
             resources::ARCHIVE_GITIGNORE_SECTION,
@@ -210,6 +213,74 @@ fn prompt_templates_render_with_context() {
         !guide.contains("scratch vault"),
         "vault_guide must not carry test-scaffold wording: {guide}"
     );
+}
+
+#[test]
+fn workflow_prompt_templates_render_preflight_contract_and_recovery() {
+    let create = resources::render_prompt(
+        resources::PROMPT_CREATE_ISSUE,
+        &[
+            ("title", "Capture the sync gap"),
+            ("type", "task"),
+            ("issue_types", "bug, epic, feature, sub-issue, task"),
+            ("default_type", "task"),
+        ],
+    )
+    .unwrap();
+    assert!(create.contains("\"Capture the sync gap\""), "{create}");
+    assert!(create.contains("with type task"), "{create}");
+    assert!(create.contains("Preflight:"), "{create}");
+    assert!(create.contains("vault_info"), "{create}");
+    assert!(create.contains("nask://schema"), "{create}");
+    assert!(
+        create.contains("bug, epic, feature, sub-issue, task"),
+        "{create}"
+    );
+    assert!(create.contains("Output contract:"), "{create}");
+    assert!(create.contains("Recovery:"), "{create}");
+    assert!(create.contains("applied:false"), "{create}");
+
+    let finding = resources::render_prompt(
+        resources::PROMPT_FILE_FINDING,
+        &[("title", "Stale token accepted"), ("severity", "Major")],
+    )
+    .unwrap();
+    assert!(finding.contains("\"Stale token accepted\""), "{finding}");
+    assert!(finding.contains("severity Major"), "{finding}");
+    assert!(finding.contains("Preflight:"), "{finding}");
+    assert!(
+        finding.contains("read the affected file or component with the read tool"),
+        "{finding}"
+    );
+    assert!(finding.contains("Output contract:"), "{finding}");
+    assert!(finding.contains("Recovery:"), "{finding}");
+    assert!(finding.contains("applied:false"), "{finding}");
+
+    let plan = resources::render_prompt(
+        resources::PROMPT_PLAN_WORK,
+        &[
+            ("id", "TEST-0001"),
+            ("title", "Ship the prompt"),
+            ("status", "open"),
+        ],
+    )
+    .unwrap();
+    assert!(
+        plan.contains("issue TEST-0001 (Ship the prompt), currently open"),
+        "{plan}"
+    );
+    assert!(plan.contains("Preflight:"), "{plan}");
+    assert!(
+        plan.contains("read the issue first with the read tool"),
+        "{plan}"
+    );
+    assert!(
+        plan.contains("list its live children with the list tool"),
+        "{plan}"
+    );
+    assert!(plan.contains("Output contract:"), "{plan}");
+    assert!(plan.contains("Recovery:"), "{plan}");
+    assert!(plan.contains("applied:false"), "{plan}");
 }
 
 #[test]

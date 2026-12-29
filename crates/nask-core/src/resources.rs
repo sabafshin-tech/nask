@@ -15,7 +15,8 @@
 //!                     source tree — see [`crate::guide`] for the page
 //!                     registry (the single source for the read dispatch,
 //!                     the listing, and the guide gates)
-//! prompts/           MCP prompt templates (vault_guide, new_adr, triage_issue)
+//! prompts/           MCP prompt templates (create_issue, file_finding,
+//!                     plan_work, vault_guide, new_adr, triage_issue)
 //! instructions.md    the system-instruction payload wired onto
 //!                     InitializeResult.instructions via
 //!                     `ServerConfig::with_instructions` (both protocol
@@ -92,6 +93,18 @@ pub const PROMPT_NEW_ADR: &str = include_str!("../resources/prompts/new_adr.md")
 /// The `triage_issue` MCP prompt template (`{{ id }}`, `{{ title }}`,
 /// `{{ status }}`).
 pub const PROMPT_TRIAGE_ISSUE: &str = include_str!("../resources/prompts/triage_issue.md");
+
+/// The `create_issue` MCP prompt template (`{{ title }}`, `{{ type }}`,
+/// `{{ issue_types }}`, `{{ default_type }}`).
+pub const PROMPT_CREATE_ISSUE: &str = include_str!("../resources/prompts/create_issue.md");
+
+/// The `file_finding` MCP prompt template (`{{ title }}`,
+/// `{{ severity }}`).
+pub const PROMPT_FILE_FINDING: &str = include_str!("../resources/prompts/file_finding.md");
+
+/// The `plan_work` MCP prompt template (`{{ id }}`, `{{ title }}`,
+/// `{{ status }}`).
+pub const PROMPT_PLAN_WORK: &str = include_str!("../resources/prompts/plan_work.md");
 
 /// The built-in default doc-type schema (compiled into the binary, never
 /// written to disk by `nask init`). Per-vault customization lives in the
