@@ -2191,7 +2191,7 @@
     "static_count": 30,
     "template_count": 56,
     "listing_bytes": 8462,
-    "served_total_bytes": 419024,
+    "served_total_bytes": 420083,
     "entries": [
       {
         "uri": "nask://schema",
@@ -2269,7 +2269,7 @@
         "uri": "nask://guide/agents",
         "name": "Notes for agents",
         "description_bytes": 103,
-        "served_bytes": 3555
+        "served_bytes": 4614
       },
       {
         "uri": "nask://guide/mcp",

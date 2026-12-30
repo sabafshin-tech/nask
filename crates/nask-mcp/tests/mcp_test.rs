@@ -12256,12 +12256,12 @@ async fn validate_reports_strict_block_findings() -> anyhow::Result<()> {
 #[tokio::test]
 async fn instructions_carry_locked_directives_on_initialize_and_discover() -> anyhow::Result<()> {
     let expected = nask_core::resources::INSTRUCTIONS.trim();
-    // 1,192 CHARACTERS (the locked front-door payload inside the
+    // 1,197 CHARACTERS (the locked front-door payload inside the
     // recorded 1,200-char budget; the size pin catches text drift).
     assert_eq!(
         expected.chars().count(),
-        1192,
-        "the locked 1,192-char front-door payload"
+        1197,
+        "the locked 1,197-char front-door payload"
     );
     for fragment in [
         "closes from in_progress only",
@@ -12272,6 +12272,7 @@ async fn instructions_carry_locked_directives_on_initialize_and_discover() -> an
         "nask://guide",
         "Work in order",
         "Prompts are user-invoked guidance only",
+        "triage, planning, review",
         "refused close names allowed targets",
         "Token economy",
         "doctor_fix",
@@ -12762,8 +12763,8 @@ async fn listing_entries_carry_title_mime_type_and_annotations() -> anyhow::Resu
 /// the served resource URIs (page names included). Values are
 /// prefix-filtered by the partial input and capped at the protocol's
 /// 100-value maximum. Prompt references complete known arguments from
-/// live vault values (`completions_serve_live_prompt_arguments`); a
-/// prompt with no arguments completes to nothing.
+/// live vault values and fixed value sets (`completions_serve_live_prompt_arguments`
+/// and the per-argument tests); a prompt with no arguments completes to nothing.
 #[tokio::test]
 async fn completions_serve_template_and_page_names() -> anyhow::Result<()> {
     let root = temp_vault("completions");
@@ -13003,14 +13004,11 @@ async fn completions_serve_live_prompt_arguments() -> anyhow::Result<()> {
     assert!(no_match.values.is_empty(), "{no_match:?}");
 
     // 5) An unknown prompt, an unknown argument, and arguments with no
-    // live source complete to nothing rather than erroring.
+    // completion source complete to nothing rather than erroring.
     for (prompt, argument) in [
         ("not_a_prompt", "issue_id"),
         ("triage_issue", "not_an_argument"),
         ("vault_guide", "name"),
-        ("import_docs", "path"),
-        ("file_finding", "severity"),
-        ("link_records", "relation"),
         ("new_adr", "title"),
     ] {
         let empty = client
@@ -13022,6 +13020,261 @@ async fn completions_serve_live_prompt_arguments() -> anyhow::Result<()> {
             "{prompt}.{argument} must complete to nothing: {empty:?}"
         );
     }
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn completions_serve_file_finding_severity() -> anyhow::Result<()> {
+    let root = temp_vault("completion-severity");
+    let vault = Vault::init(&root, "TEST")?;
+    let (server_handle, client) = spawn_server(vault).await;
+
+    let all = client
+        .peer()
+        .complete_prompt_argument("file_finding", "severity", "", None)
+        .await?;
+    assert_eq!(
+        all.values,
+        vec![
+            "Blocker".to_string(),
+            "Critical".to_string(),
+            "Major".to_string(),
+            "Minor".to_string(),
+            "SeverityUnassigned".to_string()
+        ],
+        "{all:?}"
+    );
+    assert_eq!(all.total, Some(5), "{all:?}");
+    assert_eq!(all.has_more, Some(false), "{all:?}");
+
+    let filtered = client
+        .peer()
+        .complete_prompt_argument("file_finding", "severity", "M", None)
+        .await?;
+    assert_eq!(
+        filtered.values,
+        vec!["Major".to_string(), "Minor".to_string()],
+        "{filtered:?}"
+    );
+    assert_eq!(filtered.total, Some(2), "{filtered:?}");
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn completions_serve_link_records_relation() -> anyhow::Result<()> {
+    let root = temp_vault("completion-relation");
+    let vault = Vault::init(&root, "TEST")?;
+    let (server_handle, client) = spawn_server(vault).await;
+
+    let all = client
+        .peer()
+        .complete_prompt_argument("link_records", "relation", "", None)
+        .await?;
+    assert_eq!(
+        all.values,
+        vec![
+            "related".to_string(),
+            "link".to_string(),
+            "wikilink".to_string(),
+            "supersedes".to_string(),
+            "blocks".to_string()
+        ],
+        "{all:?}"
+    );
+    assert_eq!(all.total, Some(5), "{all:?}");
+    assert_eq!(all.has_more, Some(false), "{all:?}");
+
+    let filtered = client
+        .peer()
+        .complete_prompt_argument("link_records", "relation", "s", None)
+        .await?;
+    assert_eq!(
+        filtered.values,
+        vec!["supersedes".to_string()],
+        "{filtered:?}"
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn completions_serve_search_vault_scope() -> anyhow::Result<()> {
+    let root = temp_vault("completion-scope");
+    let vault = Vault::init(&root, "TEST")?;
+    let (server_handle, client) = spawn_server(vault).await;
+
+    let all = client
+        .peer()
+        .complete_prompt_argument("search_vault", "scope", "", None)
+        .await?;
+    assert_eq!(
+        all.values,
+        vec!["all".to_string(), "docs".to_string(), "issues".to_string()],
+        "{all:?}"
+    );
+    assert_eq!(all.total, Some(3), "{all:?}");
+    assert_eq!(all.has_more, Some(false), "{all:?}");
+
+    let filtered = client
+        .peer()
+        .complete_prompt_argument("search_vault", "scope", "d", None)
+        .await?;
+    assert_eq!(filtered.values, vec!["docs".to_string()], "{filtered:?}");
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn completions_serve_repair_vault_area() -> anyhow::Result<()> {
+    let root = temp_vault("completion-area");
+    let vault = Vault::init(&root, "TEST")?;
+    let (server_handle, client) = spawn_server(vault).await;
+
+    let expected: Vec<String> = nask_core::doctor::DoctorArea::ALL
+        .iter()
+        .map(|area| area.wire_name().to_string())
+        .collect();
+    let all = client
+        .peer()
+        .complete_prompt_argument("repair_vault", "area", "", None)
+        .await?;
+    assert_eq!(all.values, expected, "{all:?}");
+    assert_eq!(all.total, Some(9), "{all:?}");
+    assert_eq!(all.has_more, Some(false), "{all:?}");
+
+    let filtered = client
+        .peer()
+        .complete_prompt_argument("repair_vault", "area", "s", None)
+        .await?;
+    assert_eq!(
+        filtered.values,
+        vec!["slugs".to_string(), "sections".to_string()],
+        "{filtered:?}"
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn completions_serve_import_docs_paths() -> anyhow::Result<()> {
+    let root = temp_vault("completion-import-paths");
+    let vault = Vault::init(&root, "TEST")?;
+    let imported = doc::create_doc(&vault, "doc", "Imported", None)?;
+    let imported_path = nask_core::graph::vault_relative_path(&vault, &imported.path);
+    fs::write(root.join("README.md"), "# Readme\n\nbody\n")?;
+    fs::write(vault.docs_dir().join("plain.md"), "# Plain\n\nbody\n")?;
+    fs::create_dir_all(root.join("notes"))?;
+    fs::write(root.join("notes/guide.md"), "# Guide\n\nbody\n")?;
+    fs::write(root.join("notes/skip.txt"), "not markdown")?;
+    fs::create_dir_all(root.join(".github"))?;
+    fs::write(
+        root.join(".github/CONTRIBUTING.md"),
+        "# Contributing\n\nbody\n",
+    )?;
+    fs::write(root.join("REGISTERED.md"), "# Registered\n\nbody\n")?;
+    let config_path = root.join(".nask/nask.yaml");
+    let mut config = fs::read_to_string(&config_path)?;
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config.push_str("managed_paths:\n  REGISTERED.md: raw\n");
+    fs::write(&config_path, config)?;
+    let _issue = nask_core::issue::create_issue(&vault, "An issue", None)?;
+    let (server_handle, client) = spawn_server(vault).await;
+
+    let all = client
+        .peer()
+        .complete_prompt_argument("import_docs", "path", "", None)
+        .await?;
+    assert_eq!(
+        all.values,
+        vec![
+            ".github/CONTRIBUTING.md".to_string(),
+            "README.md".to_string(),
+            "docs/plain.md".to_string(),
+            "notes/guide.md".to_string()
+        ],
+        "{all:?}"
+    );
+    assert_eq!(all.total, Some(4), "{all:?}");
+    assert_eq!(all.has_more, Some(false), "{all:?}");
+    assert!(
+        !all.values.contains(&imported_path),
+        "an already imported doc is not offered: {all:?}"
+    );
+
+    let filtered = client
+        .peer()
+        .complete_prompt_argument("import_docs", "path", "docs/", None)
+        .await?;
+    assert_eq!(
+        filtered.values,
+        vec!["docs/plain.md".to_string()],
+        "{filtered:?}"
+    );
+    let filtered_root = client
+        .peer()
+        .complete_prompt_argument("import_docs", "path", "notes/", None)
+        .await?;
+    assert_eq!(
+        filtered_root.values,
+        vec!["notes/guide.md".to_string()],
+        "{filtered_root:?}"
+    );
+    let no_match = client
+        .peer()
+        .complete_prompt_argument("import_docs", "path", "nope", None)
+        .await?;
+    assert!(no_match.values.is_empty(), "{no_match:?}");
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn completions_cap_import_docs_paths_at_100() -> anyhow::Result<()> {
+    let root = temp_vault("completion-import-cap");
+    let vault = Vault::init(&root, "TEST")?;
+    fs::create_dir_all(vault.docs_dir())?;
+    for index in 0..105 {
+        fs::write(
+            vault.docs_dir().join(format!("bulk-{index:03}.md")),
+            format!("# Bulk {index}\n\nbody\n"),
+        )?;
+    }
+    let (server_handle, client) = spawn_server(vault).await;
+
+    let capped = client
+        .peer()
+        .complete_prompt_argument("import_docs", "path", "", None)
+        .await?;
+    let mut expected: Vec<String> = (0..105)
+        .map(|index| format!("docs/bulk-{index:03}.md"))
+        .collect();
+    expected.sort();
+    expected.truncate(100);
+    assert_eq!(capped.values, expected, "{capped:?}");
+    assert_eq!(capped.total, Some(105), "{capped:?}");
+    assert_eq!(capped.has_more, Some(true), "{capped:?}");
+
+    let single = client
+        .peer()
+        .complete_prompt_argument("import_docs", "path", "docs/bulk-104", None)
+        .await?;
+    assert_eq!(
+        single.values,
+        vec!["docs/bulk-104.md".to_string()],
+        "{single:?}"
+    );
+    assert_eq!(single.total, Some(1), "{single:?}");
+    assert_eq!(single.has_more, Some(false), "{single:?}");
 
     teardown(server_handle, client).await;
     Ok(())

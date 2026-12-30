@@ -131,7 +131,7 @@ pub struct ImportDocsArgs {
 }
 
 /// Severity values accepted by the `file_finding` prompt.
-const FINDING_SEVERITIES: [&str; 5] = [
+pub(crate) const FINDING_SEVERITIES: [&str; 5] = [
     "Blocker",
     "Critical",
     "Major",
@@ -140,10 +140,11 @@ const FINDING_SEVERITIES: [&str; 5] = [
 ];
 
 /// Relation values accepted by the `link_records` prompt.
-const LINK_RELATIONS: [&str; 5] = ["related", "link", "wikilink", "supersedes", "blocks"];
+pub(crate) const LINK_RELATIONS: [&str; 5] =
+    ["related", "link", "wikilink", "supersedes", "blocks"];
 
 /// Search corpus scopes accepted by the `search_vault` prompt.
-const SEARCH_SCOPES: [&str; 3] = ["all", "docs", "issues"];
+pub(crate) const SEARCH_SCOPES: [&str; 3] = ["all", "docs", "issues"];
 
 /// The vault-derived context shared by the type-aware workflow prompts:
 /// the sorted issue type names, the default type, and the project
