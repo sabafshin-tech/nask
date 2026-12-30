@@ -41,6 +41,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_yaml::Value as YamlValue;
@@ -65,6 +66,19 @@ const DOC_TYPE: &str = "doc";
 
 /// The snapshot file recording the sources the index was built from.
 const SNAPSHOT_FILE: &str = "snapshot.json";
+
+/// Prefix for parked index siblings; the build sweep recognises stale
+/// parked directories by this prefix.
+const PARKED_INDEX_PREFIX: &str = "index-trash-";
+
+/// Total removal attempts allowed when parking the predecessor fails. Three
+/// attempts let a one-shot late entry resolve without sleeping while
+/// keeping a persistent creator bounded.
+const MAX_REMOVE_ATTEMPTS: usize = 3;
+
+/// Distinguishes parked directories created by the same process across
+/// rebuilds.
+static PARKED_INDEX_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Completed rebuild-from-scratch builds, keyed by the vault's index
 /// directory (test observability). `#[doc(hidden)]` and not a
@@ -609,8 +623,125 @@ pub fn build(vault: &Vault) -> Result<BuildReport, IndexError> {
     build_unlocked(vault)
 }
 
+/// A predecessor index directory parked aside during replacement, deleted
+/// best-effort after the rebuild succeeds.
+struct ParkedIndexDir(Option<PathBuf>);
+
+impl ParkedIndexDir {
+    /// Sweep stale parked siblings, then replace the canonical index
+    /// directory: rename it aside when possible, or fall back to bounded
+    /// removal when the rename fails.
+    ///
+    /// # Errors
+    ///
+    /// [`IndexError::Io`] when the rename fails and the bounded fallback
+    /// removal fails.
+    fn replace(index_dir: &Path) -> Result<Self, IndexError> {
+        sweep_parked_index_dirs(index_dir);
+        if !index_dir.exists() {
+            return Ok(Self(None));
+        }
+        let parked = parked_index_path(index_dir);
+        let parked = replace_index_dir_with(
+            index_dir,
+            &parked,
+            |canonical, destination| fs::rename(canonical, destination),
+            |canonical| fs::remove_dir_all(canonical),
+        )?;
+        Ok(Self(parked))
+    }
+
+    /// Delete the parked tree best-effort with a single attempt; errors are
+    /// ignored because the next build's sweep reclaims any leftover.
+    fn discard(self) {
+        if let Some(path) = self.0 {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+}
+
+/// Remove stale parked index siblings left behind by earlier replacements.
+/// Every error is ignored: parked trees are derived state and a failed
+/// cleanup must never fail a build; leftovers are retried on the next
+/// sweep.
+fn sweep_parked_index_dirs(index_dir: &Path) {
+    let Some(parent) = index_dir.parent() else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let is_parked = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(PARKED_INDEX_PREFIX));
+        if is_parked {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// The unique sibling path used to park the canonical index directory. The
+/// process id separates processes and the counter separates rebuilds within
+/// one process; the same parent directory keeps the rename atomic.
+fn parked_index_path(index_dir: &Path) -> PathBuf {
+    let counter = PARKED_INDEX_COUNTER.fetch_add(1, Ordering::Relaxed);
+    index_dir.with_file_name(format!(
+        "{PARKED_INDEX_PREFIX}{}-{counter}",
+        std::process::id()
+    ))
+}
+
+/// Replace `index_dir` with the supplied filesystem operations. A successful
+/// rename parks the predecessor at `parked`; a rename failure falls back to
+/// removing the canonical directory in place, bounded to
+/// [`MAX_REMOVE_ATTEMPTS`] attempts and retrying only
+/// [`std::io::ErrorKind::DirectoryNotEmpty`]. A
+/// [`std::io::ErrorKind::NotFound`] removal counts as success; any other
+/// removal error propagates immediately.
+///
+/// # Errors
+///
+/// [`IndexError::Io`] when the fallback removal fails with any error other
+/// than `NotFound` after the retry bound for `DirectoryNotEmpty`.
+fn replace_index_dir_with<R, D>(
+    index_dir: &Path,
+    parked: &Path,
+    rename: R,
+    mut remove_dir_all: D,
+) -> Result<Option<PathBuf>, IndexError>
+where
+    R: FnOnce(&Path, &Path) -> std::io::Result<()>,
+    D: FnMut(&Path) -> std::io::Result<()>,
+{
+    if rename(index_dir, parked).is_ok() {
+        return Ok(Some(parked.to_path_buf()));
+    }
+    // A failed rename leaves the canonical tree intact; the fallback removal
+    // carries the reported failure, matching the build's existing I/O error
+    // class, so the interim rename error is discarded.
+    //
+    // A late entry can land between removal's unlink sweep and its final
+    // directory removal. Bounded retries let a one-shot creator resolve
+    // without sleeping, while a persistent creator surfaces the error after
+    // the bound.
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        match remove_dir_all(index_dir) {
+            Ok(()) => return Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::DirectoryNotEmpty
+                    && attempts < MAX_REMOVE_ATTEMPTS => {}
+            Err(error) => return Err(IndexError::Io(error)),
+        }
+    }
+}
+
 /// The build body proper. The CALLER owns the index-build flock — the
-/// directory removal, tantivy create, writer, commit, and snapshot write
+/// directory replacement, tantivy create, writer, commit, and snapshot write
 /// are one indivisible critical section, both in-process
 /// (the MCP server's tokio single-flight lock) and cross-process (the
 /// flock above).
@@ -627,9 +758,7 @@ fn build_unlocked(vault: &Vault) -> Result<BuildReport, IndexError> {
         .map_err(|error| IndexError::Config(error.to_string()))?;
     let (schema, fields) = build_schema(&declared);
     let dir = vault.index_dir();
-    if dir.exists() {
-        fs::remove_dir_all(&dir)?;
-    }
+    let parked = ParkedIndexDir::replace(&dir)?;
     fs::create_dir_all(&dir)?;
     let snapshot = source_fingerprint(vault, &declared);
     let tantivy_index = tantivy::Index::create_in_dir(&dir, schema)?;
@@ -746,6 +875,7 @@ fn build_unlocked(vault: &Vault) -> Result<BuildReport, IndexError> {
     // vault — the single-flight tests read the per-vault delta to
     // assert the 1-rebuild invariant.
     count_build(vault);
+    parked.discard();
     Ok(report)
 }
 
@@ -1478,4 +1608,242 @@ fn stored_opt(doc: &TantivyDocument, field: Field) -> Option<String> {
     doc.get_first(field)
         .and_then(|value| TantivyValue::as_str(&value))
         .map(str::to_string)
+}
+
+#[cfg(test)]
+mod index_dir_replace_tests {
+    //! Deterministic coverage for the index directory replacement seam: the
+    //! injected-operation core proves the rename-first sequence and retry
+    //! policy, and the real-filesystem test proves parking, best-effort
+    //! cleanup and sweeping on a temporary directory.
+
+    #![expect(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        reason = "tests unwrap freely"
+    )]
+
+    use super::{IndexError, PARKED_INDEX_PREFIX, ParkedIndexDir, replace_index_dir_with};
+    use std::cell::Cell;
+    use std::fs;
+    use std::io::{Error, ErrorKind};
+    use std::path::{Path, PathBuf};
+
+    const CANONICAL: &str = "/vault/.nask/index";
+    const PARKED: &str = "/vault/.nask/index-trash-1-0";
+
+    #[test]
+    fn rename_success_returns_parked_path_without_removal() {
+        let renames = Cell::new(0);
+        let removals = Cell::new(0);
+        let result = replace_index_dir_with(
+            Path::new(CANONICAL),
+            Path::new(PARKED),
+            |canonical, destination| {
+                assert_eq!(canonical, Path::new(CANONICAL));
+                assert_eq!(destination, Path::new(PARKED));
+                renames.set(renames.get() + 1);
+                Ok(())
+            },
+            |_canonical| {
+                removals.set(removals.get() + 1);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(renames.get(), 1);
+        assert_eq!(removals.get(), 0);
+        assert_eq!(result.as_deref(), Some(Path::new(PARKED)));
+    }
+
+    #[test]
+    fn rename_failure_removes_once_when_removal_succeeds() {
+        let renames = Cell::new(0);
+        let removals = Cell::new(0);
+        let result = replace_index_dir_with(
+            Path::new(CANONICAL),
+            Path::new(PARKED),
+            |_, _| {
+                renames.set(renames.get() + 1);
+                Err(Error::other("rename failed"))
+            },
+            |canonical| {
+                assert_eq!(canonical, Path::new(CANONICAL));
+                removals.set(removals.get() + 1);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(renames.get(), 1);
+        assert_eq!(removals.get(), 1);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn rename_failure_retries_directory_not_empty_twice_then_succeeds() {
+        let removals = Cell::new(0);
+        let result = replace_index_dir_with(
+            Path::new(CANONICAL),
+            Path::new(PARKED),
+            |_, _| Err(Error::other("rename failed")),
+            |_| {
+                removals.set(removals.get() + 1);
+                if removals.get() < 3 {
+                    Err(Error::new(ErrorKind::DirectoryNotEmpty, "late entry"))
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(removals.get(), 3);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn rename_failure_propagates_persistent_directory_not_empty_after_three_attempts() {
+        let removals = Cell::new(0);
+        let error = replace_index_dir_with(
+            Path::new(CANONICAL),
+            Path::new(PARKED),
+            |_, _| Err(Error::other("rename failed")),
+            |_| {
+                removals.set(removals.get() + 1);
+                Err(Error::new(ErrorKind::DirectoryNotEmpty, "late entry"))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(removals.get(), 3);
+        assert!(matches!(
+            error,
+            IndexError::Io(ref io) if io.kind() == ErrorKind::DirectoryNotEmpty
+        ));
+    }
+
+    #[test]
+    fn rename_failure_propagates_other_removal_error_after_one_attempt() {
+        let removals = Cell::new(0);
+        let error = replace_index_dir_with(
+            Path::new(CANONICAL),
+            Path::new(PARKED),
+            |_, _| Err(Error::other("rename failed")),
+            |_| {
+                removals.set(removals.get() + 1);
+                Err(Error::new(ErrorKind::PermissionDenied, "denied"))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(removals.get(), 1);
+        assert!(matches!(
+            error,
+            IndexError::Io(ref io) if io.kind() == ErrorKind::PermissionDenied
+        ));
+    }
+
+    #[test]
+    fn rename_failure_treats_not_found_removal_as_success() {
+        let removals = Cell::new(0);
+        let result = replace_index_dir_with(
+            Path::new(CANONICAL),
+            Path::new(PARKED),
+            |_, _| Err(Error::other("rename failed")),
+            |_| {
+                removals.set(removals.get() + 1);
+                Err(Error::new(ErrorKind::NotFound, "already gone"))
+            },
+        )
+        .unwrap();
+        assert_eq!(removals.get(), 1);
+        assert!(result.is_none());
+    }
+
+    fn parked_siblings(parent: &Path) -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = fs::read_dir(parent)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(PARKED_INDEX_PREFIX))
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn build_tolerates_late_entry_in_parked_predecessor() {
+        let root =
+            crate::test_support::scratch_path(format!("nask-index-parked-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let index_dir = root.join("index");
+
+        // Cold path: an absent canonical directory is neither renamed nor removed.
+        let cold = ParkedIndexDir::replace(&index_dir).unwrap();
+        assert!(cold.0.is_none());
+        assert_eq!(parked_siblings(&root), Vec::<PathBuf>::new());
+
+        // Warm path: the canonical directory is renamed to a unique sibling.
+        fs::create_dir_all(&index_dir).unwrap();
+        fs::write(index_dir.join("segment.dat"), b"old index bytes").unwrap();
+        let replacement = ParkedIndexDir::replace(&index_dir).unwrap();
+        let parked = replacement
+            .0
+            .clone()
+            .expect("the warm path parks the directory");
+        assert!(
+            !index_dir.exists(),
+            "the canonical directory was renamed away"
+        );
+        assert_eq!(parked.parent(), Some(root.as_path()));
+        assert!(
+            parked
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(PARKED_INDEX_PREFIX)),
+            "the parked sibling carries the shared prefix: {}",
+            parked.display()
+        );
+        assert_eq!(
+            fs::read(parked.join("segment.dat")).unwrap(),
+            b"old index bytes"
+        );
+
+        // A late entry in the parked tree is tolerated by best-effort cleanup.
+        fs::write(parked.join("late-entry.tmp"), b"late").unwrap();
+        replacement.discard();
+        assert!(
+            !parked.exists(),
+            "cleanup removes the parked tree with its late entry"
+        );
+
+        // A parked tree left behind by a failed cleanup or crash is reclaimed
+        // by the next replacement's sweep.
+        let stale_parked = root.join(format!("{PARKED_INDEX_PREFIX}stale"));
+        fs::create_dir_all(&stale_parked).unwrap();
+        fs::write(stale_parked.join("late-entry.tmp"), b"late").unwrap();
+        fs::create_dir_all(&index_dir).unwrap();
+        fs::write(index_dir.join("segment.dat"), b"newer index bytes").unwrap();
+        let following = ParkedIndexDir::replace(&index_dir).unwrap();
+        let following_parked = following.0.clone().expect("the second warm build parks");
+        assert!(
+            !stale_parked.exists(),
+            "the next sweep reclaims the stale parked tree"
+        );
+        following.discard();
+        assert_eq!(parked_siblings(&root), Vec::<PathBuf>::new());
+        assert!(!following_parked.exists());
+        assert!(!index_dir.exists());
+
+        // Cleanup errors are swallowed rather than surfaced.
+        let not_a_directory = root.join("not-a-directory");
+        fs::write(&not_a_directory, b"file").unwrap();
+        ParkedIndexDir(Some(not_a_directory.clone())).discard();
+        assert!(
+            not_a_directory.is_file(),
+            "cleanup error leaves the entry untouched"
+        );
+    }
 }
