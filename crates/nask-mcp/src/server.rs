@@ -461,7 +461,7 @@ fn prompt_argument_values(
     Ok(values)
 }
 
-/// The live issue ids, sorted by file path as the issue listing reads them.
+/// The live issue ids, in the issue listing's file-path order.
 fn live_issue_ids(vault: &Vault) -> Result<Vec<String>, McpError> {
     let issues =
         issue::list_issues(vault).map_err(|error| completion_source_error("issues", &error))?;

@@ -1063,13 +1063,22 @@ fn reference_lint_serves_the_catalogue_and_exact_native_rule_ids() {
 
 /// The served agents page documents the two discovery surfaces — the
 /// listing entries' title/MIME/annotation metadata and the completions
-/// capability — so the behaviour stays readable without reading the server
-/// source.
+/// capability for resource and prompt references — so the behaviour stays
+/// readable without reading the server source.
 #[test]
 fn the_agents_page_documents_listing_metadata_and_completions() {
     let page = guide::page_by_uri("nask://guide/agents").expect("guide/agents is registered");
     let body = served_body(page);
-    for fragment in ["title", "text/markdown", "completions", "100-value maximum"] {
+    for fragment in [
+        "title",
+        "text/markdown",
+        "completions",
+        "completes its `name` variable",
+        "ref/prompt",
+        "completes a known argument from live vault values",
+        "An unknown prompt name, an unknown argument name, or an argument with no live source completes to empty rather than erroring",
+        "100-value maximum",
+    ] {
         assert!(
             body.contains(fragment),
             "the agents page must carry {fragment:?}:\n{body}"

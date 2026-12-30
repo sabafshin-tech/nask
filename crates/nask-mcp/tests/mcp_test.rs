@@ -12860,16 +12860,12 @@ async fn completions_cap_prompt_argument_values_at_100() -> anyhow::Result<()> {
         .peer()
         .complete_prompt_argument("triage_issue", "issue_id", "", None)
         .await?;
-    assert_eq!(capped.values.len(), 100, "{capped:?}");
+    let mut expected: Vec<String> = (0..105).map(|index| format!("TEST-c{index:05}")).collect();
+    expected.sort();
+    expected.truncate(100);
+    assert_eq!(capped.values, expected, "{capped:?}");
     assert_eq!(capped.total, Some(105), "{capped:?}");
     assert_eq!(capped.has_more, Some(true), "{capped:?}");
-    assert!(
-        capped
-            .values
-            .iter()
-            .all(|value| value.starts_with("TEST-c")),
-        "{capped:?}"
-    );
 
     // A prefix that selects one id stays unpaginated.
     let single = client
