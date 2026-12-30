@@ -10835,6 +10835,195 @@ async fn elements_subtask_and_set_roundtrip() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn issue_update_subtask_toggle_emits_no_body_warning() -> anyhow::Result<()> {
+    let root = temp_vault_with_actor("subtask-no-body-warning", "mcp-test");
+    let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
+
+    let body = "## Objective\n\nShip the toggle.\n\n### Acceptance criteria\n\n- [ ] behaviour holds\n\n## Subtasks\n\n- [ ] first item\n- [ ] second item\n\nTrailing prose stays intact.\n";
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("issue_create").with_arguments(args(&json!({
+                "title": "Toggle keeps siblings",
+                "body": body,
+            }))),
+        )
+        .await?;
+    assert!(
+        !created.is_error.unwrap_or(false),
+        "{}",
+        first_text(&created)
+    );
+    let id = created.structured_content.expect("structured content")["id"]
+        .as_str()
+        .expect("issue id")
+        .to_string();
+
+    let vault = Vault::discover(&root).expect("discover vault");
+    let before_issue = nask_core::issue::read_issue(&vault, &id)?;
+
+    let version = mcp_issue_version(&client, &id).await;
+    let toggled = client
+        .call_tool(
+            CallToolRequestParams::new("issue_update").with_arguments(args(&json!({
+                "id": id,
+                "subtask": {"op": "subtask", "index": 1, "done": true, "reason": "repro"},
+                "expect_version": version,
+            }))),
+        )
+        .await?;
+    assert!(
+        !toggled.is_error.unwrap_or(false),
+        "{}",
+        first_text(&toggled)
+    );
+    let toggled_json = toggled.structured_content.expect("structured content");
+    let body_warning = toggled_json
+        .get("warnings")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|warnings| warnings.iter().find(|warning| warning["rule"] == "BODY"));
+    assert!(
+        body_warning.is_none(),
+        "a subtask toggle must not emit the whole-container body advisory: {toggled_json}"
+    );
+
+    let after_issue = nask_core::issue::read_issue(&vault, &id)?;
+    let expected_body = before_issue
+        .body
+        .replacen("- [ ] first item", "- [x] first item", 1);
+    assert_eq!(
+        after_issue.body, expected_body,
+        "the description body must differ only in the toggled checkbox"
+    );
+    assert_eq!(
+        after_issue.history.len(),
+        before_issue.history.len() + 1,
+        "the managed History gains exactly one entry"
+    );
+    assert!(
+        after_issue
+            .history
+            .last()
+            .is_some_and(|last| last.ends_with("subtask 1 done by mcp-test — repro")),
+        "history records the toggle: {:?}",
+        after_issue.history
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn issue_update_body_replacement_emits_body_warning() -> anyhow::Result<()> {
+    let root = temp_vault("body-replace-warning");
+    let (server_handle, client) = spawn_server(Vault::init(&root, "TEST")?).await;
+
+    let created = client
+        .call_tool(
+            CallToolRequestParams::new("issue_create").with_arguments(args(&json!({
+                "title": "Replace body",
+                "body": "## Context\n\ncontext\n\n## Subtasks\n\n- [ ] one\n",
+            }))),
+        )
+        .await?;
+    assert!(
+        !created.is_error.unwrap_or(false),
+        "{}",
+        first_text(&created)
+    );
+    let id = created.structured_content.expect("structured content")["id"]
+        .as_str()
+        .expect("issue id")
+        .to_string();
+
+    let version = mcp_issue_version(&client, &id).await;
+    let rewritten = client
+        .call_tool(
+            CallToolRequestParams::new("issue_update").with_arguments(args(&json!({
+                "id": id,
+                "body": "## Context\n\nrewritten\n\n## Subtasks\n\n- [ ] one\n- [ ] two\n",
+                "allow_replace": true,
+                "expect_version": version,
+            }))),
+        )
+        .await?;
+    assert!(
+        !rewritten.is_error.unwrap_or(false),
+        "{}",
+        first_text(&rewritten)
+    );
+    let rewritten_json = rewritten.structured_content.expect("structured content");
+    let warnings = rewritten_json["warnings"]
+        .as_array()
+        .expect("warnings array");
+    let body_warning = warnings
+        .iter()
+        .find(|warning| warning["rule"] == "BODY")
+        .expect("a body replacement emits the advisory");
+    assert_eq!(body_warning["severity"], "warning");
+    assert_eq!(body_warning["fix"], "edit");
+    assert!(
+        body_warning["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("replaced the description")),
+        "states the whole-container replacement: {body_warning}"
+    );
+
+    let version = mcp_issue_version(&client, &id).await;
+    let replaced_with_toggle = client
+        .call_tool(
+            CallToolRequestParams::new("issue_update").with_arguments(args(&json!({
+                "id": id,
+                "body": "## Subtasks\n\n- [ ] one\n- [ ] two\n",
+                "allow_replace": true,
+                "subtask": {"op": "subtask", "index": 1, "done": true},
+                "expect_version": version,
+            }))),
+        )
+        .await?;
+    assert!(
+        !replaced_with_toggle.is_error.unwrap_or(false),
+        "{}",
+        first_text(&replaced_with_toggle)
+    );
+    let combined_json = replaced_with_toggle
+        .structured_content
+        .expect("structured content");
+    let warnings = combined_json["warnings"]
+        .as_array()
+        .expect("warnings array");
+    let body_warning = warnings
+        .iter()
+        .find(|warning| warning["rule"] == "BODY")
+        .expect("a body replacement combined with a subtask toggle still emits the advisory");
+    assert!(
+        body_warning["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("Context")),
+        "names the section the replacement removed: {body_warning}"
+    );
+    assert!(
+        !body_warning["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("Subtasks")),
+        "the surviving subtask section is not named: {body_warning}"
+    );
+    assert_eq!(
+        combined_json["subtasks"]["done"], 1,
+        "the subtask toggle applies to the replaced body: {combined_json}"
+    );
+    let vault = Vault::discover(&root).expect("discover vault");
+    let after_issue = nask_core::issue::read_issue(&vault, &id)?;
+    assert!(
+        after_issue.body.contains("- [x] one"),
+        "the toggled marker survives in the replaced body: {}",
+        after_issue.body
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn issue_update_close_guard_respects_force() -> anyhow::Result<()> {
     let root = temp_vault("subtask-close");
     enable_fsm(&root);
