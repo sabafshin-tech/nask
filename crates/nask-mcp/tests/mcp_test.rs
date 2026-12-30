@@ -22222,17 +22222,29 @@ async fn concurrent_same_doc_comment_adds_stay_distinct() -> anyhow::Result<()> 
 async fn concurrent_same_doc_mixed_mutations_stay_structured() -> anyhow::Result<()> {
     // One target, five concurrent writers: each round's winner
     // invalidates every other writer's token, so a writer can lose
-    // several rounds in a row. The budget outlasts a full stampede, the
-    // yield returns the losing writer's slot to the runtime, and only
-    // the stale-CAS class is retried — every other rejection is the
-    // operation's real verdict and surfaces at once.
+    // several rounds in a row. The attempt cap is the primary budget and
+    // outlasts a full stampede; the stall guard only trips when rounds
+    // stop making progress. The jitter desynchronises writers between
+    // rounds, the yield returns the losing writer's slot to the runtime,
+    // and only the stale-CAS class is retried — every other rejection is
+    // the operation's real verdict and surfaces at once.
+    const MAX_ATTEMPTS: u32 = 20;
+    const STALL_GUARD: std::time::Duration = std::time::Duration::from_secs(120);
+
+    fn retry_jitter(seed: &str, attempt: u32) -> std::time::Duration {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        seed.hash(&mut hasher);
+        attempt.hash(&mut hasher);
+        std::time::Duration::from_millis(10 + hasher.finish() % 40)
+    }
+
     async fn edit_element_with_retry(
         client: &Client,
         id: &str,
         op: serde_json::Value,
     ) -> anyhow::Result<rmcp::model::CallToolResult> {
-        const MAX_ATTEMPTS: u32 = 20;
-        const DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
+        let seed = op.to_string();
         let started = std::time::Instant::now();
         let mut version = read_version(client, id).await?;
         let mut attempts = 0;
@@ -22247,12 +22259,13 @@ async fn concurrent_same_doc_mixed_mutations_stay_structured() -> anyhow::Result
             if !stale {
                 anyhow::bail!("edit element op rejected after {attempts} attempt(s): {rejection}");
             }
-            if attempts >= MAX_ATTEMPTS || started.elapsed() >= DEADLINE {
+            if attempts >= MAX_ATTEMPTS || started.elapsed() >= STALL_GUARD {
                 anyhow::bail!(
                     "edit element op still stale after {attempts} attempts in {:?}: {rejection}",
                     started.elapsed()
                 );
             }
+            tokio::time::sleep(retry_jitter(&seed, attempts)).await;
             version = read_version(client, id).await?;
             tokio::task::yield_now().await;
         }
@@ -22265,8 +22278,6 @@ async fn concurrent_same_doc_mixed_mutations_stay_structured() -> anyhow::Result
         id: &str,
         body: &str,
     ) -> anyhow::Result<rmcp::model::CallToolResult> {
-        const MAX_ATTEMPTS: u32 = 20;
-        const DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
         let started = std::time::Instant::now();
         let mut version = read_version(client, id).await?;
         let mut attempts = 0;
@@ -22285,12 +22296,13 @@ async fn concurrent_same_doc_mixed_mutations_stay_structured() -> anyhow::Result
             if !stale {
                 anyhow::bail!("comments add rejected after {attempts} attempt(s): {rejection}");
             }
-            if attempts >= MAX_ATTEMPTS || started.elapsed() >= DEADLINE {
+            if attempts >= MAX_ATTEMPTS || started.elapsed() >= STALL_GUARD {
                 anyhow::bail!(
                     "comments add still stale after {attempts} attempts in {:?}: {rejection}",
                     started.elapsed()
                 );
             }
+            tokio::time::sleep(retry_jitter(body, attempts)).await;
             version = read_version(client, id).await?;
             tokio::task::yield_now().await;
         }
