@@ -748,18 +748,18 @@ fn the_issues_guide_documents_the_close_rules_and_escape_hatch() {
 }
 
 // The system-instruction payloads are task-oriented front doors at the
-// recorded budget: main 1,192 chars (budget 1,200), codex-safe 510 chars
+// recorded budget: main 1,197 chars (budget 1,200), codex-safe 510 chars
 // (budget 512, the harness truncation ceiling). Both are single-paragraph
 // plain prose, zero tool-inventory enumeration.
 #[test]
 fn instructions_are_locked_directives_without_enumeration() {
     let main = resources::INSTRUCTIONS.trim();
     let codex = resources::INSTRUCTIONS_CODEX_SAFE.trim();
-    // Locked payload sizes (1,192 / 510) inside the recorded budgets
+    // Locked payload sizes (1,197 / 510) inside the recorded budgets
     // (1,200 / 512).
-    assert_eq!(main.chars().count(), 1192, "{main}");
+    assert_eq!(main.chars().count(), 1197, "{main}");
     assert_eq!(codex.chars().count(), 510, "{codex}");
-    assert_eq!(main.len(), 1192, "main instructions stay ASCII: {main}");
+    assert_eq!(main.len(), 1197, "main instructions stay ASCII: {main}");
     assert_eq!(
         codex.len(),
         510,
@@ -792,6 +792,7 @@ fn instructions_are_locked_directives_without_enumeration() {
         "Work in order",
         "Prompts are user-invoked guidance only",
         "call tools directly",
+        "triage, planning, review",
         "refused close names allowed targets",
         "re-read and retry",
         "Token economy",

@@ -1555,8 +1555,13 @@ fn the_agents_page_documents_listing_metadata_and_completions() {
         "completions",
         "completes its `name` variable",
         "ref/prompt",
-        "completes a known argument from live vault values",
-        "An unknown prompt name, an unknown argument name, or an argument with no live source completes to empty rather than erroring",
+        "completes a known argument from its source",
+        "file_finding.severity",
+        "link_records.relation",
+        "search_vault.scope",
+        "repair_vault.area",
+        "import_docs.path",
+        "An unknown prompt name, an unknown argument name, or an argument with no source completes to empty rather than erroring",
         "100-value maximum",
     ] {
         assert!(

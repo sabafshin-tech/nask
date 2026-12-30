@@ -8,7 +8,8 @@
 //! modules.
 
 use nask_core::{
-    doc, graph::vault_relative_path, issue, resources, template::TemplateSide, vault::Vault,
+    doc, doctor::DoctorArea, graph::vault_relative_path, issue, resources, template::TemplateSide,
+    vault::Vault,
 };
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler, ServiceExt,
@@ -26,7 +27,10 @@ use rmcp::{
 };
 use serde_json::json;
 
-use crate::{ALWAYS_ENABLED, NaskServer};
+use crate::{
+    ALWAYS_ENABLED, NaskServer,
+    tools::prompts::{FINDING_SEVERITIES, LINK_RELATIONS, SEARCH_SCOPES},
+};
 
 /// The advertised doc-side template URI — the `name` variable completes
 /// with this vault's live doc template names.
@@ -249,12 +253,12 @@ impl ServerHandler for NaskServer {
     /// reference completes to nothing, and every other `nask://`
     /// reference completes against the served resource URIs, so page
     /// names complete too. A prompt reference completes a known
-    /// argument from live vault values: issue ids for the issue-id
-    /// arguments, live issue ids beside live doc paths and doc ids for
-    /// record-reference arguments, the vault's configured issue types
-    /// for `create_issue.issue_type`, and the effective schema's doc
-    /// types for `import_docs.doc_type`; an unknown prompt name, an
-    /// unknown argument name, or an argument with no live source
+    /// argument from its source: live vault values for the issue-id
+    /// arguments, the record-reference arguments, `create_issue.issue_type`,
+    /// `import_docs.doc_type`, and `import_docs.path`, and the fixed value
+    /// sets behind `file_finding.severity`, `link_records.relation`,
+    /// `search_vault.scope`, and `repair_vault.area`; an unknown prompt
+    /// name, an unknown argument name, or an argument with no source
     /// completes to nothing. Values are prefix-filtered by the client's
     /// partial input and capped at the protocol's 100-value maximum.
     async fn complete(
@@ -350,10 +354,10 @@ impl NaskServer {
 
 /// The completion values for one request: resource references complete as
 /// `resource_completion_values` describes, and prompt references complete
-/// a known argument from live vault values. Values are prefix-filtered by
-/// the partial value and capped at the protocol's 100-value maximum. A
-/// free function (not a method) so the blocking pool can own it — the
-/// values derive from vault reads.
+/// a known argument from its live vault source or fixed value set. Values
+/// are prefix-filtered by the partial value and capped at the protocol's
+/// 100-value maximum. A free function (not a method) so the blocking pool
+/// can own it — the values derive from vault reads.
 fn completion_info_for(
     vault: &Vault,
     request: &CompleteRequestParams,
@@ -415,9 +419,19 @@ enum CompletionSource {
     IssueTypes,
     /// The effective schema's doc types.
     DocTypes,
+    /// Importable Markdown paths under the vault.
+    ImportPaths,
+    /// The fixed severity vocabulary of `file_finding`.
+    FindingSeverities,
+    /// The fixed relation vocabulary of `link_records`.
+    LinkRelations,
+    /// The fixed search-scope vocabulary of `search_vault`.
+    SearchScopes,
+    /// The doctor repair areas in catalogue order.
+    DoctorAreas,
 }
 
-/// The live source for one prompt argument, when the argument has one.
+/// The source for one prompt argument, when the argument has one.
 fn prompt_argument_source(prompt_name: &str, argument_name: &str) -> Option<CompletionSource> {
     match (prompt_name, argument_name) {
         ("triage_issue" | "plan_work" | "review_issue", "issue_id") => {
@@ -428,13 +442,18 @@ fn prompt_argument_source(prompt_name: &str, argument_name: &str) -> Option<Comp
         }
         ("create_issue", "issue_type") => Some(CompletionSource::IssueTypes),
         ("import_docs", "doc_type") => Some(CompletionSource::DocTypes),
+        ("import_docs", "path") => Some(CompletionSource::ImportPaths),
+        ("file_finding", "severity") => Some(CompletionSource::FindingSeverities),
+        ("link_records", "relation") => Some(CompletionSource::LinkRelations),
+        ("search_vault", "scope") => Some(CompletionSource::SearchScopes),
+        ("repair_vault", "area") => Some(CompletionSource::DoctorAreas),
         _ => None,
     }
 }
 
 /// The candidate values for one prompt argument: known arguments complete
-/// from live vault values, and an unknown prompt or argument, or an
-/// argument with no live source, completes to nothing.
+/// from their live vault source or fixed value set, and an unknown prompt
+/// or argument, or an argument with no source, completes to nothing.
 fn prompt_argument_values(
     vault: &Vault,
     prompt_name: &str,
@@ -443,22 +462,47 @@ fn prompt_argument_values(
     let Some(source) = prompt_argument_source(prompt_name, argument_name) else {
         return Ok(Vec::new());
     };
-    let mut values = match source {
-        CompletionSource::IssueIds => live_issue_ids(vault)?,
-        CompletionSource::RecordReferences => live_record_references(vault)?,
-        CompletionSource::IssueTypes => vault
-            .type_machine()
-            .map_err(|error| completion_source_error("issue types", &error))?
-            .valid_types(),
-        CompletionSource::DocTypes => doc::load_schema(vault)
-            .map_err(|error| completion_source_error("doc types", &error))?
-            .doc_types
-            .into_keys()
+    let values = match source {
+        CompletionSource::IssueIds => sorted(live_issue_ids(vault)?),
+        CompletionSource::RecordReferences => sorted(live_record_references(vault)?),
+        CompletionSource::IssueTypes => sorted(
+            vault
+                .type_machine()
+                .map_err(|error| completion_source_error("issue types", &error))?
+                .valid_types(),
+        ),
+        CompletionSource::DocTypes => sorted(
+            doc::load_schema(vault)
+                .map_err(|error| completion_source_error("doc types", &error))?
+                .doc_types
+                .into_keys()
+                .collect(),
+        ),
+        CompletionSource::ImportPaths => sorted(
+            doc::import_candidates(vault)
+                .map_err(|error| completion_source_error("import paths", &error))?,
+        ),
+        CompletionSource::FindingSeverities => constants(FINDING_SEVERITIES.as_slice()),
+        CompletionSource::LinkRelations => constants(LINK_RELATIONS.as_slice()),
+        CompletionSource::SearchScopes => constants(SEARCH_SCOPES.as_slice()),
+        CompletionSource::DoctorAreas => DoctorArea::ALL
+            .iter()
+            .map(|area| area.wire_name().to_string())
             .collect(),
     };
+    Ok(values)
+}
+
+/// Sort and deduplicate live-derived candidate values.
+fn sorted(mut values: Vec<String>) -> Vec<String> {
     values.sort_unstable();
     values.dedup();
-    Ok(values)
+    values
+}
+
+/// The fixed value set in its canonical order.
+fn constants(values: &[&str]) -> Vec<String> {
+    values.iter().map(|value| (*value).to_string()).collect()
 }
 
 /// The live issue ids, in the issue listing's file-path order.

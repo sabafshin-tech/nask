@@ -5026,6 +5026,83 @@ pub struct ImportTarget {
     pub route: ImportRoute,
 }
 
+/// The vault-relative paths one import can land: every unimported Markdown
+/// file under the docs tree that an import can convert, plus every
+/// register-route Markdown file under the vault root that passes the
+/// register entry boundary and is not already registered.
+///
+/// The register-route walk visits real directories only (a symlinked
+/// component is never followed), skips the configured content roots and
+/// nask's storage trees, and keeps hidden user directories such as
+/// `.github/`. Each candidate is re-checked through the register entry
+/// boundary, so this enumeration and [`import_register_entry`] agree on
+/// what counts as an entry. Paths are vault-relative, sorted, and
+/// deduplicated.
+///
+/// # Errors
+///
+/// [`DocError::Io`] when a directory walk or the docs listing fails to read
+/// the filesystem, and the schema/config errors of [`list_docs`].
+pub fn import_candidates(vault: &Vault) -> Result<Vec<String>, DocError> {
+    let register = DocRegister::load(vault);
+    let report = list_docs_with_register(vault, &register, None)?;
+    let mut paths: Vec<String> = report
+        .unimported
+        .iter()
+        .filter(|doc| import_can_convert(&doc.reason))
+        .map(|doc| crate::graph::vault_relative_path(vault, &doc.path))
+        .collect();
+    let roots = crate::storage::StorageRoots::for_vault(vault);
+    let root = crate::vault::comparison_form(&vault.root);
+    let docs = crate::vault::comparison_form(&vault.docs_dir());
+    let issues = crate::vault::comparison_form(&vault.issues_dir());
+    let mut found = Vec::new();
+    collect_register_markdown(&roots, &root, &docs, &issues, &mut found)?;
+    for path in found {
+        let spelled = in_vault_spelling(vault, &path);
+        if register.is_registered(&spelled) {
+            continue;
+        }
+        if validate_entry_path(vault, &spelled).is_ok() {
+            paths.push(crate::graph::vault_relative_path(vault, &spelled));
+        }
+    }
+    paths.sort_unstable();
+    paths.dedup();
+    Ok(paths)
+}
+
+/// Recursively collect `.md` regular files under `dir` for the register
+/// route, skipping symlinked components, the configured content roots, and
+/// nask's storage trees. Hidden user directories stay eligible: a register
+/// entry may name `.github/CONTRIBUTING.md`.
+fn collect_register_markdown(
+    roots: &crate::storage::StorageRoots,
+    dir: &Path,
+    docs: &Path,
+    issues: &Path,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), DocError> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.starts_with(docs) || path.starts_with(issues) || roots.is_storage(&path) {
+            continue;
+        }
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            collect_register_markdown(roots, &path, docs, issues, out)?;
+        } else if file_type.is_file() && path.extension().is_some_and(|extension| extension == "md")
+        {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
 /// Resolve one import input to the file it names and the route that file
 /// takes.
 ///
@@ -15922,5 +15999,94 @@ mod rename_identity_tests {
             let _ = fs::remove_dir_all(&vault.root);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod import_candidate_tests {
+    //! `import_candidates` enumerates the files an import can land: the
+    //! unimported docs-tree Markdown plus the register-route Markdown that
+    //! passes the entry boundary and is not already registered.
+    #![expect(
+        clippy::unwrap_used,
+        reason = "tests exercise failure paths and unwrap freely"
+    )]
+
+    use super::{ImportRoute, create_doc, import_candidates, resolve_import};
+    use crate::vault::Vault;
+    use std::fs;
+
+    fn vault_fixture() -> Vault {
+        let root = crate::test_support::scratch_path(format!(
+            "nask-doc-import-candidates-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        Vault::init(&root, "NASK").unwrap()
+    }
+
+    #[test]
+    fn candidates_cover_unimported_docs_and_unregistered_root_markdown() {
+        let vault = vault_fixture();
+        let imported = create_doc(&vault, "doc", "Imported", None).unwrap();
+        fs::create_dir_all(vault.docs_dir()).unwrap();
+        fs::write(vault.docs_dir().join("plain.md"), "# Plain\n\nbody\n").unwrap();
+        fs::write(
+            vault.docs_dir().join("broken.md"),
+            "---\ntitle: [unclosed\n",
+        )
+        .unwrap();
+        fs::write(
+            vault.docs_dir().join("retired.md"),
+            "---\nid: NASK-ret001\ntype: bug-report\ntitle: Retired\n\
+             created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n# Retired\n",
+        )
+        .unwrap();
+        fs::write(vault.root.join("README.md"), "# Readme\n\nbody\n").unwrap();
+        fs::create_dir_all(vault.root.join("notes")).unwrap();
+        fs::write(vault.root.join("notes/guide.md"), "# Guide\n\nbody\n").unwrap();
+        fs::write(vault.root.join("notes/skip.txt"), "not markdown").unwrap();
+        fs::create_dir_all(vault.root.join(".github")).unwrap();
+        fs::write(
+            vault.root.join(".github/CONTRIBUTING.md"),
+            "# Contributing\n\nbody\n",
+        )
+        .unwrap();
+        fs::write(vault.root.join("REGISTERED.md"), "# Registered\n\nbody\n").unwrap();
+        let config_path = vault.root.join(".nask/nask.yaml");
+        let mut config = fs::read_to_string(&config_path).unwrap();
+        if !config.ends_with('\n') {
+            config.push('\n');
+        }
+        config.push_str("managed_paths:\n  REGISTERED.md: raw\n");
+        fs::write(&config_path, config).unwrap();
+        crate::issue::create_issue(&vault, "An issue", None).unwrap();
+
+        let candidates = import_candidates(&vault).unwrap();
+        assert_eq!(
+            candidates,
+            vec![
+                ".github/CONTRIBUTING.md".to_string(),
+                "README.md".to_string(),
+                "docs/plain.md".to_string(),
+                "notes/guide.md".to_string(),
+            ],
+            "only unimported docs-tree files and register-route candidates are offered"
+        );
+        let imported_path = crate::graph::vault_relative_path(&vault, &imported.path);
+        assert!(
+            !candidates.contains(&imported_path),
+            "an imported doc is not a candidate: {candidates:?}"
+        );
+        for candidate in &candidates {
+            let target = resolve_import(&vault, candidate).unwrap();
+            let expected = if candidate.starts_with("docs/") {
+                ImportRoute::Frontmatter
+            } else {
+                ImportRoute::Register
+            };
+            assert_eq!(target.route, expected, "{candidate}");
+        }
+        let _ = fs::remove_dir_all(&vault.root);
     }
 }
