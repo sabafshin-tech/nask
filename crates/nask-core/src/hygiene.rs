@@ -88,8 +88,9 @@ pub enum ScopedWrite {
     /// appended after one blank line (user bytes untouched).
     Appended,
     /// The nask section differed from the shipped section; the section
-    /// block was replaced in place with the shipped bytes (user bytes
-    /// around the block untouched).
+    /// block — the marker line through the last shipped-vocabulary line —
+    /// was replaced in place with the shipped bytes (user bytes around
+    /// the block untouched).
     Replaced,
     /// The shipped section was already present byte-identically — no-op.
     Unchanged,
@@ -212,26 +213,30 @@ enum NaskSectionState {
     Current,
     /// The marker line is present and the section block differs from the
     /// shipped section; the range spans the marker line through the last
-    /// line of the contiguous non-blank block.
+    /// line belonging to the shipped section's line set.
     Stale { start: usize, end: usize },
 }
 
-/// Locate the nask section in `text`: the marker line opens a contiguous
-/// non-blank block ending at the first blank line or EOF. The section is
-/// current when that block equals `section` byte-for-byte, stale when a
-/// marker line is present and the block differs, and absent otherwise.
+/// Locate the nask section in `text`: the marker line opens a block of
+/// lines that belong to the shipped section (a trailing CR is ignored
+/// for the membership test), ending at the first line that cannot belong
+/// to the shipped section or at EOF. A user line appended directly after
+/// the section ends the block and therefore survives a replacement. The
+/// section is current when the block equals `section` byte-for-byte,
+/// stale when a marker line is present and the block differs, and absent
+/// otherwise.
 fn nask_section_state(text: &str, section: &str) -> NaskSectionState {
     let Some(start) = section_offset(text, section) else {
         return NaskSectionState::Absent;
     };
-    let mut end = text.len();
-    let mut offset = start;
+    let mut end = start;
     for line in text[start..].split_inclusive('\n') {
-        if line.trim().is_empty() {
-            end = offset;
+        let body = line.strip_suffix('\n').unwrap_or(line);
+        let body = body.strip_suffix('\r').unwrap_or(body);
+        if !section.lines().any(|shipped| shipped == body) {
             break;
         }
-        offset += line.len();
+        end += line.len();
     }
     if &text[start..end] == section {
         NaskSectionState::Current

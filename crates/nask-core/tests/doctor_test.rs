@@ -5823,6 +5823,67 @@ fn index_decline_ignores_a_nask_tree_gitignore_repair() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
+/// A user rule appended directly after the scoped nask section is not
+/// section drift and survives both `doctor` and `doctor fix`; on a stale
+/// section the repair replaces only the shipped-vocabulary lines and
+/// keeps the appended line.
+#[test]
+fn doctor_preserves_a_user_line_appended_directly_after_the_scoped_section() {
+    let vault = init_vault("append-direct-doctor");
+    let settled = doctor_run(&vault, &full_options(true, false)).unwrap();
+    assert!(settled.healthy, "{:?}", settled.events);
+
+    let nask_ignore = vault.root.join(".nask").join(".gitignore");
+    let current_file = format!("{}/my-rule\n", nask_core::resources::SCOPED_NASK_GITIGNORE);
+    fs::write(&nask_ignore, &current_file).unwrap();
+
+    let clean = doctor_run(&vault, &full_options(false, false)).unwrap();
+    assert!(
+        clean.healthy,
+        "a user line after the current section is not a finding: {:?}",
+        clean.events
+    );
+    let no_op = doctor_run(&vault, &full_options(true, false)).unwrap();
+    assert!(no_op.healthy, "{:?}", no_op.events);
+    assert_eq!(
+        fs::read_to_string(&nask_ignore).unwrap(),
+        current_file,
+        "doctor fix must leave the appended user line alone"
+    );
+
+    let stale_file = "# Nask derived state: index cache, operation locks and stale schema copies\n\
+                      # stay local. Tracked alongside this file: nask.yaml (config) + templates/**.\n\
+                      /index/\n\
+                      /locks/\n\
+                      /schema.yaml\n\
+                      /my-rule\n";
+    fs::write(&nask_ignore, stale_file).unwrap();
+
+    let diagnose = doctor_run(&vault, &full_options(false, false)).unwrap();
+    assert!(!diagnose.healthy, "a stale section is a finding");
+    let gitignore = check_event(&diagnose, "gitignore");
+    assert!(
+        gitignore
+            .lines
+            .iter()
+            .any(|row| row.starts_with("[GITIGNORE] ")
+                && row.contains(".nask/.gitignore")
+                && row.contains("differs")),
+        "{:?}",
+        gitignore.lines
+    );
+
+    let fixed = doctor_run(&vault, &full_options(true, false)).unwrap();
+    assert!(fixed.healthy, "{:?}", fixed.events);
+    let expected = format!("{}/my-rule\n", nask_core::resources::SCOPED_NASK_GITIGNORE);
+    assert_eq!(
+        fs::read_to_string(&nask_ignore).unwrap(),
+        expected,
+        "the stale section is replaced and the appended user line survives"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
 /// A scoped ignore file whose nask section differs from the shipped
 /// section (a file written by an earlier release, or an edited block) is
 /// a fixable `[GITIGNORE]` finding; `doctor fix` replaces the section in

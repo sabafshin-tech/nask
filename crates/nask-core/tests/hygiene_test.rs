@@ -320,6 +320,76 @@ fn shipped_nask_section_ignores_parked_index_siblings() {
 }
 
 #[test]
+fn user_line_appended_directly_after_a_current_section_is_preserved() {
+    let (dir, vault) = vault_with_trees("append-direct-current");
+    let nask_ignore = dir.join(".nask/.gitignore");
+    let file = format!("{}/my-rule\n", resources::SCOPED_NASK_GITIGNORE);
+    fs::write(&nask_ignore, &file).unwrap();
+
+    assert!(
+        hygiene::findings(&vault).unwrap().is_empty(),
+        "a user line after the current section is not section drift"
+    );
+    let writes = hygiene::write_scoped_ignores(&vault).unwrap();
+    assert!(
+        writes
+            .iter()
+            .all(|note| note.outcome == ScopedWrite::Unchanged),
+        "{writes:?}"
+    );
+    assert_eq!(fs::read_to_string(&nask_ignore).unwrap(), file);
+
+    // Re-init shares the writer and must leave the appended line alone.
+    Vault::init(&dir, "NASK").expect("re-init");
+    assert_eq!(fs::read_to_string(&nask_ignore).unwrap(), file);
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn stale_section_replacement_preserves_a_user_line_appended_directly() {
+    let (dir, vault) = vault_with_trees("append-direct-stale");
+    let nask_ignore = dir.join(".nask/.gitignore");
+    let file = format!("{STALE_NASK_SECTION}/my-rule\n");
+    fs::write(&nask_ignore, &file).unwrap();
+
+    let findings = hygiene::findings(&vault).unwrap();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(findings[0].fixable && findings[0].detail.contains("differs"));
+
+    let expected = format!("{}/my-rule\n", resources::SCOPED_NASK_GITIGNORE);
+    let writes = hygiene::write_scoped_ignores(&vault).unwrap();
+    let note = writes
+        .iter()
+        .find(|note| note.path == nask_ignore)
+        .expect("nask note");
+    assert_eq!(note.outcome, ScopedWrite::Replaced, "{writes:?}");
+    assert_eq!(
+        fs::read_to_string(&nask_ignore).unwrap(),
+        expected,
+        "the stale section is replaced and the appended user line survives"
+    );
+    assert_eq!(
+        hygiene::findings(&vault).unwrap(),
+        [] as [nask_core::hygiene::HygieneFinding; 0],
+        "the replaced section is current"
+    );
+    let second = hygiene::write_scoped_ignores(&vault).unwrap();
+    assert!(
+        second
+            .iter()
+            .all(|note| note.outcome == ScopedWrite::Unchanged),
+        "{second:?}"
+    );
+    assert_eq!(fs::read_to_string(&nask_ignore).unwrap(), expected);
+
+    // Re-init on a stale section replaces the section and keeps the line.
+    fs::write(&nask_ignore, &file).unwrap();
+    Vault::init(&dir, "NASK").expect("re-init");
+    assert_eq!(fs::read_to_string(&nask_ignore).unwrap(), expected);
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn stale_scoped_section_is_reported_and_reconciled_in_place() {
     let (dir, vault) = vault_with_trees("stale-section");
     assert_ne!(
