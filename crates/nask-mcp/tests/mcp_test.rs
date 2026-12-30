@@ -24,6 +24,7 @@
     reason = "end-to-end MCP scenarios read as one checklist; splitting scatters fixtures and assertions across helpers"
 )]
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as _;
@@ -13899,6 +13900,275 @@ async fn prompts_listed_and_gettable() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The backticked names in `segment`, as a set.
+fn backticked_names(segment: &str) -> BTreeSet<String> {
+    segment
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_string)
+        .collect()
+}
+
+/// The wrapped markdown bullet that starts with `marker`, joined into one
+/// line up to the next blank line.
+fn markdown_bullet(text: &str, marker: &str) -> String {
+    let mut lines = text.lines();
+    let first = lines
+        .find(|line| line.starts_with(marker))
+        .unwrap_or_else(|| panic!("missing bullet starting with {marker:?}"));
+    let mut bullet = vec![first];
+    for line in lines {
+        if line.trim().is_empty() {
+            break;
+        }
+        bullet.push(line);
+    }
+    bullet.join(" ")
+}
+
+/// The text after `Prompts are user-invoked templates:` on the line that
+/// carries the prompt inventory in the root agent instructions.
+fn agents_prompts_segment(text: &str) -> String {
+    for line in text.lines() {
+        if let Some((_, segment)) = line.split_once("Prompts are user-invoked templates:") {
+            return segment.to_string();
+        }
+    }
+    panic!("AGENTS.md lacks the prompt inventory sentence");
+}
+
+/// The prompt inventory in the agents guide (authored and embedded
+/// mirror) and the root agent instructions equals the live prompt router
+/// names, so a prompt added, renamed, or removed cannot leave the
+/// documentation stale.
+#[tokio::test]
+async fn prompts_inventory_matches_the_live_router_names() -> anyhow::Result<()> {
+    let (server_handle, client) =
+        spawn_server(Vault::init(&temp_vault("prompt-inventory"), "TEST")?).await;
+    let live: BTreeSet<String> = client
+        .list_all_prompts()
+        .await?
+        .into_iter()
+        .map(|prompt| prompt.name)
+        .collect();
+    assert_eq!(live.len(), 11, "expected eleven live prompts: {live:?}");
+
+    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..");
+    let authored = fs::read_to_string(repo_root.join("wiki").join("guide").join("agents.md"))?;
+    let mirror = fs::read_to_string(
+        repo_root
+            .join("crates")
+            .join("nask-core")
+            .join("resources")
+            .join("guides")
+            .join("guide")
+            .join("agents.md"),
+    )?;
+    let agents = fs::read_to_string(repo_root.join("AGENTS.md"))?;
+
+    let authored_names = backticked_names(&markdown_bullet(&authored, "- **Prompts**"));
+    let mirror_names = backticked_names(&markdown_bullet(&mirror, "- **Prompts**"));
+    let agents_names = backticked_names(&agents_prompts_segment(&agents));
+    for (source, names) in [
+        ("wiki/guide/agents.md", &authored_names),
+        (
+            "crates/nask-core/resources/guides/guide/agents.md",
+            &mirror_names,
+        ),
+        ("AGENTS.md", &agents_names),
+    ] {
+        assert_eq!(
+            names, &live,
+            "{source} prompt inventory must equal the live prompt router names"
+        );
+    }
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn new_adr_prompt_rejects_blank_status() -> anyhow::Result<()> {
+    let (server_handle, client) =
+        spawn_server(Vault::init(&temp_vault("new-adr-blank-status"), "TEST")?).await;
+
+    for status in ["", "   "] {
+        let error = client
+            .get_prompt(GetPromptRequestParams::new("new_adr").with_arguments(args(
+                &json!({"title": "Choose a protocol", "status": status}),
+            )))
+            .await
+            .expect_err("blank status should error");
+        let ServiceError::McpError(error) = error else {
+            panic!("expected McpError, got {error:?}");
+        };
+        assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
+        assert!(
+            error.message.contains("status") && error.message.contains("not be blank"),
+            "blank status error names the argument and fix: {}",
+            error.message
+        );
+    }
+
+    let supplied = client
+        .get_prompt(GetPromptRequestParams::new("new_adr").with_arguments(args(
+            &json!({"title": "Choose a protocol", "status": "  accepted  "}),
+        )))
+        .await?;
+    let supplied_text = supplied.messages[0]
+        .content
+        .as_text()
+        .expect("new_adr text message")
+        .text
+        .clone();
+    assert!(
+        supplied_text.contains("fields {\"status\": \"accepted\"}"),
+        "new_adr passes the trimmed status into doc_create fields: {supplied_text}"
+    );
+
+    let defaulted = client
+        .get_prompt(
+            GetPromptRequestParams::new("new_adr")
+                .with_arguments(args(&json!({"title": "Choose a protocol"}))),
+        )
+        .await?;
+    let defaulted_text = defaulted.messages[0]
+        .content
+        .as_text()
+        .expect("new_adr text message")
+        .text
+        .clone();
+    assert!(
+        defaulted_text.contains("fields {\"status\": \"proposed\"}"),
+        "omitted status still defaults to proposed: {defaulted_text}"
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn triage_issue_prompt_rejects_blank_issue_id() -> anyhow::Result<()> {
+    let (server_handle, client) =
+        spawn_server(Vault::init(&temp_vault("triage-issue-blank"), "TEST")?).await;
+
+    let blank = client
+        .get_prompt(
+            GetPromptRequestParams::new("triage_issue")
+                .with_arguments(args(&json!({"issue_id": "   "}))),
+        )
+        .await
+        .expect_err("blank issue_id should error");
+    let ServiceError::McpError(blank) = blank else {
+        panic!("expected McpError, got {blank:?}");
+    };
+    assert_eq!(blank.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        blank.message.contains("issue_id") && blank.message.contains("not be blank"),
+        "blank issue_id error names the argument and fix: {}",
+        blank.message
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn triage_issue_prompt_rejects_ambiguous_title_substring() -> anyhow::Result<()> {
+    let (server_handle, client) =
+        spawn_server(Vault::init(&temp_vault("triage-issue-ambiguous"), "TEST")?).await;
+    let mut created_issues = Vec::new();
+    for title in ["Ship the triage prompt", "Ship the triage prompt layer"] {
+        let created = client
+            .call_tool(
+                CallToolRequestParams::new("issue_create")
+                    .with_arguments(args(&json!({"title": title}))),
+            )
+            .await?;
+        assert!(
+            !created.is_error.unwrap_or(false),
+            "{}",
+            first_text(&created)
+        );
+        let id = created.structured_content.expect("issue created")["id"]
+            .as_str()
+            .expect("issue id")
+            .to_string();
+        created_issues.push((id, title));
+    }
+
+    let error = client
+        .get_prompt(
+            GetPromptRequestParams::new("triage_issue")
+                .with_arguments(args(&json!({"issue_id": "ship the triage prompt"}))),
+        )
+        .await
+        .expect_err("an ambiguous title substring should error");
+    let ServiceError::McpError(error) = error else {
+        panic!("expected McpError, got {error:?}");
+    };
+    assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        error.message.contains("multiple issues"),
+        "ambiguity error names the collision: {}",
+        error.message
+    );
+    for (id, title) in &created_issues {
+        let pair = format!("{id} — {title}");
+        assert!(
+            error.message.contains(&pair),
+            "ambiguity error lists the candidate pair {pair:?}: {}",
+            error.message
+        );
+    }
+    let candidates = error
+        .data
+        .as_ref()
+        .and_then(|data| data.get("candidates"))
+        .and_then(serde_json::Value::as_array)
+        .expect("ambiguity error carries candidate ids");
+    assert_eq!(candidates.len(), 2, "{candidates:?}");
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn triage_issue_prompt_propagates_issue_lookup_failures() -> anyhow::Result<()> {
+    let vault_dir = temp_vault("triage-issue-lookup-error");
+    let (server_handle, client) = spawn_server(Vault::init(&vault_dir, "TEST")?).await;
+    let broken = vault_dir.join("issues").join("open").join("broken.md");
+    fs::create_dir_all(broken.parent().expect("issues parent")).expect("issues dir");
+    fs::write(&broken, "not an issue file").expect("write malformed issue");
+
+    let error = client
+        .get_prompt(
+            GetPromptRequestParams::new("triage_issue")
+                .with_arguments(args(&json!({"issue_id": "TEST-0001"}))),
+        )
+        .await
+        .expect_err("a malformed issue file must fail the lookup");
+    let ServiceError::McpError(error) = error else {
+        panic!("expected McpError, got {error:?}");
+    };
+    assert!(
+        error.message.contains("lookup failed"),
+        "lookup errors must propagate: {}",
+        error.message
+    );
+    assert!(
+        !error.message.contains("issue not found"),
+        "lookup failure must not read as not-found: {}",
+        error.message
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn create_issue_prompt_validates_and_renders() -> anyhow::Result<()> {
     let (server_handle, client) =
@@ -13947,7 +14217,10 @@ async fn create_issue_prompt_validates_and_renders() -> anyhow::Result<()> {
     );
     assert!(created_text.contains("Output contract:"), "{created_text}");
     assert!(created_text.contains("Recovery:"), "{created_text}");
-    assert!(created_text.contains("applied:false"), "{created_text}");
+    assert!(
+        created_text.contains("rejection envelope"),
+        "{created_text}"
+    );
     assert!(
         created
             .description
@@ -14230,7 +14503,7 @@ async fn file_finding_prompt_validates_and_renders() -> anyhow::Result<()> {
     );
     assert!(text.contains("Output contract:"), "{text}");
     assert!(text.contains("Recovery:"), "{text}");
-    assert!(text.contains("applied:false"), "{text}");
+    assert!(text.contains("rejection envelope"), "{text}");
     assert!(
         finding
             .description
@@ -14445,7 +14718,7 @@ async fn plan_work_prompt_validates_and_renders() -> anyhow::Result<()> {
     );
     assert!(text.contains("Output contract:"), "{text}");
     assert!(text.contains("Recovery:"), "{text}");
-    assert!(text.contains("applied:false"), "{text}");
+    assert!(text.contains("rejection envelope"), "{text}");
     assert!(
         plan.description
             .as_deref()
@@ -14827,7 +15100,7 @@ async fn review_issue_prompt_validates_and_renders() -> anyhow::Result<()> {
     );
     assert!(text.contains("Output contract:"), "{text}");
     assert!(text.contains("Recovery:"), "{text}");
-    assert!(text.contains("applied:false"), "{text}");
+    assert!(text.contains("rejection envelope"), "{text}");
     assert!(
         review
             .description
@@ -16074,14 +16347,6 @@ async fn search_vault_prompt_validates_and_renders() -> anyhow::Result<()> {
     assert!(text.contains("reindex"), "{text}");
     assert!(text.contains("Output contract:"), "{text}");
     assert!(text.contains("Recovery:"), "{text}");
-    assert!(
-        text.contains("matches nothing rather than erroring"),
-        "search_vault states that unknown filter values match nothing: {text}"
-    );
-    assert!(
-        text.contains("list tool's doc_type and status filters reject"),
-        "search_vault attributes the valid-values rejection to the list filters: {text}"
-    );
     assert!(
         !text.contains("an unknown doc_type or status filter is rejected"),
         "search_vault does not claim the search filters reject unknown values: {text}"
