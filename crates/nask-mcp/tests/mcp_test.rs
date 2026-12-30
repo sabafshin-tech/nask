@@ -24,6 +24,7 @@
     reason = "end-to-end MCP scenarios read as one checklist; splitting scatters fixtures and assertions across helpers"
 )]
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as _;
@@ -13899,6 +13900,96 @@ async fn prompts_listed_and_gettable() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The backticked names in `segment`, as a set.
+fn backticked_names(segment: &str) -> BTreeSet<String> {
+    segment
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_string)
+        .collect()
+}
+
+/// The wrapped markdown bullet that starts with `marker`, joined into one
+/// line up to the next blank line.
+fn markdown_bullet(text: &str, marker: &str) -> String {
+    let mut lines = text.lines();
+    let first = lines
+        .find(|line| line.starts_with(marker))
+        .unwrap_or_else(|| panic!("missing bullet starting with {marker:?}"));
+    let mut bullet = vec![first];
+    for line in lines {
+        if line.trim().is_empty() {
+            break;
+        }
+        bullet.push(line);
+    }
+    bullet.join(" ")
+}
+
+/// The text after `Prompts are user-invoked templates:` on the line that
+/// carries the prompt inventory in the root agent instructions.
+fn agents_prompts_segment(text: &str) -> String {
+    for line in text.lines() {
+        if let Some((_, segment)) = line.split_once("Prompts are user-invoked templates:") {
+            return segment.to_string();
+        }
+    }
+    panic!("AGENTS.md lacks the prompt inventory sentence");
+}
+
+/// The prompt inventory in the agents guide (authored and embedded
+/// mirror) and the root agent instructions equals the live prompt router
+/// names, so a prompt added, renamed, or removed cannot leave the
+/// documentation stale.
+#[tokio::test]
+async fn prompts_inventory_matches_the_live_router_names() -> anyhow::Result<()> {
+    let (server_handle, client) =
+        spawn_server(Vault::init(&temp_vault("prompt-inventory"), "TEST")?).await;
+    let live: BTreeSet<String> = client
+        .list_all_prompts()
+        .await?
+        .into_iter()
+        .map(|prompt| prompt.name)
+        .collect();
+    assert_eq!(live.len(), 11, "expected eleven live prompts: {live:?}");
+
+    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..");
+    let authored = fs::read_to_string(repo_root.join("wiki").join("guide").join("agents.md"))?;
+    let mirror = fs::read_to_string(
+        repo_root
+            .join("crates")
+            .join("nask-core")
+            .join("resources")
+            .join("guides")
+            .join("guide")
+            .join("agents.md"),
+    )?;
+    let agents = fs::read_to_string(repo_root.join("AGENTS.md"))?;
+
+    let authored_names = backticked_names(&markdown_bullet(&authored, "- **Prompts**"));
+    let mirror_names = backticked_names(&markdown_bullet(&mirror, "- **Prompts**"));
+    let agents_names = backticked_names(&agents_prompts_segment(&agents));
+    for (source, names) in [
+        ("wiki/guide/agents.md", &authored_names),
+        (
+            "crates/nask-core/resources/guides/guide/agents.md",
+            &mirror_names,
+        ),
+        ("AGENTS.md", &agents_names),
+    ] {
+        assert_eq!(
+            names, &live,
+            "{source} prompt inventory must equal the live prompt router names"
+        );
+    }
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn create_issue_prompt_validates_and_renders() -> anyhow::Result<()> {
     let (server_handle, client) =
@@ -13947,7 +14038,10 @@ async fn create_issue_prompt_validates_and_renders() -> anyhow::Result<()> {
     );
     assert!(created_text.contains("Output contract:"), "{created_text}");
     assert!(created_text.contains("Recovery:"), "{created_text}");
-    assert!(created_text.contains("applied:false"), "{created_text}");
+    assert!(
+        created_text.contains("rejection envelope"),
+        "{created_text}"
+    );
     assert!(
         created
             .description
@@ -14230,7 +14324,7 @@ async fn file_finding_prompt_validates_and_renders() -> anyhow::Result<()> {
     );
     assert!(text.contains("Output contract:"), "{text}");
     assert!(text.contains("Recovery:"), "{text}");
-    assert!(text.contains("applied:false"), "{text}");
+    assert!(text.contains("rejection envelope"), "{text}");
     assert!(
         finding
             .description
@@ -14445,7 +14539,7 @@ async fn plan_work_prompt_validates_and_renders() -> anyhow::Result<()> {
     );
     assert!(text.contains("Output contract:"), "{text}");
     assert!(text.contains("Recovery:"), "{text}");
-    assert!(text.contains("applied:false"), "{text}");
+    assert!(text.contains("rejection envelope"), "{text}");
     assert!(
         plan.description
             .as_deref()
@@ -14827,7 +14921,7 @@ async fn review_issue_prompt_validates_and_renders() -> anyhow::Result<()> {
     );
     assert!(text.contains("Output contract:"), "{text}");
     assert!(text.contains("Recovery:"), "{text}");
-    assert!(text.contains("applied:false"), "{text}");
+    assert!(text.contains("rejection envelope"), "{text}");
     assert!(
         review
             .description
@@ -16074,14 +16168,6 @@ async fn search_vault_prompt_validates_and_renders() -> anyhow::Result<()> {
     assert!(text.contains("reindex"), "{text}");
     assert!(text.contains("Output contract:"), "{text}");
     assert!(text.contains("Recovery:"), "{text}");
-    assert!(
-        text.contains("matches nothing rather than erroring"),
-        "search_vault states that unknown filter values match nothing: {text}"
-    );
-    assert!(
-        text.contains("list tool's doc_type and status filters reject"),
-        "search_vault attributes the valid-values rejection to the list filters: {text}"
-    );
     assert!(
         !text.contains("an unknown doc_type or status filter is rejected"),
         "search_vault does not claim the search filters reject unknown values: {text}"

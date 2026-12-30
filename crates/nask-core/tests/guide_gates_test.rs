@@ -31,6 +31,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use nask_core::config;
+use nask_core::doctor::DoctorArea;
 use nask_core::guide::{self, PageSource, RuntimeBytes};
 use nask_core::resources;
 use nask_core::unified::ReadView;
@@ -42,6 +43,21 @@ fn repo_root() -> PathBuf {
         .join("..")
         .join("..")
 }
+
+/// The eleven prompt templates by prompt name, as embedded.
+const PROMPT_TEMPLATES: [(&str, &str); 11] = [
+    ("vault_guide", resources::PROMPT_VAULT_GUIDE),
+    ("new_adr", resources::PROMPT_NEW_ADR),
+    ("triage_issue", resources::PROMPT_TRIAGE_ISSUE),
+    ("create_issue", resources::PROMPT_CREATE_ISSUE),
+    ("file_finding", resources::PROMPT_FILE_FINDING),
+    ("plan_work", resources::PROMPT_PLAN_WORK),
+    ("review_issue", resources::PROMPT_REVIEW_ISSUE),
+    ("link_records", resources::PROMPT_LINK_RECORDS),
+    ("repair_vault", resources::PROMPT_REPAIR_VAULT),
+    ("search_vault", resources::PROMPT_SEARCH_VAULT),
+    ("import_docs", resources::PROMPT_IMPORT_DOCS),
+];
 
 /// All wiki-tree markdown files as `(wiki-relative path, content)`,
 /// sorted by path.
@@ -462,17 +478,6 @@ fn served_bodies_and_shipped_prose_resolve_their_nask_tokens() {
     for (name, text) in [
         ("instructions.md", resources::INSTRUCTIONS),
         ("instructions-codex.md", resources::INSTRUCTIONS_CODEX_SAFE),
-        ("prompts/vault-guide.md", resources::PROMPT_VAULT_GUIDE),
-        ("prompts/new_adr.md", resources::PROMPT_NEW_ADR),
-        ("prompts/triage_issue.md", resources::PROMPT_TRIAGE_ISSUE),
-        ("prompts/create_issue.md", resources::PROMPT_CREATE_ISSUE),
-        ("prompts/file_finding.md", resources::PROMPT_FILE_FINDING),
-        ("prompts/plan_work.md", resources::PROMPT_PLAN_WORK),
-        ("prompts/review_issue.md", resources::PROMPT_REVIEW_ISSUE),
-        ("prompts/link_records.md", resources::PROMPT_LINK_RECORDS),
-        ("prompts/repair_vault.md", resources::PROMPT_REPAIR_VAULT),
-        ("prompts/search_vault.md", resources::PROMPT_SEARCH_VAULT),
-        ("prompts/import_docs.md", resources::PROMPT_IMPORT_DOCS),
     ] {
         let findings = guide::nask_liveness_findings(text);
         assert!(
@@ -480,6 +485,481 @@ fn served_bodies_and_shipped_prose_resolve_their_nask_tokens() {
             "{name} carries unresolved nask:// tokens: {findings:?}"
         );
     }
+    for (name, text) in PROMPT_TEMPLATES {
+        let findings = guide::nask_liveness_findings(text);
+        assert!(
+            findings.is_empty(),
+            "prompt {name} carries unresolved nask:// tokens: {findings:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Prompt single-sourcing gates
+// ---------------------------------------------------------------------------
+
+/// One guarded prompt fact: the prompt template it binds, an optional
+/// restated phrase that must stay absent from that template, and the
+/// canonical `nask://` page the template must point at instead. A fact
+/// with no forbidden phrase guards a pointer the template must carry.
+struct GuardedFact {
+    prompt_name: &'static str,
+    prompt: &'static str,
+    label: &'static str,
+    forbidden: Option<&'static str>,
+    canonical: &'static str,
+}
+
+/// The guarded route-1 facts: prose that restates a canonical page stays
+/// deleted from the prompt template, and the template carries the
+/// `nask://` pointer instead.
+const GUARDED_PROMPT_FACTS: &[GuardedFact] = &[
+    GuardedFact {
+        prompt_name: "vault_guide",
+        prompt: resources::PROMPT_VAULT_GUIDE,
+        label: "vault identity",
+        forbidden: Some("schema-enforced Markdown vault: docs/ holds typed"),
+        canonical: "nask://guide/overview",
+    },
+    GuardedFact {
+        prompt_name: "vault_guide",
+        prompt: resources::PROMPT_VAULT_GUIDE,
+        label: "status and close rule",
+        forbidden: Some("simple default closes from in_progress"),
+        canonical: "nask://guide/issues",
+    },
+    GuardedFact {
+        prompt_name: "vault_guide",
+        prompt: resources::PROMPT_VAULT_GUIDE,
+        label: "status and close rule",
+        forbidden: Some("park unfinished work"),
+        canonical: "nask://guide/issues",
+    },
+    GuardedFact {
+        prompt_name: "vault_guide",
+        prompt: resources::PROMPT_VAULT_GUIDE,
+        label: "workflow 1 machine semantics",
+        forbidden: Some("deferred is the escape hatch"),
+        canonical: "nask://guide/issues",
+    },
+    GuardedFact {
+        prompt_name: "vault_guide",
+        prompt: resources::PROMPT_VAULT_GUIDE,
+        label: "workflow 1 machine semantics",
+        forbidden: Some("free to exit anywhere"),
+        canonical: "nask://guide/issues",
+    },
+    GuardedFact {
+        prompt_name: "vault_guide",
+        prompt: resources::PROMPT_VAULT_GUIDE,
+        label: "workflow 1 machine semantics",
+        forbidden: Some("not a universal escape"),
+        canonical: "nask://guide/issues",
+    },
+    GuardedFact {
+        prompt_name: "vault_guide",
+        prompt: resources::PROMPT_VAULT_GUIDE,
+        label: "workflow 2 template rules",
+        forbidden: Some("preserve all fields and sections from the template skeleton"),
+        canonical: "nask://guide/docs",
+    },
+    GuardedFact {
+        prompt_name: "vault_guide",
+        prompt: resources::PROMPT_VAULT_GUIDE,
+        label: "workflow 2 doctor backfill",
+        forbidden: Some("backfills missing sections"),
+        canonical: "nask://guide/validation",
+    },
+    GuardedFact {
+        prompt_name: "vault_guide",
+        prompt: resources::PROMPT_VAULT_GUIDE,
+        label: "workflow 2 wikilink form",
+        forbidden: Some("wikilinks ([[PREFIX-xxxx]])"),
+        canonical: "nask://guide/links",
+    },
+    GuardedFact {
+        prompt_name: "vault_guide",
+        prompt: resources::PROMPT_VAULT_GUIDE,
+        label: "workflow 3 anchor semantics",
+        forbidden: Some("loud resolution (candidates listed) is the recovery"),
+        canonical: "nask://guide/editing",
+    },
+    GuardedFact {
+        prompt_name: "vault_guide",
+        prompt: resources::PROMPT_VAULT_GUIDE,
+        label: "rejection envelope shape",
+        forbidden: Some("\"applied\": false"),
+        canonical: "nask://guide/editing",
+    },
+    GuardedFact {
+        prompt_name: "vault_guide",
+        prompt: resources::PROMPT_VAULT_GUIDE,
+        label: "author chain",
+        forbidden: Some("NASK_ACTOR env, then the vault author"),
+        canonical: "nask://config/environment",
+    },
+    GuardedFact {
+        prompt_name: "vault_guide",
+        prompt: resources::PROMPT_VAULT_GUIDE,
+        label: "resource inventory claim",
+        forbidden: Some("the page index — every guide"),
+        canonical: "nask://guide",
+    },
+    GuardedFact {
+        prompt_name: "triage_issue",
+        prompt: resources::PROMPT_TRIAGE_ISSUE,
+        label: "priority and severity enumerations",
+        forbidden: Some("PriorityUnassigned) and severity"),
+        canonical: "nask://schema",
+    },
+    GuardedFact {
+        prompt_name: "triage_issue",
+        prompt: resources::PROMPT_TRIAGE_ISSUE,
+        label: "priority and severity enumerations",
+        forbidden: Some("Blocker, Critical, Major, Minor"),
+        canonical: "nask://schema",
+    },
+    GuardedFact {
+        prompt_name: "triage_issue",
+        prompt: resources::PROMPT_TRIAGE_ISSUE,
+        label: "status machine sentence",
+        forbidden: Some("simple default statuses are"),
+        canonical: "nask://guide/issues",
+    },
+    GuardedFact {
+        prompt_name: "triage_issue",
+        prompt: resources::PROMPT_TRIAGE_ISSUE,
+        label: "status machine sentence",
+        forbidden: Some("only in_progress may close"),
+        canonical: "nask://guide/issues",
+    },
+    GuardedFact {
+        prompt_name: "triage_issue",
+        prompt: resources::PROMPT_TRIAGE_ISSUE,
+        label: "status machine sentence",
+        forbidden: Some("status_fsm: true"),
+        canonical: "nask://guide/issues",
+    },
+    GuardedFact {
+        prompt_name: "new_adr",
+        prompt: resources::PROMPT_NEW_ADR,
+        label: "ADR placement and numbering",
+        forbidden: Some("ADR-NNNN-<kebab-case-title>.md"),
+        canonical: "nask://guide/docs",
+    },
+    GuardedFact {
+        prompt_name: "new_adr",
+        prompt: resources::PROMPT_NEW_ADR,
+        label: "ADR placement and numbering",
+        forbidden: Some("with a sequential number"),
+        canonical: "nask://guide/docs",
+    },
+    GuardedFact {
+        prompt_name: "new_adr",
+        prompt: resources::PROMPT_NEW_ADR,
+        label: "issue-side ADR wikilink exemplar",
+        forbidden: Some("ADR-NNNN-kebab-case-title"),
+        canonical: "nask://guide/links",
+    },
+    GuardedFact {
+        prompt_name: "new_adr",
+        prompt: resources::PROMPT_NEW_ADR,
+        label: "related-section link prose",
+        forbidden: Some("validate both sides"),
+        canonical: "nask://guide/links",
+    },
+    GuardedFact {
+        prompt_name: "new_adr",
+        prompt: resources::PROMPT_NEW_ADR,
+        label: "related-section link prose",
+        forbidden: Some("archive-aware, so they survive compaction"),
+        canonical: "nask://guide/links",
+    },
+    GuardedFact {
+        prompt_name: "new_adr",
+        prompt: resources::PROMPT_NEW_ADR,
+        label: "related-section link prose",
+        forbidden: Some("the link tools accept a vault-root-relative"),
+        canonical: "nask://reference/op",
+    },
+    GuardedFact {
+        prompt_name: "create_issue",
+        prompt: resources::PROMPT_CREATE_ISSUE,
+        label: "bundled template list",
+        forbidden: Some("task, bug, feature, sub-issue, or epic"),
+        canonical: "nask://guide/issues",
+    },
+    GuardedFact {
+        prompt_name: "create_issue",
+        prompt: resources::PROMPT_CREATE_ISSUE,
+        label: "bundled template list",
+        forbidden: Some("chore, qa-review, or security-review"),
+        canonical: "nask://guide/issues",
+    },
+    GuardedFact {
+        prompt_name: "create_issue",
+        prompt: resources::PROMPT_CREATE_ISSUE,
+        label: "bundled template live names",
+        forbidden: None,
+        canonical: "nask://template/issues/{name}",
+    },
+    GuardedFact {
+        prompt_name: "create_issue",
+        prompt: resources::PROMPT_CREATE_ISSUE,
+        label: "rejection envelope shape",
+        forbidden: Some("applied:false"),
+        canonical: "nask://guide/editing",
+    },
+    GuardedFact {
+        prompt_name: "file_finding",
+        prompt: resources::PROMPT_FILE_FINDING,
+        label: "rejection envelope shape",
+        forbidden: Some("applied:false"),
+        canonical: "nask://guide/editing",
+    },
+    GuardedFact {
+        prompt_name: "plan_work",
+        prompt: resources::PROMPT_PLAN_WORK,
+        label: "template subset list",
+        forbidden: Some("task, bug, or feature"),
+        canonical: "nask://guide/issues",
+    },
+    GuardedFact {
+        prompt_name: "plan_work",
+        prompt: resources::PROMPT_PLAN_WORK,
+        label: "rejection envelope shape",
+        forbidden: Some("applied:false"),
+        canonical: "nask://guide/editing",
+    },
+    GuardedFact {
+        prompt_name: "review_issue",
+        prompt: resources::PROMPT_REVIEW_ISSUE,
+        label: "severity enumeration",
+        forbidden: Some("Blocker, Critical, Major, Minor"),
+        canonical: "nask://schema",
+    },
+    GuardedFact {
+        prompt_name: "review_issue",
+        prompt: resources::PROMPT_REVIEW_ISSUE,
+        label: "rejection envelope shape",
+        forbidden: Some("applied:false"),
+        canonical: "nask://guide/editing",
+    },
+    GuardedFact {
+        prompt_name: "review_issue",
+        prompt: resources::PROMPT_REVIEW_ISSUE,
+        label: "template and section rules pointer",
+        forbidden: None,
+        canonical: "nask://guide/docs",
+    },
+    GuardedFact {
+        prompt_name: "review_issue",
+        prompt: resources::PROMPT_REVIEW_ISSUE,
+        label: "link rules pointer",
+        forbidden: None,
+        canonical: "nask://guide/links",
+    },
+    GuardedFact {
+        prompt_name: "link_records",
+        prompt: resources::PROMPT_LINK_RECORDS,
+        label: "hand-edit rationale",
+        forbidden: Some("validate both sides and emit the canonical form"),
+        canonical: "nask://guide/links",
+    },
+    GuardedFact {
+        prompt_name: "repair_vault",
+        prompt: resources::PROMPT_REPAIR_VAULT,
+        label: "report-only clause",
+        forbidden: Some("COLLISION and READONLY findings stay report-only"),
+        canonical: "nask://guide/validation",
+    },
+    GuardedFact {
+        prompt_name: "repair_vault",
+        prompt: resources::PROMPT_REPAIR_VAULT,
+        label: "rejection envelope shape",
+        forbidden: Some("applied:false"),
+        canonical: "nask://guide/editing",
+    },
+    GuardedFact {
+        prompt_name: "search_vault",
+        prompt: resources::PROMPT_SEARCH_VAULT,
+        label: "result contract restatement",
+        forbidden: Some("the default is 20"),
+        canonical: "nask://guide/search",
+    },
+    GuardedFact {
+        prompt_name: "search_vault",
+        prompt: resources::PROMPT_SEARCH_VAULT,
+        label: "result contract restatement",
+        forbidden: Some("search has no offset"),
+        canonical: "nask://guide/search",
+    },
+    GuardedFact {
+        prompt_name: "search_vault",
+        prompt: resources::PROMPT_SEARCH_VAULT,
+        label: "unknown-value semantics",
+        forbidden: Some("matches nothing rather than erroring"),
+        canonical: "nask://reference/query-dsl",
+    },
+    GuardedFact {
+        prompt_name: "search_vault",
+        prompt: resources::PROMPT_SEARCH_VAULT,
+        label: "unknown-value semantics",
+        forbidden: Some("reject an unknown value with the valid list"),
+        canonical: "nask://guide/search",
+    },
+    GuardedFact {
+        prompt_name: "import_docs",
+        prompt: resources::PROMPT_IMPORT_DOCS,
+        label: "route semantics",
+        forbidden: Some("leaves every byte untouched"),
+        canonical: "nask://guide/docs",
+    },
+    GuardedFact {
+        prompt_name: "import_docs",
+        prompt: resources::PROMPT_IMPORT_DOCS,
+        label: "route semantics",
+        forbidden: Some("records the path in managed_paths"),
+        canonical: "nask://guide/docs",
+    },
+    GuardedFact {
+        prompt_name: "import_docs",
+        prompt: resources::PROMPT_IMPORT_DOCS,
+        label: "route semantics",
+        forbidden: Some("adds the auto fields and preserves the body"),
+        canonical: "nask://guide/docs",
+    },
+];
+
+/// `text` with every run of whitespace collapsed to one space, so a
+/// phrase matches a wrapped template line regardless of line breaks.
+fn normalise_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Check one prompt template against the guarded facts that name it:
+/// every forbidden restatement stays absent (whitespace-normalised) and
+/// every canonical pointer stays present. Violations come back as
+/// readable lines; an empty list means the prompt agrees with the canon.
+fn guarded_fact_violations(prompt_name: &str, prompt: &str, facts: &[GuardedFact]) -> Vec<String> {
+    let normalised = normalise_whitespace(prompt);
+    facts
+        .iter()
+        .filter(|fact| fact.prompt_name == prompt_name)
+        .flat_map(|fact| {
+            let mut violations = Vec::new();
+            if let Some(forbidden) = fact.forbidden
+                && normalised.contains(&normalise_whitespace(forbidden))
+            {
+                violations.push(format!(
+                    "{prompt_name} restates {} ({forbidden:?}); point at {} instead",
+                    fact.label, fact.canonical
+                ));
+            }
+            if !normalised.contains(fact.canonical) {
+                violations.push(format!(
+                    "{prompt_name} drops the canonical pointer {} for {}",
+                    fact.canonical, fact.label
+                ));
+            }
+            violations
+        })
+        .collect()
+}
+
+/// The doctor repair areas in catalogue order, joined for prose:
+/// `a, b, and c`.
+fn doctor_area_list() -> String {
+    let names: Vec<&str> = DoctorArea::ALL
+        .into_iter()
+        .map(DoctorArea::wire_name)
+        .collect();
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{}, and {last}", rest.join(", ")),
+        Some((last, _)) => (*last).to_string(),
+        None => String::new(),
+    }
+}
+
+#[test]
+fn prompt_copies_do_not_restate_guarded_guide_facts() {
+    for (name, prompt) in PROMPT_TEMPLATES {
+        let violations = guarded_fact_violations(name, prompt, GUARDED_PROMPT_FACTS);
+        assert!(
+            violations.is_empty(),
+            "prompt {name} diverges from its canonical nask:// source:\n{}",
+            violations.join("\n")
+        );
+    }
+    for fact in GUARDED_PROMPT_FACTS {
+        let template = PROMPT_TEMPLATES
+            .iter()
+            .find(|(name, _)| *name == fact.prompt_name)
+            .map(|(_, text)| *text);
+        assert_eq!(
+            template,
+            Some(fact.prompt),
+            "guarded fact {} names a prompt constant that is not the live template",
+            fact.prompt_name
+        );
+    }
+}
+
+/// Negative control for the prompt guard: a reintroduced restatement
+/// (even split across a line break) and a dropped canonical pointer are
+/// both reported, so the guard cannot silently pass divergence.
+#[test]
+fn the_prompt_guard_reports_divergence() {
+    const FIXTURE_FACTS: &[GuardedFact] = &[GuardedFact {
+        prompt_name: "fixture_prompt",
+        prompt: "fixture template",
+        label: "fixture fact",
+        forbidden: Some("restated phrase here"),
+        canonical: "nask://guide/fixture",
+    }];
+    let divergent = "kept the restated\nphrase here without the pointer";
+    let violations = guarded_fact_violations("fixture_prompt", divergent, FIXTURE_FACTS);
+    assert!(
+        violations
+            .iter()
+            .any(|violation| violation.contains("restated phrase here")),
+        "reintroduced restatement is reported: {violations:?}"
+    );
+    assert!(
+        violations
+            .iter()
+            .any(|violation| violation.contains("nask://guide/fixture")),
+        "dropped canonical pointer is reported: {violations:?}"
+    );
+    let clean = "states the fact once and points at nask://guide/fixture";
+    assert!(
+        guarded_fact_violations("fixture_prompt", clean, FIXTURE_FACTS).is_empty(),
+        "a prompt carrying the pointer and no restatement passes"
+    );
+}
+
+/// The two retained verbatim fragments: the `new_adr` link-form exemplars
+/// must match the served `nask://guide/links` page, and the `repair_vault`
+/// area list must equal the `DoctorArea::ALL` wire names.
+#[test]
+fn prompt_verbatim_fragments_match_their_canonical_sources() {
+    let links = guide::page_by_uri("nask://guide/links").expect("guide/links is registered");
+    let links_body = served_body(links);
+    for fragment in ["[label](./name.md)", "[label](../family/page.md)"] {
+        assert!(
+            links_body.contains(fragment),
+            "nask://guide/links must carry the link-form exemplar {fragment:?}:\n{links_body}"
+        );
+        assert!(
+            resources::PROMPT_NEW_ADR.contains(fragment),
+            "new_adr must carry the link-form exemplar {fragment:?} verbatim"
+        );
+    }
+    let areas = doctor_area_list();
+    assert!(
+        normalise_whitespace(resources::PROMPT_REPAIR_VAULT).contains(&areas),
+        "repair_vault must carry the DoctorArea::ALL wire names {areas:?}"
+    );
 }
 
 #[test]

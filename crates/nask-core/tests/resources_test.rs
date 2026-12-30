@@ -287,7 +287,7 @@ fn workflow_prompt_templates_render_preflight_contract_and_recovery() {
         "the read entry carries its path",
         "Output contract:",
         "Recovery:",
-        "applied:false",
+        "rejection envelope",
     ] {
         assert!(
             create.contains(fragment),
@@ -310,7 +310,7 @@ fn workflow_prompt_templates_render_preflight_contract_and_recovery() {
         "inspect the affected source or configuration file with your own file tools",
         "Output contract:",
         "Recovery:",
-        "applied:false",
+        "rejection envelope",
     ] {
         assert!(
             finding.contains(fragment),
@@ -327,7 +327,7 @@ fn workflow_prompt_templates_render_preflight_contract_and_recovery() {
         "List its live children with the list tool",
         "Output contract:",
         "Recovery:",
-        "applied:false",
+        "rejection envelope",
     ] {
         assert!(
             plan.contains(fragment),
@@ -464,7 +464,7 @@ fn vault_operation_prompt_templates_render_preflight_contract_and_recovery() {
                 "file_finding prompt",
                 "Output contract:",
                 "Recovery:",
-                "applied:false",
+                "rejection envelope",
             ],
         ),
         (
@@ -511,8 +511,6 @@ fn vault_operation_prompt_templates_render_preflight_contract_and_recovery() {
                 "search tool",
                 "list tool",
                 "reindex",
-                "matches nothing rather than erroring",
-                "list tool's doc_type and status filters reject",
                 "Output contract:",
                 "Recovery:",
             ],
@@ -585,8 +583,9 @@ fn vault_operation_prompt_preflights_name_the_right_context_sources() {
 #[test]
 fn guide_and_prompt_instruct_template_following() {
     // Agents must follow the template structure and preserve every field
-    // and section when creating a doc from a template — the MCP tool
-    // guides instruct exactly that.
+    // and section when creating a doc from a template — the server
+    // instructions state it and the vault_guide prompt points at the
+    // canonical conformance guide.
     let guide = resources::VAULT_GUIDE;
     for fragment in [
         "template structure exactly",
@@ -599,9 +598,8 @@ fn guide_and_prompt_instruct_template_following() {
     }
     let prompt = resources::PROMPT_VAULT_GUIDE;
     assert!(
-        prompt.contains("template structure")
-            && prompt.contains("preserve all fields and sections"),
-        "vault_guide prompt must instruct template following: {prompt}"
+        prompt.contains("nask://guide/docs"),
+        "vault_guide prompt must point at the doc conformance guide: {prompt}"
     );
 }
 
