@@ -26,7 +26,7 @@ use nask_core::{
     workflow::TypeMachine,
 };
 
-use crate::{NaskServer, list_issues_on_disk};
+use crate::NaskServer;
 
 // ---------------------------------------------------------------------------
 // Prompt handlers
@@ -226,10 +226,21 @@ impl NaskServer {
                 Some(json!({"prompt": "new_adr"})),
             ));
         }
-        let status = args.status.as_deref().unwrap_or("proposed");
+        let status = match args.status.as_deref() {
+            Some(value) => {
+                require_non_blank(
+                    value,
+                    "new_adr",
+                    "status",
+                    "omit it to use the default proposed status",
+                )?;
+                value.trim().to_string()
+            }
+            None => "proposed".to_string(),
+        };
         let text = prompt_text(
             resources::PROMPT_NEW_ADR,
-            &[("title", &args.title), ("status", status)],
+            &[("title", &args.title), ("status", status.as_str())],
         )?;
         Ok(
             GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)])
@@ -246,19 +257,13 @@ impl NaskServer {
         &self,
         Parameters(args): Parameters<TriageArgs>,
     ) -> Result<GetPromptResult, McpError> {
-        // The lookup walks every issue file — blocking work on the
-        // blocking pool.
-        let vault = self.vault.clone();
-        let needle = args.issue_id.clone();
-        let issue = tokio::task::spawn_blocking(move || find_issue(&vault, &needle))
-            .await
-            .map_err(|join| crate::blocking_join_mcp_error("triage", &join))?
-            .ok_or_else(|| {
-                McpError::invalid_params(
-                    format!("issue not found: {}", args.issue_id),
-                    Some(json!({"prompt": "triage_issue", "issue_id": args.issue_id})),
-                )
-            })?;
+        require_non_blank(
+            &args.issue_id,
+            "triage_issue",
+            "issue_id",
+            "pass a live issue id or a title substring",
+        )?;
+        let issue = resolve_prompt_issue(&self.vault, "triage_issue", &args.issue_id).await?;
         let status = issue.status.to_string();
         let text = prompt_text(
             resources::PROMPT_TRIAGE_ISSUE,
@@ -1341,19 +1346,4 @@ fn link_op_clause(relation: &str, source: &str, target: &str) -> String {
             "Call the edit tool with target {source} and a related_add operation naming {target} through the issue, doc, or uri field that matches its kind, with an optional label; docs gain a ## Related entry and issues gain a history entry."
         ),
     }
-}
-
-/// Find one issue by id or a case-insensitive title substring; `None` when
-/// nothing matches or the vault walk fails (best-effort tool helper).
-fn find_issue(vault: &Vault, id_or_title: &str) -> Option<issue::Issue> {
-    list_issues_on_disk(vault)
-        .ok()?
-        .into_iter()
-        .find(|candidate| {
-            candidate.id == id_or_title
-                || candidate
-                    .title
-                    .to_lowercase()
-                    .contains(&id_or_title.to_lowercase())
-        })
 }

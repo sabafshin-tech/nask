@@ -13991,6 +13991,185 @@ async fn prompts_inventory_matches_the_live_router_names() -> anyhow::Result<()>
 }
 
 #[tokio::test]
+async fn new_adr_prompt_rejects_blank_status() -> anyhow::Result<()> {
+    let (server_handle, client) =
+        spawn_server(Vault::init(&temp_vault("new-adr-blank-status"), "TEST")?).await;
+
+    for status in ["", "   "] {
+        let error = client
+            .get_prompt(GetPromptRequestParams::new("new_adr").with_arguments(args(
+                &json!({"title": "Choose a protocol", "status": status}),
+            )))
+            .await
+            .expect_err("blank status should error");
+        let ServiceError::McpError(error) = error else {
+            panic!("expected McpError, got {error:?}");
+        };
+        assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
+        assert!(
+            error.message.contains("status") && error.message.contains("not be blank"),
+            "blank status error names the argument and fix: {}",
+            error.message
+        );
+    }
+
+    let supplied = client
+        .get_prompt(GetPromptRequestParams::new("new_adr").with_arguments(args(
+            &json!({"title": "Choose a protocol", "status": "  accepted  "}),
+        )))
+        .await?;
+    let supplied_text = supplied.messages[0]
+        .content
+        .as_text()
+        .expect("new_adr text message")
+        .text
+        .clone();
+    assert!(
+        supplied_text.contains("fields {\"status\": \"accepted\"}"),
+        "new_adr passes the trimmed status into doc_create fields: {supplied_text}"
+    );
+
+    let defaulted = client
+        .get_prompt(
+            GetPromptRequestParams::new("new_adr")
+                .with_arguments(args(&json!({"title": "Choose a protocol"}))),
+        )
+        .await?;
+    let defaulted_text = defaulted.messages[0]
+        .content
+        .as_text()
+        .expect("new_adr text message")
+        .text
+        .clone();
+    assert!(
+        defaulted_text.contains("fields {\"status\": \"proposed\"}"),
+        "omitted status still defaults to proposed: {defaulted_text}"
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn triage_issue_prompt_rejects_blank_issue_id() -> anyhow::Result<()> {
+    let (server_handle, client) =
+        spawn_server(Vault::init(&temp_vault("triage-issue-blank"), "TEST")?).await;
+
+    let blank = client
+        .get_prompt(
+            GetPromptRequestParams::new("triage_issue")
+                .with_arguments(args(&json!({"issue_id": "   "}))),
+        )
+        .await
+        .expect_err("blank issue_id should error");
+    let ServiceError::McpError(blank) = blank else {
+        panic!("expected McpError, got {blank:?}");
+    };
+    assert_eq!(blank.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        blank.message.contains("issue_id") && blank.message.contains("not be blank"),
+        "blank issue_id error names the argument and fix: {}",
+        blank.message
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn triage_issue_prompt_rejects_ambiguous_title_substring() -> anyhow::Result<()> {
+    let (server_handle, client) =
+        spawn_server(Vault::init(&temp_vault("triage-issue-ambiguous"), "TEST")?).await;
+    let mut created_issues = Vec::new();
+    for title in ["Ship the triage prompt", "Ship the triage prompt layer"] {
+        let created = client
+            .call_tool(
+                CallToolRequestParams::new("issue_create")
+                    .with_arguments(args(&json!({"title": title}))),
+            )
+            .await?;
+        assert!(
+            !created.is_error.unwrap_or(false),
+            "{}",
+            first_text(&created)
+        );
+        let id = created.structured_content.expect("issue created")["id"]
+            .as_str()
+            .expect("issue id")
+            .to_string();
+        created_issues.push((id, title));
+    }
+
+    let error = client
+        .get_prompt(
+            GetPromptRequestParams::new("triage_issue")
+                .with_arguments(args(&json!({"issue_id": "ship the triage prompt"}))),
+        )
+        .await
+        .expect_err("an ambiguous title substring should error");
+    let ServiceError::McpError(error) = error else {
+        panic!("expected McpError, got {error:?}");
+    };
+    assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        error.message.contains("multiple issues"),
+        "ambiguity error names the collision: {}",
+        error.message
+    );
+    for (id, title) in &created_issues {
+        let pair = format!("{id} — {title}");
+        assert!(
+            error.message.contains(&pair),
+            "ambiguity error lists the candidate pair {pair:?}: {}",
+            error.message
+        );
+    }
+    let candidates = error
+        .data
+        .as_ref()
+        .and_then(|data| data.get("candidates"))
+        .and_then(serde_json::Value::as_array)
+        .expect("ambiguity error carries candidate ids");
+    assert_eq!(candidates.len(), 2, "{candidates:?}");
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn triage_issue_prompt_propagates_issue_lookup_failures() -> anyhow::Result<()> {
+    let vault_dir = temp_vault("triage-issue-lookup-error");
+    let (server_handle, client) = spawn_server(Vault::init(&vault_dir, "TEST")?).await;
+    let broken = vault_dir.join("issues").join("open").join("broken.md");
+    fs::create_dir_all(broken.parent().expect("issues parent")).expect("issues dir");
+    fs::write(&broken, "not an issue file").expect("write malformed issue");
+
+    let error = client
+        .get_prompt(
+            GetPromptRequestParams::new("triage_issue")
+                .with_arguments(args(&json!({"issue_id": "TEST-0001"}))),
+        )
+        .await
+        .expect_err("a malformed issue file must fail the lookup");
+    let ServiceError::McpError(error) = error else {
+        panic!("expected McpError, got {error:?}");
+    };
+    assert!(
+        error.message.contains("lookup failed"),
+        "lookup errors must propagate: {}",
+        error.message
+    );
+    assert!(
+        !error.message.contains("issue not found"),
+        "lookup failure must not read as not-found: {}",
+        error.message
+    );
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn create_issue_prompt_validates_and_renders() -> anyhow::Result<()> {
     let (server_handle, client) =
         spawn_server(Vault::init(&temp_vault("create-issue-prompt"), "TEST")?).await;
