@@ -24,14 +24,10 @@ The server's instruction text is directive-shaped: the close wall, template-foll
   `review_issue`, `search_vault`, `triage_issue`, and `vault_guide` (a
   vault orientation prompt).
 
-The resource listing carries per-entry discovery metadata: a display title and MIME type (`text/markdown`; YAML for the effective schema), and page entries carry audience/priority annotations derived from the page registry, so tree and list UIs can order and label entries. The server declares the
-`completions` capability: each advertised template reference
-completes its `name` variable with this vault's live template names —
-doc-side names for `nask://template/docs/{name}` and issue-side names
-for `nask://template/issues/{name}` — and any other non-template
-`nask://` reference completes with the served resource URIs — page
-names included — filtered by the typed prefix and capped at the
-protocol's 100-value maximum.
+The resource listing carries per-entry discovery metadata: a display title and MIME type (`text/markdown`; YAML for the effective schema), and page entries carry audience/priority annotations derived from the page registry, so tree and list UIs can order and label entries. The server declares the `completions` capability for resource and prompt references.
+Each advertised template reference completes its `name` variable with this vault's live template names — doc-side names for `nask://template/docs/{name}` and issue-side names for `nask://template/issues/{name}` — and any other non-template `nask://` reference completes with the served resource URIs, page names included.
+A prompt reference (`ref/prompt`) completes a known argument from live vault values: live issue ids for the issue-id arguments (`triage_issue.issue_id`, `plan_work.issue_id`, `review_issue.issue_id`); live issue ids beside doc paths and doc frontmatter ids for the record-reference arguments (`link_records.source`, `link_records.target`, `repair_vault.path`); the vault's configured issue types for `create_issue.issue_type`; and the effective schema's doc types for `import_docs.doc_type`.
+An unknown prompt name, an unknown argument name, or an argument with no live source completes to empty rather than erroring. Both reference kinds filter the values by the typed prefix and cap them at the protocol's 100-value maximum.
 
 ## Tool results
 
