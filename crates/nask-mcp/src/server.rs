@@ -7,7 +7,9 @@
 //! at the crate root so its private fields remain visible to the tool
 //! modules.
 
-use nask_core::{resources, template::TemplateSide, vault::Vault};
+use nask_core::{
+    doc, graph::vault_relative_path, issue, resources, template::TemplateSide, vault::Vault,
+};
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler, ServiceExt,
     model::{
@@ -239,24 +241,30 @@ impl ServerHandler for NaskServer {
         })
     }
 
-    /// Answer `completion/complete` for resource references.
+    /// Answer `completion/complete` for resource and prompt references.
     ///
     /// Each advertised template's `name` variable completes to that
     /// side's live template names (built-ins minus the disabled set
     /// plus that side's user shadows); any other `nask://template/...`
     /// reference completes to nothing, and every other `nask://`
     /// reference completes against the served resource URIs, so page
-    /// names complete too. Values are prefix-filtered by the client's
+    /// names complete too. A prompt reference completes a known
+    /// argument from live vault values: issue ids for the issue-id
+    /// arguments, live issue ids beside live doc paths and doc ids for
+    /// record-reference arguments, the vault's configured issue types
+    /// for `create_issue.issue_type`, and the effective schema's doc
+    /// types for `import_docs.doc_type`; an unknown prompt name, an
+    /// unknown argument name, or an argument with no live source
+    /// completes to nothing. Values are prefix-filtered by the client's
     /// partial input and capped at the protocol's 100-value maximum.
-    /// Prompt references carry no resource suggestions.
     async fn complete(
         &self,
         request: CompleteRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<CompleteResult, McpError> {
-        // The completion values derive from the vault (live template
-        // names, the served resource listing) — blocking work on the
-        // blocking pool.
+        // The completion values derive from the vault (template names,
+        // the resource listing, live issues and docs, configured types)
+        // — blocking work on the blocking pool.
         let vault = self.vault.clone();
         let info = tokio::task::spawn_blocking(move || completion_info_for(&vault, &request))
             .await
@@ -340,49 +348,161 @@ impl NaskServer {
     }
 }
 
-/// The completion values for one request: each advertised template
-/// reference's `name` variable completes with that side's live template
-/// names; any other `nask://template/...` reference completes to
-/// nothing; every other `nask://` resource reference completes with the
-/// served resource URIs. Prefix-filtered by the partial value, capped
-/// at the protocol's 100-value maximum. A free function (not a method)
-/// so the blocking pool can own it — the values derive from vault reads.
+/// The completion values for one request: resource references complete as
+/// `resource_completion_values` describes, and prompt references complete
+/// a known argument from live vault values. Values are prefix-filtered by
+/// the partial value and capped at the protocol's 100-value maximum. A
+/// free function (not a method) so the blocking pool can own it — the
+/// values derive from vault reads.
 fn completion_info_for(
     vault: &Vault,
     request: &CompleteRequestParams,
 ) -> Result<CompletionInfo, McpError> {
-    const MAX_VALUES: usize = CompletionInfo::MAX_VALUES;
-    let Some(uri_template) = request.r#ref.as_resource_uri() else {
-        // Prompt references carry no resource suggestions.
-        return Ok(CompletionInfo::default());
+    let values = if let Some(uri_template) = request.r#ref.as_resource_uri() {
+        resource_completion_values(vault, uri_template, &request.argument.name)?
+    } else if let Some(prompt_name) = request.r#ref.as_prompt_name() {
+        prompt_argument_values(vault, prompt_name, &request.argument.name)?
+    } else {
+        Vec::new()
     };
+    completion_info(values, request.argument.value.as_str())
+}
+
+/// The candidate values for one resource reference: each advertised
+/// template reference's `name` variable completes with that side's live
+/// template names (built-ins minus the disabled set plus that side's user
+/// shadows); any other `nask://template/...` reference completes to
+/// nothing; every other `nask://` reference completes with the served
+/// resource URIs, so page names complete too. Non-`nask://` references and
+/// non-`name` template arguments complete to nothing.
+fn resource_completion_values(
+    vault: &Vault,
+    uri_template: &str,
+    argument_name: &str,
+) -> Result<Vec<String>, McpError> {
     if !uri_template.starts_with("nask://") {
-        return Ok(CompletionInfo::default());
+        return Ok(Vec::new());
     }
-    let partial = request.argument.value.as_str();
     let advertised_side = match uri_template {
         DOC_TEMPLATE_URI => Some(TemplateSide::Docs),
         ISSUE_TEMPLATE_URI => Some(TemplateSide::Issues),
         _ => None,
     };
-    let mut values: Vec<String> = if let Some(side) = advertised_side {
-        if request.argument.name != "name" {
-            return Ok(CompletionInfo::default());
+    if let Some(side) = advertised_side {
+        if argument_name != "name" {
+            return Ok(Vec::new());
         }
         resources::template_resource_names(vault, side)
-            .map_err(|error| McpError::invalid_params(format!("templates: {error}"), None))?
+            .map_err(|error| McpError::invalid_params(format!("templates: {error}"), None))
     } else if uri_template.starts_with("nask://template/") {
-        return Ok(CompletionInfo::default());
+        Ok(Vec::new())
     } else {
-        resource_listing(vault)?
+        Ok(resource_listing(vault)?
             .into_iter()
             .map(|resource| resource.uri)
-            .collect()
+            .collect())
+    }
+}
+
+/// What a completable prompt argument draws its values from.
+#[derive(Clone, Copy)]
+enum CompletionSource {
+    /// Live issue ids.
+    IssueIds,
+    /// Live issue ids beside live doc paths and frontmatter ids.
+    RecordReferences,
+    /// The vault's configured issue types.
+    IssueTypes,
+    /// The effective schema's doc types.
+    DocTypes,
+}
+
+/// The live source for one prompt argument, when the argument has one.
+fn prompt_argument_source(prompt_name: &str, argument_name: &str) -> Option<CompletionSource> {
+    match (prompt_name, argument_name) {
+        ("triage_issue" | "plan_work" | "review_issue", "issue_id") => {
+            Some(CompletionSource::IssueIds)
+        }
+        ("link_records", "source" | "target") | ("repair_vault", "path") => {
+            Some(CompletionSource::RecordReferences)
+        }
+        ("create_issue", "issue_type") => Some(CompletionSource::IssueTypes),
+        ("import_docs", "doc_type") => Some(CompletionSource::DocTypes),
+        _ => None,
+    }
+}
+
+/// The candidate values for one prompt argument: known arguments complete
+/// from live vault values, and an unknown prompt or argument, or an
+/// argument with no live source, completes to nothing.
+fn prompt_argument_values(
+    vault: &Vault,
+    prompt_name: &str,
+    argument_name: &str,
+) -> Result<Vec<String>, McpError> {
+    let Some(source) = prompt_argument_source(prompt_name, argument_name) else {
+        return Ok(Vec::new());
     };
-    values.retain(|value| value.starts_with(partial));
+    let mut values = match source {
+        CompletionSource::IssueIds => live_issue_ids(vault)?,
+        CompletionSource::RecordReferences => live_record_references(vault)?,
+        CompletionSource::IssueTypes => vault
+            .type_machine()
+            .map_err(|error| completion_source_error("issue types", &error))?
+            .valid_types(),
+        CompletionSource::DocTypes => doc::load_schema(vault)
+            .map_err(|error| completion_source_error("doc types", &error))?
+            .doc_types
+            .into_keys()
+            .collect(),
+    };
+    values.sort_unstable();
+    values.dedup();
+    Ok(values)
+}
+
+/// The live issue ids, sorted by file path as the issue listing reads them.
+fn live_issue_ids(vault: &Vault) -> Result<Vec<String>, McpError> {
+    let issues =
+        issue::list_issues(vault).map_err(|error| completion_source_error("issues", &error))?;
+    Ok(issues.into_iter().map(|issue| issue.id).collect())
+}
+
+/// The live record references: issue ids, doc vault-relative paths, and
+/// doc frontmatter ids (a registered file carries no frontmatter id).
+fn live_record_references(vault: &Vault) -> Result<Vec<String>, McpError> {
+    let mut values = live_issue_ids(vault)?;
+    let register = doc::DocRegister::load(vault);
+    let report = doc::list_docs_with_register(vault, &register, None)
+        .map_err(|error| completion_source_error("docs", &error))?;
+    for document in &report.docs {
+        values.push(vault_relative_path(vault, &document.path));
+        if let Some(id) = register.reported_id(document) {
+            values.push(id);
+        }
+    }
+    Ok(values)
+}
+
+/// Map a live vault read failure onto the protocol error channel.
+fn completion_source_error(source: &str, error: &impl std::fmt::Display) -> McpError {
+    McpError::internal_error(format!("completion {source} lookup failed: {error}"), None)
+}
+
+/// Prefix-filter the candidate values by the client's partial input, cap
+/// them at the protocol's 100-value maximum, and build the completion
+/// payload (paginated when the cap truncated the set).
+fn completion_info(
+    values: impl IntoIterator<Item = String>,
+    partial: &str,
+) -> Result<CompletionInfo, McpError> {
+    let mut values: Vec<String> = values
+        .into_iter()
+        .filter(|value| value.starts_with(partial))
+        .collect();
     let total = values.len();
-    let truncated = total > MAX_VALUES;
-    values.truncate(MAX_VALUES);
+    let truncated = total > CompletionInfo::MAX_VALUES;
+    values.truncate(CompletionInfo::MAX_VALUES);
     let cap_error = |error: String| McpError::internal_error(error, None);
     if truncated {
         let total = u32::try_from(total).unwrap_or(u32::MAX);

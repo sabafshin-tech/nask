@@ -12571,7 +12571,9 @@ async fn listing_entries_carry_title_mime_type_and_annotations() -> anyhow::Resu
 /// template names, and any other `nask://` reference completes against
 /// the served resource URIs (page names included). Values are
 /// prefix-filtered by the partial input and capped at the protocol's
-/// 100-value maximum.
+/// 100-value maximum. Prompt references complete known arguments from
+/// live vault values (`completions_serve_live_prompt_arguments`); a
+/// prompt with no arguments completes to nothing.
 #[tokio::test]
 async fn completions_serve_template_and_page_names() -> anyhow::Result<()> {
     let root = temp_vault("completions");
@@ -12701,12 +12703,182 @@ async fn completions_serve_template_and_page_names() -> anyhow::Result<()> {
         "{template_uris:?}"
     );
 
-    // 5) A prompt reference carries no resource suggestions.
+    // 5) A prompt reference with no arguments completes to nothing.
     let prompts = client
         .peer()
         .complete_prompt_argument("vault_guide", "name", "", None)
         .await?;
     assert!(prompts.values.is_empty(), "{prompts:?}");
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn completions_serve_live_prompt_arguments() -> anyhow::Result<()> {
+    let root = temp_vault("prompt-completions");
+    let vault = Vault::init(&root, "TEST")?;
+    let first_issue = nask_core::issue::create_issue(&vault, "Fix the sync gap", None)?;
+    let second_issue = nask_core::issue::create_issue(&vault, "Ship the completion table", None)?;
+    let created_doc = doc::create_doc(&vault, "doc", "Alpha Note", None)?;
+    let doc_path = nask_core::graph::vault_relative_path(&vault, &created_doc.path);
+    let doc_id = created_doc
+        .field_str("id")
+        .expect("a created doc carries an id");
+    assert!(doc_path.starts_with("docs/"), "{doc_path}");
+    // A plain Markdown file under docs is not a live nask doc.
+    fs::write(vault.docs_dir().join("plain.md"), "# Plain\n\nbody\n")?;
+    let (server_handle, client) = spawn_server(vault.clone()).await;
+
+    // 1) Known issue-id arguments complete with the live issue ids.
+    let mut issue_ids = vec![first_issue.id.clone(), second_issue.id.clone()];
+    issue_ids.sort();
+    for prompt in ["triage_issue", "plan_work", "review_issue"] {
+        let completion = client
+            .peer()
+            .complete_prompt_argument(prompt, "issue_id", "", None)
+            .await?;
+        assert_eq!(completion.values, issue_ids, "{prompt}: {completion:?}");
+        assert_eq!(completion.total, Some(2), "{prompt}: {completion:?}");
+        assert_eq!(completion.has_more, Some(false), "{prompt}: {completion:?}");
+    }
+
+    // 2) Record-reference arguments offer the live issue ids and doc
+    // references (path and frontmatter id).
+    let mut record_references = vec![
+        first_issue.id.clone(),
+        second_issue.id.clone(),
+        doc_path.clone(),
+        doc_id.clone(),
+    ];
+    record_references.sort();
+    for (prompt, argument) in [
+        ("link_records", "source"),
+        ("link_records", "target"),
+        ("repair_vault", "path"),
+    ] {
+        let completion = client
+            .peer()
+            .complete_prompt_argument(prompt, argument, "", None)
+            .await?;
+        assert_eq!(
+            completion.values, record_references,
+            "{prompt}.{argument}: {completion:?}"
+        );
+    }
+
+    // 3) The type arguments complete from the live vault vocabularies.
+    let mut expected_issue_types = vault.type_machine()?.valid_types();
+    expected_issue_types.sort();
+    let issue_types = client
+        .peer()
+        .complete_prompt_argument("create_issue", "issue_type", "", None)
+        .await?;
+    assert_eq!(issue_types.values, expected_issue_types, "{issue_types:?}");
+    let mut expected_doc_types: Vec<String> = doc::load_schema(&vault)?
+        .doc_types
+        .keys()
+        .cloned()
+        .collect();
+    expected_doc_types.sort();
+    let doc_types = client
+        .peer()
+        .complete_prompt_argument("import_docs", "doc_type", "", None)
+        .await?;
+    assert_eq!(doc_types.values, expected_doc_types, "{doc_types:?}");
+
+    // 4) The partial value filters each source by prefix.
+    let filtered_issue = client
+        .peer()
+        .complete_prompt_argument("triage_issue", "issue_id", &first_issue.id, None)
+        .await?;
+    assert_eq!(
+        filtered_issue.values,
+        vec![first_issue.id.clone()],
+        "{filtered_issue:?}"
+    );
+    let filtered_doc = client
+        .peer()
+        .complete_prompt_argument("repair_vault", "path", "docs/", None)
+        .await?;
+    assert_eq!(
+        filtered_doc.values,
+        vec![doc_path.clone()],
+        "{filtered_doc:?}"
+    );
+    let no_match = client
+        .peer()
+        .complete_prompt_argument("triage_issue", "issue_id", "no-such-issue", None)
+        .await?;
+    assert!(no_match.values.is_empty(), "{no_match:?}");
+
+    // 5) An unknown prompt, an unknown argument, and arguments with no
+    // live source complete to nothing rather than erroring.
+    for (prompt, argument) in [
+        ("not_a_prompt", "issue_id"),
+        ("triage_issue", "not_an_argument"),
+        ("vault_guide", "name"),
+        ("import_docs", "path"),
+        ("file_finding", "severity"),
+        ("link_records", "relation"),
+        ("new_adr", "title"),
+    ] {
+        let empty = client
+            .peer()
+            .complete_prompt_argument(prompt, argument, "", None)
+            .await?;
+        assert!(
+            empty.values.is_empty(),
+            "{prompt}.{argument} must complete to nothing: {empty:?}"
+        );
+    }
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn completions_cap_prompt_argument_values_at_100() -> anyhow::Result<()> {
+    let root = temp_vault("prompt-completion-cap");
+    let vault = Vault::init(&root, "TEST")?;
+    let dir = root.join("issues/open");
+    fs::create_dir_all(&dir)?;
+    for index in 0..105 {
+        let id = format!("TEST-c{index:05}");
+        fs::write(
+            dir.join(format!("{id}.md")),
+            format!(
+                "---\nid: \"{id}\"\ntitle: \"Issue {index:03}\"\ntype: \"task\"\nstatus: \"open\"\n\
+                 priority: PriorityUnassigned\nlabels: []\ncreated_at: \"2026-08-01T10:00:00Z\"\n\
+                 updated_at: \"2026-08-01T10:00:00Z\"\n---\n\n## Description\n\nbody\n"
+            ),
+        )?;
+    }
+    let (server_handle, client) = spawn_server(vault).await;
+
+    let capped = client
+        .peer()
+        .complete_prompt_argument("triage_issue", "issue_id", "", None)
+        .await?;
+    assert_eq!(capped.values.len(), 100, "{capped:?}");
+    assert_eq!(capped.total, Some(105), "{capped:?}");
+    assert_eq!(capped.has_more, Some(true), "{capped:?}");
+    assert!(
+        capped
+            .values
+            .iter()
+            .all(|value| value.starts_with("TEST-c")),
+        "{capped:?}"
+    );
+
+    // A prefix that selects one id stays unpaginated.
+    let single = client
+        .peer()
+        .complete_prompt_argument("triage_issue", "issue_id", "TEST-c00104", None)
+        .await?;
+    assert_eq!(single.values, vec!["TEST-c00104".to_string()], "{single:?}");
+    assert_eq!(single.total, Some(1), "{single:?}");
+    assert_eq!(single.has_more, Some(false), "{single:?}");
 
     teardown(server_handle, client).await;
     Ok(())
