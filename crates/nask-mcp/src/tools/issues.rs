@@ -156,14 +156,19 @@ impl NaskServer {
                 .reopen(&now)
                 .map_err(crate::tools::ToolError::rejection)?;
         }
-        // The read-back: an opted-in whole-container body write names
-        // what it replaced, so capture the pre-write body here.
-        let pre_body = issue.body.clone();
-        if let Some(body) = args.body.as_deref() {
-            issue
-                .set_body(body, &now, args.allow_replace.unwrap_or(false))
-                .map_err(crate::tools::ToolError::rejection)?;
-        }
+        // The body-replacement advisory compares the body around the
+        // caller's whole-container write only: a later internal edit to
+        // the same container (the subtask op) is not a body replacement.
+        let body_replacement = match args.body.as_deref() {
+            Some(body) => {
+                let before = issue.body.clone();
+                issue
+                    .set_body(body, &now, args.allow_replace.unwrap_or(false))
+                    .map_err(crate::tools::ToolError::rejection)?;
+                Some((before, issue.body.clone()))
+            }
+            None => None,
+        };
         if let Some(new_type) = args.issue_type.as_deref() {
             // Changing to a leaf type while children exist is rejected
             // (leaf types are child-only); the child count is
@@ -367,11 +372,12 @@ impl NaskServer {
         if let Some(warning) = &close_warning {
             bounded.prepend(warning.clone());
         }
-        if let Some(path) = &live_path
+        if let Some((before, after)) = &body_replacement
+            && let Some(path) = &live_path
             && let Some(warning) = nask_core::warning::body_replace_warning(
                 &nask_core::graph::vault_relative_path(&self.vault, path),
-                &pre_body,
-                &issue_after.body,
+                before,
+                after,
             )
         {
             bounded.prepend(warning);
