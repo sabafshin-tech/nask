@@ -5823,6 +5823,84 @@ fn index_decline_ignores_a_nask_tree_gitignore_repair() {
     fs::remove_dir_all(&vault.root).ok();
 }
 
+/// A scoped ignore file whose nask section differs from the shipped
+/// section (a file written by an earlier release, or an edited block) is
+/// a fixable `[GITIGNORE]` finding; `doctor fix` replaces the section in
+/// place so the shipped patterns land without touching user bytes.
+#[test]
+fn doctor_reports_and_repairs_a_stale_scoped_ignore_section() {
+    let vault = init_vault("stale-scoped-section");
+    // Settle every other repair the fresh vault plans.
+    let settled = doctor_run(&vault, &full_options(true, false)).unwrap();
+    assert!(settled.healthy, "{:?}", settled.events);
+
+    let nask_ignore = vault.root.join(".nask").join(".gitignore");
+    let stale = "# Nask derived state: index cache, operation locks and stale schema copies\n\
+                 # stay local. Tracked alongside this file: nask.yaml (config) + templates/**.\n\
+                 /index/\n\
+                 /locks/\n\
+                 /schema.yaml\n";
+    let stale_file = format!("# user stay\n/scratch\n\n{stale}");
+    fs::write(&nask_ignore, &stale_file).unwrap();
+
+    let diagnose = doctor_run(&vault, &full_options(false, false)).unwrap();
+    assert!(!diagnose.healthy, "a stale section is a finding");
+    let gitignore = check_event(&diagnose, "gitignore");
+    assert!(
+        matches!(
+            gitignore.kind,
+            DoctorEventKind::Check { healthy: false, .. }
+        ),
+        "{gitignore:?}"
+    );
+    assert!(
+        gitignore
+            .lines
+            .iter()
+            .any(|row| row.starts_with("[GITIGNORE] ")
+                && row.contains(".nask/.gitignore")
+                && row.contains("differs")),
+        "the finding names the file and the drift: {:?}",
+        gitignore.lines
+    );
+
+    let planned = doctor_run(&vault, &full_options(true, true)).unwrap();
+    assert!(
+        all_repair_rows(&planned).iter().any(|row| {
+            row.starts_with("gitignore: would reconcile ") && row.ends_with(".nask/.gitignore")
+        }),
+        "the dry run plans the reconcile: {:?}",
+        all_repair_rows(&planned)
+    );
+    assert_eq!(
+        fs::read_to_string(&nask_ignore).unwrap(),
+        stale_file,
+        "a dry run must not rewrite the file"
+    );
+
+    let fixed = doctor_run(&vault, &full_options(true, false)).unwrap();
+    assert!(fixed.healthy, "{:?}", fixed.events);
+    assert!(
+        all_repair_rows(&fixed).iter().any(|row| {
+            row.starts_with("gitignore: replaced the nask section in ")
+                && row.ends_with(".nask/.gitignore")
+        }),
+        "the fix reports the in-place replacement: {:?}",
+        all_repair_rows(&fixed)
+    );
+    assert_eq!(
+        fs::read_to_string(&nask_ignore).unwrap(),
+        format!(
+            "# user stay\n/scratch\n\n{}",
+            nask_core::resources::SCOPED_NASK_GITIGNORE
+        ),
+        "the section is replaced and user bytes survive"
+    );
+    let after = doctor_run(&vault, &full_options(false, false)).unwrap();
+    assert!(after.healthy, "{:?}", after.events);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
 /// The sections repair is projected with the same pure backfill the fix
 /// runs: a required section the type's template skeleton cannot supply is
 /// reported by the fix, never written, so the dry run must name no repair

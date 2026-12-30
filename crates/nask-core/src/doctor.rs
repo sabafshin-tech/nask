@@ -3537,6 +3537,15 @@ fn hygiene_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
                                 note.path.display()
                             ),
                         ),
+                        crate::hygiene::ScopedWrite::Replaced => push_hygiene_repair(
+                            vault,
+                            b,
+                            &note.path,
+                            format!(
+                                "gitignore: replaced the nask section in {}",
+                                note.path.display()
+                            ),
+                        ),
                         crate::hygiene::ScopedWrite::Unchanged => b.push_info(
                             "gitignore",
                             format!("gitignore: ok ({})", note.path.display()),

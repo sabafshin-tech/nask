@@ -6,15 +6,17 @@
 //! Contract:
 //!
 //! - Each managed tree owns one scoped `.gitignore`: `.nask/.gitignore`
-//!   (`/index/`, `/locks/`, `/schema.yaml`), `<docs>/.gitignore`
-//!   (`.trash/`), and `<issues>/.gitignore` (`.trash/`,
-//!   `**/.archive/trash.jsonl`). Positive-only patterns — no negations,
-//!   so the parent-directory-exclusion class cannot bite.
+//!   (`/index/`, `/index-trash-*/`, `/locks/`, `/schema.yaml`),
+//!   `<docs>/.gitignore` (`.trash/`), and `<issues>/.gitignore`
+//!   (`.trash/`, `**/.archive/trash.jsonl`). Positive-only patterns — no
+//!   negations, so the parent-directory-exclusion class cannot bite.
 //! - The repository-root `.gitignore` is NEVER written. `nask init`
-//!   creates the scoped files; `doctor` reports `[GITIGNORE]` findings;
-//!   `doctor fix` reconciles and migrates legacy root sections —
-//!   byte-identical removal only, edited sections are reported, not
-//!   touched.
+//!   creates the scoped files; `doctor` reports `[GITIGNORE]` findings
+//!   (missing file, missing section, stale section, legacy root section,
+//!   outer exclusion); `doctor fix` reconciles (appending a missing
+//!   section, replacing a stale one in place) and migrates legacy root
+//!   sections — byte-identical removal only, edited sections are
+//!   reported, not touched.
 //! - Writes happen regardless of git work-tree detection (the files are
 //!   inert outside a work tree) and only when the resolved tree exists;
 //!   an ignore-reconcile step never creates trees.
@@ -85,7 +87,11 @@ pub enum ScopedWrite {
     /// The file existed without the nask section; the section was
     /// appended after one blank line (user bytes untouched).
     Appended,
-    /// The marker was already present — byte-identical no-op.
+    /// The nask section differed from the shipped section; the section
+    /// block was replaced in place with the shipped bytes (user bytes
+    /// around the block untouched).
+    Replaced,
+    /// The shipped section was already present byte-identically — no-op.
     Unchanged,
     /// The resolved tree does not exist; nothing was written (trees are
     /// never created by the ignore writer).
@@ -107,10 +113,12 @@ pub struct ScopedWriteNote {
 
 /// Ensure the scoped ignore files: create a missing file,
 /// append the shipped section after one blank line to a file that exists
-/// without the marker, and no-op when the marker is present. Bytes nask
-/// could not read are never overwritten: a file that exists but cannot
-/// be read is skipped ([`ScopedWrite::Unreadable`]) and left untouched.
-/// Only existing trees are written; a missing tree is skipped
+/// without the marker, replace a present section that differs from the
+/// shipped section (surrounding user bytes untouched), and no-op when the
+/// shipped section is already present byte-identically. Bytes nask could
+/// not read are never overwritten: a file that exists but cannot be read
+/// is skipped ([`ScopedWrite::Unreadable`]) and left untouched. Only
+/// existing trees are written; a missing tree is skipped
 /// ([`ScopedWrite::TreeMissing`]) — the writer never creates trees.
 ///
 /// # Errors
@@ -143,15 +151,28 @@ pub fn write_scoped_ignores(vault: &Vault) -> Result<Vec<ScopedWriteNote>, Vault
                 continue;
             }
         };
-        if existing
-            .lines()
-            .any(|line| line == section_marker(target.section))
-        {
-            notes.push(ScopedWriteNote {
-                path: target.path,
-                outcome: ScopedWrite::Unchanged,
-            });
-            continue;
+        match nask_section_state(&existing, target.section) {
+            NaskSectionState::Current => {
+                notes.push(ScopedWriteNote {
+                    path: target.path,
+                    outcome: ScopedWrite::Unchanged,
+                });
+                continue;
+            }
+            NaskSectionState::Stale { start, end } => {
+                let capacity = existing.len() - (end - start) + target.section.len();
+                let mut text = String::with_capacity(capacity);
+                text.push_str(&existing[..start]);
+                text.push_str(target.section);
+                text.push_str(&existing[end..]);
+                crate::edit_batch::write_atomic(&target.path, &text)?;
+                notes.push(ScopedWriteNote {
+                    path: target.path,
+                    outcome: ScopedWrite::Replaced,
+                });
+                continue;
+            }
+            NaskSectionState::Absent => {}
         }
         let was_empty = existing.is_empty();
         let mut text = existing;
@@ -180,6 +201,43 @@ pub fn write_scoped_ignores(vault: &Vault) -> Result<Vec<ScopedWriteNote>, Vault
 /// The marker line (first line) of a shipped section.
 fn section_marker(section: &str) -> &str {
     section.lines().next().unwrap_or_default()
+}
+
+/// The state of the nask section inside a scoped ignore file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NaskSectionState {
+    /// No line equals the shipped section's marker.
+    Absent,
+    /// The section block is byte-identical to the shipped section.
+    Current,
+    /// The marker line is present and the section block differs from the
+    /// shipped section; the range spans the marker line through the last
+    /// line of the contiguous non-blank block.
+    Stale { start: usize, end: usize },
+}
+
+/// Locate the nask section in `text`: the marker line opens a contiguous
+/// non-blank block ending at the first blank line or EOF. The section is
+/// current when that block equals `section` byte-for-byte, stale when a
+/// marker line is present and the block differs, and absent otherwise.
+fn nask_section_state(text: &str, section: &str) -> NaskSectionState {
+    let Some(start) = section_offset(text, section) else {
+        return NaskSectionState::Absent;
+    };
+    let mut end = text.len();
+    let mut offset = start;
+    for line in text[start..].split_inclusive('\n') {
+        if line.trim().is_empty() {
+            end = offset;
+            break;
+        }
+        offset += line.len();
+    }
+    if &text[start..end] == section {
+        NaskSectionState::Current
+    } else {
+        NaskSectionState::Stale { start, end }
+    }
 }
 
 // ── legacy root-section migration ────────────────────────────────────
@@ -402,12 +460,12 @@ pub struct HygieneFinding {
     pub fixable: bool,
 }
 
-/// Inspect the vault's ignore-file hygiene: missing/incomplete scoped
-/// files (fixable), legacy root sections (byte-identical → fixable,
-/// edited → report-only), and scoped files hidden by an outer exclusion
-/// (report-only; the parent ignore file is user-owned). The git probe is
-/// best-effort: a missing git binary or a tree outside any repository
-/// yields no hide findings.
+/// Inspect the vault's ignore-file hygiene: missing scoped files, missing
+/// or stale scoped sections (fixable), legacy root sections
+/// (byte-identical → fixable, edited → report-only), and scoped files
+/// hidden by an outer exclusion (report-only; the parent ignore file is
+/// user-owned). The git probe is best-effort: a missing git binary or a
+/// tree outside any repository yields no hide findings.
 ///
 /// # Errors
 ///
@@ -418,22 +476,27 @@ pub fn findings(vault: &Vault) -> Result<Vec<HygieneFinding>, VaultError> {
         if !target.tree.is_dir() {
             continue;
         }
-        let marker = section_marker(target.section);
         match fs::read_to_string(&target.path) {
-            Ok(text) => {
-                if !text.lines().any(|line| line == marker) {
-                    findings.push(HygieneFinding {
-                        path: target.path.clone(),
-                        detail: "scoped ignore file lacks the nask section — run \
-                                 nask vault doctor fix to append it"
-                            .to_string(),
-                        fixable: true,
-                    });
-                }
-            }
+            Ok(text) => match nask_section_state(&text, target.section) {
+                NaskSectionState::Current => {}
+                NaskSectionState::Absent => findings.push(HygieneFinding {
+                    path: target.path,
+                    detail: "scoped ignore file lacks the nask section — run \
+                             nask vault doctor fix to append it"
+                        .to_string(),
+                    fixable: true,
+                }),
+                NaskSectionState::Stale { .. } => findings.push(HygieneFinding {
+                    path: target.path,
+                    detail: "scoped ignore file's nask section differs from the \
+                             shipped section — run nask vault doctor fix to replace it"
+                        .to_string(),
+                    fixable: true,
+                }),
+            },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 findings.push(HygieneFinding {
-                    path: target.path.clone(),
+                    path: target.path,
                     detail: "missing scoped ignore file — run nask vault doctor fix \
                              to write it"
                         .to_string(),
@@ -441,7 +504,7 @@ pub fn findings(vault: &Vault) -> Result<Vec<HygieneFinding>, VaultError> {
                 });
             }
             Err(error) => findings.push(HygieneFinding {
-                path: target.path.clone(),
+                path: target.path,
                 detail: format!("cannot be read ({error})"),
                 fixable: false,
             }),
