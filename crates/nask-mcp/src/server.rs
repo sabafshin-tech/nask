@@ -8,8 +8,8 @@
 //! modules.
 
 use nask_core::{
-    doc, doctor::DoctorArea, graph::vault_relative_path, issue, resources, template::TemplateSide,
-    vault::Vault,
+    archive, doc, doctor::DoctorArea, graph::vault_relative_path, issue, resources,
+    template::TemplateSide, vault::Vault,
 };
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler, ServiceExt,
@@ -254,10 +254,12 @@ impl ServerHandler for NaskServer {
     /// reference completes against the served resource URIs, so page
     /// names complete too. A prompt reference completes a known
     /// argument from its source: live vault values for the issue-id
-    /// arguments, the record-reference arguments, `create_issue.issue_type`,
-    /// `import_docs.doc_type`, and `import_docs.path`, and the fixed value
+    /// arguments, `create_issue.issue_type`, `import_docs.doc_type`, and
+    /// `import_docs.path`; live record references beside closed-archive
+    /// issue ids for `link_records.source` and `link_records.target`;
+    /// live record references for `repair_vault.path`; and the fixed value
     /// sets behind `file_finding.severity`, `link_records.relation`,
-    /// `search_vault.scope`, and `repair_vault.area`; an unknown prompt
+    /// `search_vault.scope`, and `repair_vault.area`. An unknown prompt
     /// name, an unknown argument name, or an argument with no source
     /// completes to nothing. Values are prefix-filtered by the client's
     /// partial input and capped at the protocol's 100-value maximum.
@@ -267,8 +269,9 @@ impl ServerHandler for NaskServer {
         _context: RequestContext<RoleServer>,
     ) -> Result<CompleteResult, McpError> {
         // The completion values derive from the vault (template names,
-        // the resource listing, live issues and docs, configured types)
-        // — blocking work on the blocking pool.
+        // the resource listing, live issues and docs, the closed
+        // archive, configured types) — blocking work on the blocking
+        // pool.
         let vault = self.vault.clone();
         let info = tokio::task::spawn_blocking(move || completion_info_for(&vault, &request))
             .await
@@ -354,7 +357,7 @@ impl NaskServer {
 
 /// The completion values for one request: resource references complete as
 /// `resource_completion_values` describes, and prompt references complete
-/// a known argument from its live vault source or fixed value set. Values
+/// a known argument from its vault source or fixed value set. Values
 /// are prefix-filtered by the partial value and capped at the protocol's
 /// 100-value maximum. A free function (not a method) so the blocking pool
 /// can own it — the values derive from vault reads.
@@ -415,6 +418,8 @@ enum CompletionSource {
     IssueIds,
     /// Live issue ids beside live doc paths and frontmatter ids.
     RecordReferences,
+    /// Live record references beside closed-archive issue ids.
+    LinkRecordReferences,
     /// The vault's configured issue types.
     IssueTypes,
     /// The effective schema's doc types.
@@ -437,9 +442,8 @@ fn prompt_argument_source(prompt_name: &str, argument_name: &str) -> Option<Comp
         ("triage_issue" | "plan_work" | "review_issue", "issue_id") => {
             Some(CompletionSource::IssueIds)
         }
-        ("link_records", "source" | "target") | ("repair_vault", "path") => {
-            Some(CompletionSource::RecordReferences)
-        }
+        ("link_records", "source" | "target") => Some(CompletionSource::LinkRecordReferences),
+        ("repair_vault", "path") => Some(CompletionSource::RecordReferences),
         ("create_issue", "issue_type") => Some(CompletionSource::IssueTypes),
         ("import_docs", "doc_type") => Some(CompletionSource::DocTypes),
         ("import_docs", "path") => Some(CompletionSource::ImportPaths),
@@ -465,6 +469,7 @@ fn prompt_argument_values(
     let values = match source {
         CompletionSource::IssueIds => sorted(live_issue_ids(vault)?),
         CompletionSource::RecordReferences => sorted(live_record_references(vault)?),
+        CompletionSource::LinkRecordReferences => sorted(link_record_references(vault)?),
         CompletionSource::IssueTypes => sorted(
             vault
                 .type_machine()
@@ -528,7 +533,17 @@ fn live_record_references(vault: &Vault) -> Result<Vec<String>, McpError> {
     Ok(values)
 }
 
-/// Map a live vault read failure onto the protocol error channel.
+/// The link-record references: the live record references beside the
+/// closed archive's issue ids. Trash records stay out of completion.
+fn link_record_references(vault: &Vault) -> Result<Vec<String>, McpError> {
+    let mut values = live_record_references(vault)?;
+    let archived = archive::closed_effective_records(vault)
+        .map_err(|error| completion_source_error("closed archive", &error))?;
+    values.extend(archived.into_iter().map(|issue| issue.id));
+    Ok(values)
+}
+
+/// Map a vault read failure onto the protocol error channel.
 fn completion_source_error(source: &str, error: &impl std::fmt::Display) -> McpError {
     McpError::internal_error(format!("completion {source} lookup failed: {error}"), None)
 }
