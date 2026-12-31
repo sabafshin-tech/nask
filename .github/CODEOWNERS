@@ -1,0 +1,9 @@
+/scripts/gate.sh @sabafshin
+/rust-toolchain.toml @sabafshin
+/.clippy.toml @sabafshin
+/.cargo/ @sabafshin
+/deny.toml @sabafshin
+/.github/workflows/ @sabafshin
+/commitlint.config.cjs @sabafshin
+/mise.toml @sabafshin
+/mise.lock @sabafshin
