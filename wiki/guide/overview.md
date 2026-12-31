@@ -22,7 +22,8 @@ is the modification signal. The effective doc-type schema is always
   `docs/research/<category>/`.
 - `issues/` — the queue, one subdirectory per machine-reachable status
   (`issues/open/`, `issues/in_progress/`, ...); closed issues compact
-  into `issues/.archive/closed.jsonl` by default.
+  into the `issues/.archive/` log set — the current `closed.jsonl` plus
+  its sealed `closed-<YYYY>-<MM>-<NNN>.jsonl` segments.
 - `.nask/` — configuration (`nask.yaml`), templates, and the derived
   search index.
 

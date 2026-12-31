@@ -46,6 +46,50 @@ fn reference_page_covers_every_registry_key() {
 }
 
 #[test]
+fn reference_page_lists_the_retired_archive_keys_after_the_archive_table() {
+    let page = config::reference_page();
+    let archive = page.split_once("## archive\n").map_or_else(
+        || panic!("the reference page carries the archive domain"),
+        |(_, rest)| rest,
+    );
+    let section = archive.split("\n## ").next().unwrap_or(archive);
+    let table_row = section
+        .find("| `archive.segment.max_bytes`")
+        .unwrap_or_else(|| panic!("the archive table renders its last live row"));
+    let retired_heading = section
+        .find("Retired keys")
+        .unwrap_or_else(|| panic!("the archive section names its retired keys"));
+    assert!(
+        retired_heading > table_row,
+        "the retired-key list follows the archive table"
+    );
+    let retired_list = &section[retired_heading..];
+    for retired in nask_core::archive::RETIRED_ARCHIVE_KEYS {
+        let key = format!("archive.{}", retired.key);
+        assert!(
+            retired_list.contains(&format!("`{key}`")),
+            "the archived reference lists the retired key {key}: {retired_list}"
+        );
+        assert!(
+            !config::REGISTRY.iter().any(|entry| entry.key == key),
+            "{key} is retired and must not become a registry row"
+        );
+    }
+    assert!(
+        retired_list.contains("is retired"),
+        "the retired-key entry carries its route text: {retired_list}"
+    );
+    assert!(
+        retired_list.contains("archive.segment.max_bytes"),
+        "the route text names the replacement bound: {retired_list}"
+    );
+    assert!(
+        retired_list.contains("nask vault doctor fix --only archive"),
+        "the route text names the sanctioned repair: {retired_list}"
+    );
+}
+
+#[test]
 fn every_config_page_is_served_static_and_nonempty() {
     let root = temp_vault("pages");
     let vault = Vault::discover(&root).unwrap();

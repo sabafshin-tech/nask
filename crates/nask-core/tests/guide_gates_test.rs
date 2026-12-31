@@ -1078,6 +1078,21 @@ fn key_matches(registry_key: &str, token: &str) -> bool {
     agrees && tail_ok
 }
 
+/// Whether `token` names a retired `archive:` key: the exact key or a
+/// nested child (`archive.retention.max_lines`). Retired keys are
+/// documented with their route text but never become registry rows.
+fn retired_archive_key_matches(token: &str) -> bool {
+    nask_core::archive::RETIRED_ARCHIVE_KEYS
+        .iter()
+        .any(|retired| {
+            let path = format!("archive.{}", retired.key);
+            token == path
+                || token
+                    .strip_prefix(&path)
+                    .is_some_and(|rest| rest.starts_with('.'))
+        })
+}
+
 /// The registry families: the first segment of every `REGISTRY` key.
 fn registry_roots() -> Vec<&'static str> {
     config::REGISTRY
@@ -1087,7 +1102,8 @@ fn registry_roots() -> Vec<&'static str> {
 }
 
 /// Every dotted token whose first segment is a live `REGISTRY` family must
-/// match a `REGISTRY` entry.
+/// match a `REGISTRY` entry or a retired `archive:` key (with its nested
+/// children).
 ///
 /// The class is root-scoped by construction: a token whose first segment is
 /// not a live family is not a config key — the wiki's prose carries `e.g`,
@@ -1114,10 +1130,10 @@ fn wiki_config_key_tokens_of_live_families_exist_in_the_registry() {
         {
             continue;
         }
-        if !config::REGISTRY
+        let live = config::REGISTRY
             .iter()
-            .any(|entry| key_matches(entry.key, &token))
-        {
+            .any(|entry| key_matches(entry.key, &token));
+        if !live && !retired_archive_key_matches(&token) {
             unknown.push(token);
         }
     }
@@ -1126,6 +1142,40 @@ fn wiki_config_key_tokens_of_live_families_exist_in_the_registry() {
         "the wiki tree carries config-key-shaped tokens missing from REGISTRY \
          (stale names drift): {unknown:?}"
     );
+}
+
+/// The retired-key admission is bounded to `RETIRED_ARCHIVE_KEYS` (the
+/// exact key or a nested child); an unknown `archive.<nope>` still fails.
+#[test]
+fn retired_archive_keys_are_admitted_but_an_unknown_one_still_fails() {
+    for token in [
+        "archive.protected_statuses",
+        "archive.hard_limit",
+        "archive.retention",
+        "archive.retention.max_lines",
+        "archive.retention.max_age_days",
+    ] {
+        assert!(
+            retired_archive_key_matches(token),
+            "{token} names a retired archive key"
+        );
+    }
+    for token in [
+        "archive.nope",
+        "archive.hard_limit_extra",
+        "config.archive.hard_limit",
+    ] {
+        assert!(
+            !retired_archive_key_matches(token),
+            "{token} is not a retired archive key"
+        );
+        assert!(
+            !config::REGISTRY
+                .iter()
+                .any(|entry| key_matches(entry.key, token)),
+            "{token} is not a live registry key either"
+        );
+    }
 }
 
 /// The config families the wiki corpus references as dotted tokens.
