@@ -19,10 +19,12 @@
 //!   (re-snapshot), and trash. Legacy v2 lines WITHOUT the key deserialize
 //!   as snapshots — zero migration.
 //! - **delta** `D` — a small post-close mutation ([`DeltaRecord`] /
-//!   [`DeltaAction`]: `comment_add`, `subtask_set`, `history_append`)
-//!   folded onto the last snapshot of the same id in line order
-//!   ([`read_archived`] and friends). A delta before any snapshot is an
-//!   orphan — skipped by reads, flagged by doctor
+//!   [`DeltaAction`]: `comment_add`, `comment_update`, `subtask_set`,
+//!   `history_append`, `labels`, `priority`, `related_add`,
+//!   `related_remove`, `supersedes_add`, `supersedes_remove`,
+//!   `status_event`) folded onto the last snapshot of the same id in line
+//!   order ([`read_archived`] and friends). A delta before any snapshot is
+//!   an orphan — skipped by reads, flagged by doctor
 //!   ([`ArchiveFindingKind::OrphanDelta`]).
 //!
 //! Every record carries a `content_hash` key appended by [`archive_line`]
@@ -122,6 +124,7 @@
 //! and a corrupt pre-existing line is rejected loudly instead of being
 //! silently dropped (the rewritten log is valid JSONL by construction).
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fmt::Write as _;
 use std::fs;
@@ -132,7 +135,7 @@ use serde_yaml::{Mapping, Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use crate::issue::{ALL_STATUSES, Issue, IssueError, IssueStatus};
+use crate::issue::{ALL_STATUSES, Issue, IssueError, IssueStatus, Priority};
 use crate::vault::Vault;
 use crate::workflow::StatusMachine;
 
@@ -784,14 +787,68 @@ pub enum DeltaAction {
         /// The entry text appended after the record's `at` prefix.
         text: String,
     },
+    /// Label membership edit: each add mirrors [`Issue::add_label`] (append
+    /// an absent label, record `label: +<label>`), each remove mirrors
+    /// [`Issue::remove_label`] (drop a present label, record
+    /// `label: -<label>`). A duplicate add or missing remove is a fold-time
+    /// no-op.
+    Labels {
+        /// Labels to add, in order.
+        add: Vec<String>,
+        /// Labels to remove, in order.
+        remove: Vec<String>,
+    },
+    /// [`Issue::set_priority`] — sets the priority and records
+    /// `priority: <old> -> <new>`.
+    Priority {
+        /// The target priority.
+        priority: Priority,
+    },
+    /// Membership edit of the frontmatter `related_issues` list: appends
+    /// the id when absent (idempotent). Records no history entry; the
+    /// `## Related` body section is body content and stays on the snapshot
+    /// path.
+    RelatedAdd {
+        /// The related issue id.
+        target: String,
+    },
+    /// Removes an id from the frontmatter `related_issues` list; a missing
+    /// id is a fold-time no-op.
+    RelatedRemove {
+        /// The related issue id.
+        target: String,
+    },
+    /// Supersedes edge add: pushes the id onto `supersedes` and records
+    /// `supersedes: <id>` (the links seam's mutation). Re-adding an
+    /// existing edge is a fold-time no-op.
+    SupersedesAdd {
+        /// The superseded issue id.
+        target: String,
+    },
+    /// Supersedes edge remove: drops the id from `supersedes` and records
+    /// `supersedes: -<id>`. Removing an absent edge is a fold-time no-op.
+    SupersedesRemove {
+        /// The superseded issue id.
+        target: String,
+    },
+    /// [`Issue::set_status`] — sets the status and records
+    /// `status: <old> -> <new>`. A same-status set is a no-op; leaving
+    /// `closed` is refused by the mutator and is a fold-time no-op here.
+    StatusEvent {
+        /// The target status.
+        status: IssueStatus,
+    },
 }
 
 impl DeltaAction {
     /// Replay this delta onto `issue` (in place) with the record's `at`.
     /// Each arm reproduces the exact mutation the corresponding
-    /// direct-JSON mutator performs, so a fold is byte-identical to the
+    /// `Issue` mutator performs, so a fold is byte-identical to the
     /// original sequential mutations (returns the effective record shape
-    /// the pre-delta read paths returned).
+    /// the pre-delta read paths returned). The field arms are infallible:
+    /// a fold reader discards errors, so an arm can only no-op on a state
+    /// the write path would have refused (a missing label or edge, a
+    /// status transition `set_status` refuses).
     ///
     /// # Errors
     ///
@@ -848,9 +905,129 @@ impl DeltaAction {
                 issue.updated_at = at.to_string();
                 issue.history.push(format!("{at} {text}"));
             }
+            Self::Labels { .. }
+            | Self::Priority { .. }
+            | Self::RelatedAdd { .. }
+            | Self::RelatedRemove { .. }
+            | Self::SupersedesAdd { .. }
+            | Self::SupersedesRemove { .. }
+            | Self::StatusEvent { .. } => self.apply_field(at, issue),
         }
         Ok(())
     }
+
+    /// Replay the field-level arms onto `issue` (in place). None of these
+    /// can fail: a fold reader discards errors, so a state the write path
+    /// would have refused (a missing label or edge, a status transition
+    /// `set_status` refuses) is a no-op here.
+    fn apply_field(&self, at: &str, issue: &mut Issue) {
+        match self {
+            Self::Labels { add, remove } => {
+                let mut additions: Vec<&str> = Vec::new();
+                {
+                    let existing: HashSet<&str> = issue.labels.iter().map(String::as_str).collect();
+                    let mut seen: HashSet<&str> = HashSet::new();
+                    for label in add {
+                        let name = label.as_str();
+                        if !existing.contains(name) && seen.insert(name) {
+                            additions.push(name);
+                        }
+                    }
+                }
+                for label in additions {
+                    issue.labels.push(label.to_string());
+                    issue.record_change(at, &format!("label: +{label}"));
+                }
+                if !remove.is_empty() && !issue.labels.is_empty() {
+                    for label in remove_labels(&mut issue.labels, remove) {
+                        issue.record_change(at, &format!("label: -{label}"));
+                    }
+                }
+            }
+            Self::Priority { priority } => {
+                let old = issue.priority;
+                issue.priority = *priority;
+                issue.record_change(at, &format!("priority: {old} -> {priority}"));
+            }
+            Self::RelatedAdd { target } => {
+                if !issue
+                    .related_issues
+                    .iter()
+                    .any(|existing| existing == target)
+                {
+                    issue.related_issues.push(target.clone());
+                }
+                issue.updated_at = at.to_string();
+            }
+            Self::RelatedRemove { target } => {
+                if let Some(position) = issue
+                    .related_issues
+                    .iter()
+                    .position(|existing| existing == target)
+                {
+                    issue.related_issues.remove(position);
+                }
+                issue.updated_at = at.to_string();
+            }
+            Self::SupersedesAdd { target } => {
+                if crate::links::push_unique(&mut issue.supersedes, target) {
+                    issue.record_change(at, &format!("supersedes: {target}"));
+                }
+            }
+            Self::SupersedesRemove { target } => {
+                if crate::links::remove_id(&mut issue.supersedes, target) {
+                    issue.record_change(at, &format!("supersedes: -{target}"));
+                }
+            }
+            Self::StatusEvent { status } => {
+                // `Issue::set_status` refuses leaving `closed` and treats a
+                // same-status set as a no-op; the arm mirrors both without
+                // the error return a fold reader would discard.
+                if (issue.status != IssueStatus::Closed || *status == IssueStatus::Closed)
+                    && *status != issue.status
+                {
+                    let old = issue.status;
+                    issue.status = *status;
+                    issue.record_change(at, &format!("status: {old} -> {status}"));
+                }
+            }
+            Self::CommentAdd { .. }
+            | Self::CommentUpdate { .. }
+            | Self::SubtaskSet { .. }
+            | Self::HistoryAppend { .. } => {}
+        }
+    }
+}
+
+/// Remove one occurrence per named label from `labels`, preserving the
+/// surviving order, and return the labels actually removed in the order
+/// `remove` names them (the order [`Issue::remove_label`] records).
+fn remove_labels<'a>(labels: &mut Vec<String>, remove: &'a [String]) -> Vec<&'a str> {
+    let (dropped, removed) = {
+        let mut positions: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (index, label) in labels.iter().enumerate().rev() {
+            positions.entry(label.as_str()).or_default().push(index);
+        }
+        let mut dropped = vec![false; labels.len()];
+        let mut removed: Vec<&str> = Vec::new();
+        for label in remove {
+            if let Some(slots) = positions.get_mut(label.as_str())
+                && let Some(position) = slots.pop()
+            {
+                dropped[position] = true;
+                removed.push(label.as_str());
+            }
+        }
+        (dropped, removed)
+    };
+    if !removed.is_empty() {
+        *labels = std::mem::take(labels)
+            .into_iter()
+            .zip(dropped)
+            .filter_map(|(label, dropped)| (!dropped).then_some(label))
+            .collect();
+    }
+    removed
 }
 
 /// One delta line in the append log: the `kind` discriminator, the
@@ -1260,6 +1437,206 @@ pub(crate) fn emitted_line_for(
     }
 }
 
+/// The record lines a multi-action mutation appends for its resolved log
+/// (`ArchivedLockedRead.path`, held under the flock): one delta line per
+/// action on a CLOSED log, or a single corrected full SNAPSHOT on a TRASH
+/// log (trash stays full-snapshot-only). The caller appends the returned
+/// lines as one atomic batch.
+pub(crate) fn emitted_lines_for(
+    path: &Path,
+    id: &str,
+    at: &str,
+    actions: &[DeltaAction],
+    resnapshot: &Issue,
+) -> Result<Vec<String>, ArchiveError> {
+    if is_trash_log(path) {
+        return Ok(vec![archive_line(resnapshot)?]);
+    }
+    actions
+        .iter()
+        .map(|action| delta_line(id, at, action))
+        .collect()
+}
+
+/// Apply `actions` to `issue` in order; any arm error aborts the replay.
+fn replay_actions(
+    issue: &mut Issue,
+    at: &str,
+    actions: &[DeltaAction],
+) -> Result<(), ArchiveError> {
+    for action in actions {
+        action.apply(at, issue)?;
+    }
+    Ok(())
+}
+
+/// The delta actions that turn `before` into `after`, in the fixed order
+/// `status_event`, `priority`, `labels`, `related_add`/`related_remove`,
+/// `supersedes_add`/`supersedes_remove`, then any appended history entries
+/// the `at` timestamp can carry. Returns `None` when any part of the change
+/// lies outside the vocabulary — a body edit, a field without an action, a
+/// history entry the actions would not write — or when replaying the
+/// candidates onto `before` does not reproduce `after` exactly, so the
+/// caller re-snapshots instead of emitting a delta that folds to another
+/// record.
+fn delta_actions_between(before: &Issue, after: &Issue) -> Option<Vec<DeltaAction>> {
+    if before == after {
+        return Some(Vec::new());
+    }
+    let at = after.updated_at.as_str();
+    let mut actions = Vec::new();
+    if before.status != after.status {
+        actions.push(DeltaAction::StatusEvent {
+            status: after.status,
+        });
+    }
+    if before.priority != after.priority {
+        actions.push(DeltaAction::Priority {
+            priority: after.priority,
+        });
+    }
+    if before.labels != after.labels {
+        let before_set: HashSet<&str> = before.labels.iter().map(String::as_str).collect();
+        let after_set: HashSet<&str> = after.labels.iter().map(String::as_str).collect();
+        let add = after
+            .labels
+            .iter()
+            .filter(|label| !before_set.contains(label.as_str()))
+            .cloned()
+            .collect();
+        let remove = ordered_label_removals(before, after, &after_set);
+        actions.push(DeltaAction::Labels { add, remove });
+    }
+    if before.related_issues != after.related_issues {
+        let before_set: HashSet<&str> = before.related_issues.iter().map(String::as_str).collect();
+        let after_set: HashSet<&str> = after.related_issues.iter().map(String::as_str).collect();
+        for target in &after.related_issues {
+            if !before_set.contains(target.as_str()) {
+                actions.push(DeltaAction::RelatedAdd {
+                    target: target.clone(),
+                });
+            }
+        }
+        for target in &before.related_issues {
+            if !after_set.contains(target.as_str()) {
+                actions.push(DeltaAction::RelatedRemove {
+                    target: target.clone(),
+                });
+            }
+        }
+    }
+    if before.supersedes != after.supersedes {
+        let before_set: HashSet<&str> = before.supersedes.iter().map(String::as_str).collect();
+        let after_set: HashSet<&str> = after.supersedes.iter().map(String::as_str).collect();
+        for target in &after.supersedes {
+            if !before_set.contains(target.as_str()) {
+                actions.push(DeltaAction::SupersedesAdd {
+                    target: target.clone(),
+                });
+            }
+        }
+        for target in &before.supersedes {
+            if !after_set.contains(target.as_str()) {
+                actions.push(DeltaAction::SupersedesRemove {
+                    target: target.clone(),
+                });
+            }
+        }
+    }
+    let mut replayed = before.clone();
+    replay_actions(&mut replayed, at, &actions).ok()?;
+    if replayed != *after {
+        if !after.history.starts_with(&replayed.history) {
+            return None;
+        }
+        let extras = &after.history[replayed.history.len()..];
+        if extras.is_empty() {
+            return None;
+        }
+        let prefix = format!("{at} ");
+        for entry in extras {
+            let text = entry.strip_prefix(&prefix)?;
+            actions.push(DeltaAction::HistoryAppend {
+                text: text.to_string(),
+            });
+        }
+        let mut replayed = before.clone();
+        replay_actions(&mut replayed, at, &actions).ok()?;
+        if replayed != *after {
+            return None;
+        }
+    }
+    Some(actions)
+}
+
+/// The labels `after` drops from `before`, ordered as the write path
+/// removed them: the `label: -<name>` history entries appended at
+/// `after.updated_at` name the order, and labels the history does not carry
+/// keep the stored list order. A history entry the record does not hold
+/// leaves the remaining labels in stored order, so the exact-replay gate
+/// still decides whether the derived delta is emitted.
+fn ordered_label_removals(before: &Issue, after: &Issue, after_set: &HashSet<&str>) -> Vec<String> {
+    let stored: Vec<&str> = before
+        .labels
+        .iter()
+        .filter(|label| !after_set.contains(label.as_str()))
+        .map(String::as_str)
+        .collect();
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for label in &stored {
+        *counts.entry(*label).or_insert(0) += 1;
+    }
+    let mut ordered: Vec<String> = Vec::with_capacity(stored.len());
+    if after.history.starts_with(&before.history) {
+        let prefix = format!("{} label: -", after.updated_at);
+        for entry in &after.history[before.history.len()..] {
+            let Some(label) = entry.strip_prefix(&prefix) else {
+                continue;
+            };
+            if let Some(count) = counts.get_mut(label)
+                && *count > 0
+            {
+                *count -= 1;
+                ordered.push(label.to_string());
+            }
+        }
+    }
+    for label in stored {
+        if let Some(count) = counts.get_mut(label)
+            && *count > 0
+        {
+            *count -= 1;
+            ordered.push(label.to_string());
+        }
+    }
+    ordered
+}
+
+/// The record lines a record-level write appends to `path` for `after`:
+/// one delta line per derived action when the change from `before` lies in
+/// the delta vocabulary and folds back to `after` exactly, or a full
+/// snapshot otherwise (a first record, a body edit, a field outside the
+/// vocabulary). A change that leaves `after` equal to `before` appends
+/// nothing. TRASH logs always re-snapshot.
+pub(crate) fn emitted_record_lines(
+    path: &Path,
+    before: Option<&Issue>,
+    after: &Issue,
+) -> Result<Vec<String>, ArchiveError> {
+    if is_trash_log(path) {
+        return Ok(vec![archive_line(after)?]);
+    }
+    if let Some(before) = before
+        && let Some(actions) = delta_actions_between(before, after)
+    {
+        if actions.is_empty() {
+            return Ok(Vec::new());
+        }
+        return emitted_lines_for(path, &after.id, &after.updated_at, &actions, after);
+    }
+    Ok(vec![archive_line(after)?])
+}
+
 /// Serialize a **delta** record for the append log: `kind:"delta"`,
 /// the stable join `id`, the RFC3339 `at`, the flattened `action` payload,
 /// and a write-side canonical-line `content_hash` over the line without
@@ -1570,9 +1947,11 @@ pub(crate) fn effective_record_in(path: &Path, id: &str) -> Result<Option<Issue>
 // ---------------------------------------------------------------------------
 
 /// Append a mutated record back to the archive log it came from (trash
-/// first, then closed — the same order as [`read_archived`]) with a
-/// fresh canonical-line hash computed over its own canonical line.
-/// Returns the log path the record was written to.
+/// first, then closed — the same order as [`read_archived`]). A
+/// record-level change that lies in the delta vocabulary appends delta
+/// line(s); any other change appends a full snapshot with a fresh
+/// canonical-line hash computed over its canonical line. Returns the log
+/// path the record was written to.
 ///
 /// # Errors
 ///
@@ -1590,8 +1969,10 @@ pub fn write_archived(vault: &Vault, issue: &Issue) -> Result<PathBuf, ArchiveEr
 
 /// The locked variant of [`write_archived`] for callers that ALREADY hold
 /// the per-archive-path flock (the batch editor's archived Reappended
-/// path, whose `lock_target` is the same path-keyed lock): resolve and
-/// append without a nested (deadlocking) acquire.
+/// path, whose `lock_target` is the same path-keyed lock): resolve, derive
+/// the delta lines for the change against the effective record under the
+/// lock, and append them without a nested (deadlocking) acquire. A change
+/// outside the delta vocabulary re-snapshots.
 pub(crate) fn write_archived_locked(vault: &Vault, issue: &Issue) -> Result<PathBuf, ArchiveError> {
     // Re-resolve inside the lock: the effective log may have changed
     // since a pre-lock resolution by the caller.
@@ -1601,7 +1982,11 @@ pub(crate) fn write_archived_locked(vault: &Vault, issue: &Issue) -> Result<Path
     if is_trash_log(&path) {
         return Err(ArchiveError::Trashed(issue.id.clone()));
     }
-    append_line_impl_silent(vault, &path, &[archive_line(issue)?], chrono::Utc::now())?;
+    let before = read_archived_locked(vault, &path, &issue.id)?;
+    let lines = emitted_record_lines(&path, before.as_ref(), issue)?;
+    if !lines.is_empty() {
+        append_line_impl_silent(vault, &path, &lines, chrono::Utc::now())?;
+    }
     Ok(path)
 }
 
@@ -2035,6 +2420,33 @@ pub fn trash_effective_records(vault: &Vault) -> Result<Vec<Issue>, IssueError> 
     Ok(all)
 }
 
+/// Cheap prefilter for a single-id fold: whether `line` can be a record
+/// whose `id` is `id`. Every writer leads a line with the id as a plain
+/// JSON string (`{"kind":"snapshot","id":"…"`, `{"kind":"delta","id":"…"`;
+/// legacy v2 snapshots start `{"id":"…"`), so a different leading id
+/// cannot carry `id` and skips the full parse. Any other shape —
+/// whitespace, reordered keys, an escaped id — returns `true` so the
+/// parser decides.
+fn line_may_carry_id(line: &str, id: &str) -> bool {
+    const PREFIXES: [&str; 3] = [
+        r#"{"kind":"snapshot","id":""#,
+        r#"{"kind":"delta","id":""#,
+        r#"{"id":""#,
+    ];
+    for prefix in PREFIXES {
+        let Some(rest) = line.strip_prefix(prefix) else {
+            continue;
+        };
+        let value_len = id.len();
+        let closes_here = rest.as_bytes().get(value_len) == Some(&b'"');
+        return match rest.get(..value_len) {
+            Some(value) if closes_here && !value.contains('\\') => value == id,
+            _ => true,
+        };
+    }
+    true
+}
+
 /// The last parseable record for `id` in `path`, if any. The fold: the
 /// most recent snapshot for the id with every delta after it applied in
 /// line order. Orphan deltas (before any snapshot for the id) and
@@ -2047,7 +2459,7 @@ fn last_record_for(path: &Path, id: &str) -> Result<Option<Issue>, IssueError> {
     let text = fs::read_to_string(path)?;
     let mut state: Option<Issue> = None;
     for (idx, line) in text.lines().enumerate() {
-        if line.trim().is_empty() {
+        if line.trim().is_empty() || !line_may_carry_id(line, id) {
             continue;
         }
         if let Ok(record) = parse_archive_record(&path.display().to_string(), idx + 1, line) {
@@ -2203,6 +2615,9 @@ fn last_record_in_log(log: &ClosedLog, id: &str) -> Result<Option<Issue>, IssueE
     stable_fold(log, |view| {
         let mut state: Option<Issue> = None;
         walk_log_lines(view, |path, line_no, line| {
+            if !line_may_carry_id(line, id) {
+                return;
+            }
             if let Ok(record) = parse_archive_record(&path.display().to_string(), line_no, line) {
                 match record {
                     ParsedRecord::Snapshot(parsed) if parsed.id == id => {
@@ -3215,16 +3630,24 @@ fn append_line_impl(
 /// carried slug does not name. Idempotent when the file is already gone (a
 /// record that was archived twice is harmless — last line wins).
 ///
+/// Under the per-archive-path flock the effective record for the id is
+/// read first: a first close (no prior archived record) appends the
+/// snapshot, and a re-compaction of an existing archived record emits
+/// delta line(s) when the change lies in the delta vocabulary (a body
+/// edit or a field outside it re-snapshots).
+///
 /// # Errors
 ///
-/// [`ArchiveError::Io`] on filesystem errors.
+/// [`ArchiveError::Io`] on filesystem errors;
+/// [`ArchiveError::InvalidRecord`] on a corrupt pre-existing line.
 pub fn compact_on_close(vault: &Vault, issue: &Issue, target: &Path) -> Result<(), ArchiveError> {
-    append_line_silent(
-        vault,
-        &closed_archive_path_for(vault, issue.project.as_deref()),
-        &[archive_line(issue)?],
-        chrono::Utc::now(),
-    )?;
+    let path = closed_archive_path_for(vault, issue.project.as_deref());
+    let _lock = crate::edit_batch::lock_archive_path(vault, &path)?;
+    let before = read_archived_locked(vault, &path, &issue.id)?;
+    let lines = emitted_record_lines(&path, before.as_ref(), issue)?;
+    if !lines.is_empty() {
+        append_line_impl_silent(vault, &path, &lines, chrono::Utc::now())?;
+    }
     match fs::remove_file(target) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -3241,7 +3664,9 @@ pub fn compact_on_close(vault: &Vault, issue: &Issue, target: &Path) -> Result<(
 /// [`ArchiveError::StaleVersion`], never a silent lost update. Used by
 /// the archived (materialized) write tail — where the caller's token
 /// bound to the archive fold — so a stale materialize/re-compact cannot
-/// clobber a concurrent direct-JSON mutation.
+/// clobber a concurrent direct-JSON mutation. The re-compaction emits
+/// delta line(s) when the change from the under-lock record lies in the
+/// delta vocabulary, and re-snapshots otherwise.
 ///
 /// `target` is the markdown the caller wrote and this compaction owns; it
 /// is removed after the append, exactly as in [`compact_on_close`].
@@ -3259,7 +3684,8 @@ pub(crate) fn compact_on_close_checked(
 ) -> Result<(), ArchiveError> {
     let path = closed_archive_path_for(vault, issue.project.as_deref());
     let _lock = crate::edit_batch::lock_archive_path(vault, &path)?;
-    if let Some(current) = last_record_for(&path, &issue.id)? {
+    let before = read_archived_locked(vault, &path, &issue.id)?;
+    if let Some(current) = &before {
         let actual = current.version();
         if actual != expected {
             return Err(ArchiveError::StaleVersion {
@@ -3269,7 +3695,10 @@ pub(crate) fn compact_on_close_checked(
             });
         }
     }
-    append_line_impl_silent(vault, &path, &[archive_line(issue)?], chrono::Utc::now())?;
+    let lines = emitted_record_lines(&path, before.as_ref(), issue)?;
+    if !lines.is_empty() {
+        append_line_impl_silent(vault, &path, &lines, chrono::Utc::now())?;
+    }
     match fs::remove_file(target) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -3775,8 +4204,10 @@ pub struct ArchiveRecordLine {
     pub kind: ArchiveLineKind,
     /// Delta timestamp (None for snapshots).
     pub at: Option<String>,
-    /// Delta action name (`comment_add`, `subtask_set`, `history_append`;
-    /// None for snapshots).
+    /// The [`DeltaAction`] wire name (`comment_add`, `comment_update`,
+    /// `subtask_set`, `history_append`, `labels`, `priority`,
+    /// `related_add`, `related_remove`, `supersedes_add`,
+    /// `supersedes_remove`, `status_event`; None for snapshots).
     pub action: Option<String>,
     /// Whether the stored `content_hash` matches the reconstructed
     /// canonical line; `None` when the line carries no marker (v2).
@@ -3890,6 +4321,13 @@ fn push_inspect_line(
                 DeltaAction::CommentUpdate { .. } => "comment_update",
                 DeltaAction::SubtaskSet { .. } => "subtask_set",
                 DeltaAction::HistoryAppend { .. } => "history_append",
+                DeltaAction::Labels { .. } => "labels",
+                DeltaAction::Priority { .. } => "priority",
+                DeltaAction::RelatedAdd { .. } => "related_add",
+                DeltaAction::RelatedRemove { .. } => "related_remove",
+                DeltaAction::SupersedesAdd { .. } => "supersedes_add",
+                DeltaAction::SupersedesRemove { .. } => "supersedes_remove",
+                DeltaAction::StatusEvent { .. } => "status_event",
             };
             lines.push(ArchiveRecordLine {
                 log: display,

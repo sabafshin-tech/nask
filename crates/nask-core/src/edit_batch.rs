@@ -1523,8 +1523,8 @@ pub(crate) fn apply_batch_with_rules(
 /// `history_entry: None` rather than receiving an out-of-band history entry.
 /// Archived issues are persisted per the materialize/in-place policy
 /// (body edits materialize through the hybrid-hydration path gated on
-/// `archive.hydrate_statuses`; record-level mutations re-append the
-/// corrected JSONL record in place — see the module documentation).
+/// `archive.hydrate_statuses`; record-level mutations append delta lines
+/// or a corrected snapshot in place — see the module documentation).
 ///
 /// # Errors
 ///
@@ -1709,7 +1709,8 @@ pub(crate) fn finalise_batch_artifact(
 /// The result of persisting a batch edit to an archived issue.
 #[derive(Clone, Copy)]
 pub(crate) enum ArchivedPersist {
-    /// The record was mutated in place (corrected record re-appended).
+    /// The record was mutated in place (delta line(s) appended; a change
+    /// outside the delta vocabulary re-snapshots).
     Reappended,
     /// The record materialized to a markdown file (hybrid hydration).
     Materialized,
@@ -1768,7 +1769,7 @@ fn apply_batch_to_archived(
     // The payload must describe the artifact the store
     // holds, not the pre-persist batch output. The artifact is the
     // render of the corrected record — the materialized markdown file
-    // and the re-appended JSONL record (whose effective markdown is the
+    // and the appended JSONL record lines (whose effective markdown is the
     // same render) carry identical bytes — while the batch output's own
     // normalization (the parser's body trim) is not. Derive the
     // corrected record first, then run the artifact pass on its render.
@@ -1904,15 +1905,16 @@ fn corrected_archived_record(
 ///   standalone `materialize_issue` path.
 /// - **Record-level mutations** (comments/subtasks/metadata — every
 ///   operation that does not touch the body) mutate the effective
-///   record in place: re-append the corrected record with a fresh
-///   canonical-line hash through the validated-temp-plus-rename archive
-///   writer. The log is append-only, last-line-wins; no markdown file
-///   appears.
+///   record in place: append the delta lines for the change against the
+///   effective record through the validated-temp-plus-rename archive
+///   writer, falling back to a corrected snapshot when the change lies
+///   outside the delta vocabulary. The log is append-only, last-line-wins;
+///   no markdown file appears.
 ///
 /// The caller ([`apply_batch_to_archived`]) derived and rendered the
 /// corrected record before this call, so the payload it returns holds
 /// the artifact's own text and version; this function only materializes
-/// or re-appends those bytes. Both routes keep the batch in the JSONL
+/// or appends the record's lines. Both routes keep the batch in the JSONL
 /// log; only the persistence mechanics differ.
 ///
 /// Writes go through the per-issue lock (a canonical path lock) with
@@ -1937,9 +1939,10 @@ fn persist_archived_batch(
             crate::issue::materialize_issue_locked(vault, corrected)
                 .map_err(|error| EditBatchError::Persist(error.to_string()))?;
         }
-        // Record-level metadata/comment/subtask mutation: re-append the
-        // corrected record in place (append-only, last-line-wins). The
-        // record carries its own audit entry, mirroring the direct-JSON
+        // Record-level metadata/comment/subtask mutation: append the
+        // delta lines for the change in place (append-only, last-line-wins),
+        // re-snapshotting when the change lies outside the delta vocabulary.
+        // The record carries its own audit entry, mirroring the direct-JSON
         // helpers (archive_comment_add / archive_subtask_set). The
         // caller already holds the per-archive-path flock, so the locked
         // variant is mandatory — a nested acquire would deadlock on the

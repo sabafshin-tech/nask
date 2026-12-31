@@ -453,7 +453,7 @@ fn doc_set_string_list(
 }
 
 /// Push an id when absent; returns whether it changed.
-fn push_unique(list: &mut Vec<String>, id: &str) -> bool {
+pub(crate) fn push_unique(list: &mut Vec<String>, id: &str) -> bool {
     if list.iter().any(|existing| existing == id) {
         return false;
     }
@@ -462,7 +462,7 @@ fn push_unique(list: &mut Vec<String>, id: &str) -> bool {
 }
 
 /// Remove an id when present; returns whether it changed.
-fn remove_id(list: &mut Vec<String>, id: &str) -> bool {
+pub(crate) fn remove_id(list: &mut Vec<String>, id: &str) -> bool {
     if let Some(position) = list.iter().position(|existing| existing == id) {
         list.remove(position);
         true

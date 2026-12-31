@@ -2776,6 +2776,794 @@ fn bad_kind_value_flags_a_doctor_finding() {
 }
 
 // ---------------------------------------------------------------------------
+// delta vocabulary completion: labels, priority, related, supersedes,
+// status_event — wire names, fold equivalence and the write paths that
+// now emit them.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn delta_actions_serialize_with_their_snake_case_wire_names() {
+    let cases: Vec<(archive::DeltaAction, &str)> = vec![
+        (
+            archive::DeltaAction::Labels {
+                add: vec!["urgent".to_string()],
+                remove: Vec::new(),
+            },
+            "labels",
+        ),
+        (
+            archive::DeltaAction::Priority {
+                priority: Priority::High,
+            },
+            "priority",
+        ),
+        (
+            archive::DeltaAction::RelatedAdd {
+                target: "NASK-rel001".to_string(),
+            },
+            "related_add",
+        ),
+        (
+            archive::DeltaAction::RelatedRemove {
+                target: "NASK-rel001".to_string(),
+            },
+            "related_remove",
+        ),
+        (
+            archive::DeltaAction::SupersedesAdd {
+                target: "NASK-sup001".to_string(),
+            },
+            "supersedes_add",
+        ),
+        (
+            archive::DeltaAction::SupersedesRemove {
+                target: "NASK-sup001".to_string(),
+            },
+            "supersedes_remove",
+        ),
+        (
+            archive::DeltaAction::StatusEvent {
+                status: IssueStatus::Review,
+            },
+            "status_event",
+        ),
+    ];
+    for (action, wire) in cases {
+        let line = delta_fn(&action, "NASK-base01", "2026-08-05T01:00:00Z");
+        assert!(
+            line.contains(&format!(r#""action":"{wire}""#)),
+            "wire name {wire}: {line}"
+        );
+        let parsed =
+            archive::parse_archive_record("<test>", 1, &line).expect("delta line parses back");
+        match parsed {
+            archive::ParsedRecord::Delta(record) => assert_eq!(record.action, action),
+            other @ archive::ParsedRecord::Snapshot(_) => {
+                panic!("expected a delta record: {other:?}")
+            }
+        }
+    }
+}
+
+#[test]
+fn fold_equivalence_labels_delta_matches_the_mutator_record() {
+    let vault = temp_vault("delta-golden-labels");
+    let base = create_and_close(&vault, "Labels golden", "done");
+    let mut expected = base.clone();
+    expected
+        .add_label("urgent", "2026-08-05T01:00:00Z")
+        .unwrap();
+    expected.add_label("core", "2026-08-05T01:00:00Z").unwrap();
+    expected
+        .remove_label("urgent", "2026-08-05T02:00:00Z")
+        .unwrap();
+
+    let lines = vec![
+        archive::archive_line(&base).unwrap(),
+        delta_fn(
+            &archive::DeltaAction::Labels {
+                add: vec!["urgent".to_string(), "core".to_string()],
+                remove: Vec::new(),
+            },
+            &base.id,
+            "2026-08-05T01:00:00Z",
+        ),
+        delta_fn(
+            &archive::DeltaAction::Labels {
+                add: Vec::new(),
+                remove: vec!["urgent".to_string()],
+            },
+            &base.id,
+            "2026-08-05T02:00:00Z",
+        ),
+    ];
+    write_archive_lines(&vault, "closed.jsonl", &lines);
+    let folded = archive::read_archived(&vault, &base.id).unwrap().unwrap();
+    assert_eq!(folded, expected);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn fold_equivalence_priority_delta_matches_the_mutator_record() {
+    let vault = temp_vault("delta-golden-priority");
+    let base = create_and_close(&vault, "Priority golden", "done");
+    let mut expected = base.clone();
+    expected.set_priority(Priority::High, "2026-08-05T01:00:00Z");
+
+    let lines = vec![
+        archive::archive_line(&base).unwrap(),
+        delta_fn(
+            &archive::DeltaAction::Priority {
+                priority: Priority::High,
+            },
+            &base.id,
+            "2026-08-05T01:00:00Z",
+        ),
+    ];
+    write_archive_lines(&vault, "closed.jsonl", &lines);
+    let folded = archive::read_archived(&vault, &base.id).unwrap().unwrap();
+    assert_eq!(folded, expected);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn fold_equivalence_related_deltas_are_membership_edits() {
+    let vault = temp_vault("delta-golden-related");
+    let base = create_and_close(&vault, "Related golden", "done");
+    let mut expected = base.clone();
+    expected.related_issues.push("NASK-rel001".to_string());
+    expected.updated_at = "2026-08-05T01:00:00Z".to_string();
+
+    let lines = vec![
+        archive::archive_line(&base).unwrap(),
+        // A duplicate add is an idempotent membership no-op.
+        delta_fn(
+            &archive::DeltaAction::RelatedAdd {
+                target: "NASK-rel001".to_string(),
+            },
+            &base.id,
+            "2026-08-05T01:00:00Z",
+        ),
+        delta_fn(
+            &archive::DeltaAction::RelatedAdd {
+                target: "NASK-rel001".to_string(),
+            },
+            &base.id,
+            "2026-08-05T01:30:00Z",
+        ),
+        // A remove of an id that is not linked is tolerated as a no-op.
+        delta_fn(
+            &archive::DeltaAction::RelatedRemove {
+                target: "NASK-missing".to_string(),
+            },
+            &base.id,
+            "2026-08-05T01:45:00Z",
+        ),
+    ];
+    write_archive_lines(&vault, "closed.jsonl", &lines);
+    let folded = archive::read_archived(&vault, &base.id).unwrap().unwrap();
+    assert_eq!(folded.related_issues, expected.related_issues);
+    assert!(
+        folded.history == expected.history,
+        "membership edits record no history entry: {:?}",
+        folded.history
+    );
+    assert_eq!(folded.updated_at, "2026-08-05T01:45:00Z");
+
+    let mut removed = folded;
+    removed.related_issues.clear();
+    removed.updated_at = "2026-08-05T02:00:00Z".to_string();
+    let lines = vec![
+        archive::archive_line(&base).unwrap(),
+        delta_fn(
+            &archive::DeltaAction::RelatedAdd {
+                target: "NASK-rel001".to_string(),
+            },
+            &base.id,
+            "2026-08-05T01:00:00Z",
+        ),
+        delta_fn(
+            &archive::DeltaAction::RelatedRemove {
+                target: "NASK-rel001".to_string(),
+            },
+            &base.id,
+            "2026-08-05T02:00:00Z",
+        ),
+    ];
+    write_archive_lines(&vault, "closed.jsonl", &lines);
+    let folded = archive::read_archived(&vault, &base.id).unwrap().unwrap();
+    assert_eq!(folded, removed);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn fold_equivalence_supersedes_deltas_match_the_links_seam() {
+    let vault = temp_vault("delta-golden-supersedes");
+    let base = create_and_close(&vault, "Supersedes golden", "done");
+    let mut expected = base.clone();
+    expected.supersedes.push("NASK-sup001".to_string());
+    expected.updated_at = "2026-08-05T01:00:00Z".to_string();
+    expected
+        .history
+        .push("2026-08-05T01:00:00Z supersedes: NASK-sup001".to_string());
+
+    let lines = vec![
+        archive::archive_line(&base).unwrap(),
+        delta_fn(
+            &archive::DeltaAction::SupersedesAdd {
+                target: "NASK-sup001".to_string(),
+            },
+            &base.id,
+            "2026-08-05T01:00:00Z",
+        ),
+    ];
+    write_archive_lines(&vault, "closed.jsonl", &lines);
+    let folded = archive::read_archived(&vault, &base.id).unwrap().unwrap();
+    assert_eq!(folded, expected);
+
+    let mut removed = folded;
+    removed.supersedes.clear();
+    removed.updated_at = "2026-08-05T02:00:00Z".to_string();
+    removed
+        .history
+        .push("2026-08-05T02:00:00Z supersedes: -NASK-sup001".to_string());
+    let lines = vec![
+        archive::archive_line(&base).unwrap(),
+        delta_fn(
+            &archive::DeltaAction::SupersedesAdd {
+                target: "NASK-sup001".to_string(),
+            },
+            &base.id,
+            "2026-08-05T01:00:00Z",
+        ),
+        delta_fn(
+            &archive::DeltaAction::SupersedesRemove {
+                target: "NASK-sup001".to_string(),
+            },
+            &base.id,
+            "2026-08-05T02:00:00Z",
+        ),
+    ];
+    write_archive_lines(&vault, "closed.jsonl", &lines);
+    let folded = archive::read_archived(&vault, &base.id).unwrap().unwrap();
+    assert_eq!(folded, removed);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn fold_equivalence_status_event_delta_matches_the_mutator_record() {
+    let vault = temp_vault("delta-golden-status");
+    let mut base = nask_core::issue::create_issue(&vault, "Status golden", Some("body")).unwrap();
+    base.set_status(IssueStatus::Blocked, "2026-08-04T10:00:00Z")
+        .unwrap();
+    let mut expected = base.clone();
+    expected
+        .set_status(IssueStatus::Review, "2026-08-05T01:00:00Z")
+        .unwrap();
+
+    let lines = vec![
+        archive::archive_line(&base).unwrap(),
+        delta_fn(
+            &archive::DeltaAction::StatusEvent {
+                status: IssueStatus::Review,
+            },
+            &base.id,
+            "2026-08-05T01:00:00Z",
+        ),
+    ];
+    write_log(&vault, "closed.jsonl", &lines);
+    let folded = archive::read_archived(&vault, &base.id).unwrap().unwrap();
+    assert_eq!(folded, expected);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// The version token of the effective archived record for `id`.
+fn archived_version(vault: &Vault, id: &str) -> String {
+    nask_core::issue::read_issue(vault, id).unwrap().version()
+}
+
+#[test]
+fn archived_label_edit_appends_one_labels_delta() {
+    let vault = temp_vault("archived-label-delta");
+    let closed = create_and_close(&vault, "Label delta", "done");
+    let token = archived_version(&vault, &closed.id);
+    let mut issue = nask_core::issue::read_issue(&vault, &closed.id).unwrap();
+    issue.add_label("urgent", "2026-08-05T01:00:00Z").unwrap();
+    issue.add_label("core", "2026-08-05T01:00:00Z").unwrap();
+    nask_core::issue::write_issue_checked(&vault, &issue, &token).unwrap();
+
+    let text = archive_text(&vault, "closed.jsonl");
+    assert_eq!(text.lines().count(), 2, "one delta line appended: {text}");
+    let line = text.lines().nth(1).unwrap();
+    assert!(
+        line.contains(r#""kind":"delta""#) && line.contains(r#""action":"labels""#),
+        "label edit must append a labels delta: {line}"
+    );
+    assert!(
+        !vault
+            .issues_dir()
+            .join("closed")
+            .join(format!("{}-{}.md", closed.id, closed.slug))
+            .exists(),
+        "the record stays archived"
+    );
+    let folded = archive::read_archived(&vault, &closed.id).unwrap().unwrap();
+    assert_eq!(folded, issue, "the delta folds to the mutated record");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archived_priority_edit_appends_one_priority_delta() {
+    let vault = temp_vault("archived-priority-delta");
+    let closed = create_and_close(&vault, "Priority delta", "done");
+    let token = archived_version(&vault, &closed.id);
+    let mut issue = nask_core::issue::read_issue(&vault, &closed.id).unwrap();
+    issue.set_priority(Priority::High, "2026-08-05T01:00:00Z");
+    nask_core::issue::write_issue_checked(&vault, &issue, &token).unwrap();
+
+    let text = archive_text(&vault, "closed.jsonl");
+    assert_eq!(text.lines().count(), 2, "one delta line appended: {text}");
+    let line = text.lines().nth(1).unwrap();
+    assert!(
+        line.contains(r#""kind":"delta""#) && line.contains(r#""action":"priority""#),
+        "priority edit must append a priority delta: {line}"
+    );
+    let folded = archive::read_archived(&vault, &closed.id).unwrap().unwrap();
+    assert_eq!(folded, issue, "the delta folds to the mutated record");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archived_related_edits_append_one_related_delta_each() {
+    let vault = temp_vault("archived-related-delta");
+    let closed = create_and_close(&vault, "Related delta", "done");
+
+    let token = archived_version(&vault, &closed.id);
+    let mut issue = nask_core::issue::read_issue(&vault, &closed.id).unwrap();
+    issue.related_issues.push("NASK-rel001".to_string());
+    nask_core::issue::write_issue_checked(&vault, &issue, &token).unwrap();
+    let text = archive_text(&vault, "closed.jsonl");
+    assert_eq!(text.lines().count(), 2, "one delta line appended: {text}");
+    let line = text.lines().nth(1).unwrap();
+    assert!(
+        line.contains(r#""kind":"delta""#) && line.contains(r#""action":"related_add""#),
+        "related edit must append a related_add delta: {line}"
+    );
+    assert_eq!(
+        archive::read_archived(&vault, &closed.id).unwrap().unwrap(),
+        issue
+    );
+
+    let token = archived_version(&vault, &closed.id);
+    let mut issue = nask_core::issue::read_issue(&vault, &closed.id).unwrap();
+    issue.related_issues.clear();
+    nask_core::issue::write_issue_checked(&vault, &issue, &token).unwrap();
+    let text = archive_text(&vault, "closed.jsonl");
+    assert_eq!(text.lines().count(), 3, "one delta line appended: {text}");
+    let line = text.lines().nth(2).unwrap();
+    assert!(
+        line.contains(r#""kind":"delta""#) && line.contains(r#""action":"related_remove""#),
+        "related edit must append a related_remove delta: {line}"
+    );
+    let folded = archive::read_archived(&vault, &closed.id).unwrap().unwrap();
+    assert_eq!(folded, issue);
+    assert_eq!(folded.related_issues, Vec::<String>::new());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archived_supersedes_edits_append_one_supersedes_delta_each() {
+    let vault = temp_vault("archived-supersedes-delta");
+    let closed = create_and_close(&vault, "Supersedes delta", "done");
+    let target = nask_core::issue::create_issue(&vault, "Supersedes target", None).unwrap();
+
+    let token = archived_version(&vault, &closed.id);
+    let out = nask_core::links::issue_supersedes_add(&vault, &closed.id, &target.id, &token)
+        .expect("supersedes add on the archived record");
+    assert!(out.changed);
+    let text = archive_text(&vault, "closed.jsonl");
+    assert_eq!(text.lines().count(), 2, "one delta line appended: {text}");
+    let line = text.lines().nth(1).unwrap();
+    assert!(
+        line.contains(r#""kind":"delta""#) && line.contains(r#""action":"supersedes_add""#),
+        "supersedes add must append a supersedes_add delta: {line}"
+    );
+    let folded = archive::read_archived(&vault, &closed.id).unwrap().unwrap();
+    assert!(
+        folded.supersedes.contains(&target.id),
+        "{:?}",
+        folded.supersedes
+    );
+    assert!(
+        folded
+            .history
+            .iter()
+            .any(|entry| entry.ends_with(&format!("supersedes: {}", target.id))),
+        "history entry from the links seam: {:?}",
+        folded.history
+    );
+
+    let token = archived_version(&vault, &closed.id);
+    let out = nask_core::links::issue_supersedes_remove(&vault, &closed.id, &target.id, &token)
+        .expect("supersedes remove on the archived record");
+    assert!(out.changed);
+    let text = archive_text(&vault, "closed.jsonl");
+    assert_eq!(text.lines().count(), 3, "one delta line appended: {text}");
+    let line = text.lines().nth(2).unwrap();
+    assert!(
+        line.contains(r#""kind":"delta""#) && line.contains(r#""action":"supersedes_remove""#),
+        "supersedes remove must append a supersedes_remove delta: {line}"
+    );
+    let folded = archive::read_archived(&vault, &closed.id).unwrap().unwrap();
+    assert!(folded.supersedes.is_empty(), "{:?}", folded.supersedes);
+    assert!(
+        folded
+            .history
+            .iter()
+            .any(|entry| entry.ends_with(&format!("supersedes: -{}", target.id))),
+        "history entry from the links seam: {:?}",
+        folded.history
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archived_status_edit_appends_one_status_event_delta() {
+    let vault = temp_vault("archived-status-delta");
+    set_archive_config(&vault, "archive:\n  archive_statuses: [deferred, review]");
+    let mut issue = nask_core::issue::create_issue(&vault, "Status delta", Some("body")).unwrap();
+    issue
+        .set_status(IssueStatus::Deferred, "2026-08-04T10:00:00Z")
+        .unwrap();
+    nask_core::issue::write_issue(&vault, &issue).unwrap();
+
+    let token = archived_version(&vault, &issue.id);
+    let mut issue = nask_core::issue::read_issue(&vault, &issue.id).unwrap();
+    issue
+        .set_status(IssueStatus::Review, "2026-08-05T01:00:00Z")
+        .unwrap();
+    nask_core::issue::write_issue_checked(&vault, &issue, &token).unwrap();
+
+    let text = archive_text(&vault, "closed.jsonl");
+    assert_eq!(text.lines().count(), 2, "one delta line appended: {text}");
+    let line = text.lines().nth(1).unwrap();
+    assert!(
+        line.contains(r#""kind":"delta""#) && line.contains(r#""action":"status_event""#),
+        "status edit must append a status_event delta: {line}"
+    );
+    let folded = archive::read_archived(&vault, &issue.id).unwrap().unwrap();
+    assert_eq!(folded, issue, "the delta folds to the mutated record");
+    assert_eq!(folded.status, IssueStatus::Review);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archived_multi_field_edit_appends_one_delta_per_action() {
+    let vault = temp_vault("archived-multi-delta");
+    set_archive_config(&vault, "archive:\n  archive_statuses: [deferred, review]");
+    let mut issue = nask_core::issue::create_issue(&vault, "Multi delta", Some("body")).unwrap();
+    issue
+        .set_status(IssueStatus::Deferred, "2026-08-04T10:00:00Z")
+        .unwrap();
+    issue.add_label("keep", "2026-08-04T10:00:00Z").unwrap();
+    issue.add_label("drop", "2026-08-04T10:00:00Z").unwrap();
+    nask_core::issue::write_issue(&vault, &issue).unwrap();
+
+    let token = archived_version(&vault, &issue.id);
+    let mut issue = nask_core::issue::read_issue(&vault, &issue.id).unwrap();
+    let now = "2026-08-05T01:00:00Z";
+    issue.set_status(IssueStatus::Review, now).unwrap();
+    issue.set_priority(Priority::Medium, now);
+    issue.add_label("urgent", now).unwrap();
+    issue.remove_label("drop", now).unwrap();
+    nask_core::issue::write_issue_checked(&vault, &issue, &token).unwrap();
+
+    let text = archive_text(&vault, "closed.jsonl");
+    assert_eq!(
+        text.lines().count(),
+        4,
+        "one delta line per action, appended atomically: {text}"
+    );
+    let actions: Vec<&str> = text
+        .lines()
+        .skip(1)
+        .map(|line| {
+            assert!(line.contains(r#""kind":"delta""#), "{line}");
+            if line.contains(r#""action":"status_event""#) {
+                "status_event"
+            } else if line.contains(r#""action":"priority""#) {
+                "priority"
+            } else if line.contains(r#""action":"labels""#) {
+                "labels"
+            } else {
+                panic!("unexpected delta line: {line}");
+            }
+        })
+        .collect();
+    assert_eq!(actions, vec!["status_event", "priority", "labels"]);
+    let folded = archive::read_archived(&vault, &issue.id).unwrap().unwrap();
+    assert_eq!(
+        folded, issue,
+        "the chained deltas fold to the mutated record"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archived_edit_outside_the_delta_vocabulary_re_snapshots() {
+    let vault = temp_vault("archived-fallback-delta");
+    let closed = create_and_close(&vault, "Fallback delta", "done");
+    let token = archived_version(&vault, &closed.id);
+    let mut issue = nask_core::issue::read_issue(&vault, &closed.id).unwrap();
+    issue.title = "Renamed outside the vocabulary".to_string();
+    nask_core::issue::write_issue_checked(&vault, &issue, &token).unwrap();
+
+    let text = archive_text(&vault, "closed.jsonl");
+    assert_eq!(text.lines().count(), 2, "one record appended: {text}");
+    let line = text.lines().nth(1).unwrap();
+    assert!(
+        line.contains(r#""kind":"snapshot""#),
+        "a change with no delta action re-snapshots: {line}"
+    );
+    let folded = archive::read_archived(&vault, &closed.id).unwrap().unwrap();
+    assert_eq!(folded, issue);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archived_body_edit_keeps_the_full_snapshot() {
+    let vault = temp_vault("archived-body-snapshot");
+    let closed = create_and_close(&vault, "Body snapshot", "done");
+    let token = archived_version(&vault, &closed.id);
+    let mut issue = nask_core::issue::read_issue(&vault, &closed.id).unwrap();
+    issue
+        .set_body("rewritten body", "2026-08-05T01:00:00Z", true)
+        .unwrap();
+    nask_core::issue::write_issue_checked(&vault, &issue, &token).unwrap();
+
+    let text = archive_text(&vault, "closed.jsonl");
+    assert_eq!(text.lines().count(), 2, "one record appended: {text}");
+    let line = text.lines().nth(1).unwrap();
+    assert!(
+        line.contains(r#""kind":"snapshot""#),
+        "a body edit stays on the snapshot path: {line}"
+    );
+    let folded = archive::read_archived(&vault, &closed.id).unwrap().unwrap();
+    assert_eq!(folded, issue);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn write_archived_emits_a_delta_for_a_vocabulary_change() {
+    let vault = temp_vault("write-archived-delta");
+    let closed = create_and_close(&vault, "Write archived delta", "done");
+    let mut record = archive::read_archived(&vault, &closed.id).unwrap().unwrap();
+    record
+        .add_label("via-write-archived", "2026-08-05T01:00:00Z")
+        .unwrap();
+    archive::write_archived(&vault, &record).unwrap();
+
+    let text = archive_text(&vault, "closed.jsonl");
+    assert_eq!(text.lines().count(), 2, "one delta line appended: {text}");
+    let line = text.lines().nth(1).unwrap();
+    assert!(
+        line.contains(r#""kind":"delta""#) && line.contains(r#""action":"labels""#),
+        "record-level write emits a labels delta: {line}"
+    );
+    let folded = archive::read_archived(&vault, &closed.id).unwrap().unwrap();
+    assert_eq!(folded, record);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_delta_append_crossing_the_bound_seals_and_preserves_the_effective_record() {
+    let vault = temp_vault("delta-seal");
+    set_archive_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+    let mut issue = nask_core::issue::create_issue(&vault, "Seal delta", Some("body")).unwrap();
+    issue.close("done", "2026-08-04T10:00:00Z", false).unwrap();
+    // Grow the body so the snapshot line lands just under the 4096-byte
+    // bound: the following delta append is the write that crosses it.
+    let base_len = archive::archive_line(&issue).unwrap().len();
+    let pad = 3999 - base_len;
+    issue.body = format!("body{}", "x".repeat(pad));
+    assert_eq!(archive::archive_line(&issue).unwrap().len() + 1, 4000);
+    let id = issue.id.clone();
+    nask_core::issue::write_issue(&vault, &issue).unwrap();
+    assert_eq!(
+        closed_files(&vault).len(),
+        1,
+        "the snapshot alone fits the bound"
+    );
+
+    let token = archived_version(&vault, &id);
+    let mut edited = nask_core::issue::read_issue(&vault, &id).unwrap();
+    edited.add_label("sealed", "2026-08-05T01:00:00Z").unwrap();
+    nask_core::issue::write_issue_checked(&vault, &edited, &token).unwrap();
+
+    let files = closed_files(&vault);
+    assert!(
+        files.len() > 1,
+        "the delta append must trigger a seal: {files:?}"
+    );
+    let current = files.last().unwrap();
+    let current_text = fs::read_to_string(current).unwrap();
+    assert!(
+        current_text.contains(r#""kind":"delta""#) && current_text.contains(r#""action":"labels""#),
+        "the delta lands in the current file: {current_text}"
+    );
+    let folded = archive::read_archived(&vault, &id).unwrap().unwrap();
+    assert_eq!(folded, edited, "the seal preserves the effective record");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archived_reverse_order_multi_label_removal_appends_one_labels_delta() {
+    let vault = temp_vault("archived-label-remove-order");
+    let mut issue =
+        nask_core::issue::create_issue(&vault, "Remove order", Some("body text")).unwrap();
+    issue.add_label("m1", "2026-08-04T10:00:00Z").unwrap();
+    issue.add_label("m2", "2026-08-04T10:00:00Z").unwrap();
+    issue.close("done", "2026-08-04T10:00:00Z", false).unwrap();
+    nask_core::issue::write_issue(&vault, &issue).unwrap();
+
+    let token = archived_version(&vault, &issue.id);
+    let mut edited = nask_core::issue::read_issue(&vault, &issue.id).unwrap();
+    let now = "2026-08-05T01:00:00Z";
+    edited.remove_label("m2", now).unwrap();
+    edited.remove_label("m1", now).unwrap();
+    nask_core::issue::write_issue_checked(&vault, &edited, &token).unwrap();
+
+    let text = archive_text(&vault, "closed.jsonl");
+    assert_eq!(text.lines().count(), 2, "one labels delta appended: {text}");
+    let line = text.lines().nth(1).unwrap();
+    assert!(
+        line.contains(r#""kind":"delta""#) && line.contains(r#""action":"labels""#),
+        "the reverse-order removal appends a labels delta: {line}"
+    );
+    assert!(
+        line.contains(r#""remove":["m2","m1"]"#),
+        "the removal order follows the caller's history order: {line}"
+    );
+    let folded = archive::read_archived(&vault, &issue.id).unwrap().unwrap();
+    assert_eq!(folded, edited, "the delta folds to the mutated record");
+    assert_eq!(folded.labels, Vec::<String>::new());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Labels that share a long prefix so the fold and diff membership compares
+/// are not short-circuited by an early byte difference.
+fn long_labels(prefix: &str, count: usize) -> Vec<String> {
+    let stem = "x".repeat(40);
+    (0..count)
+        .map(|index| format!("{stem}{prefix}-{index:05}"))
+        .collect()
+}
+
+#[test]
+fn large_labels_delta_folds_in_linear_time() {
+    let vault = temp_vault("delta-labels-scale");
+    let base = create_and_close(&vault, "Label scale", "done");
+    let count = 50_000;
+    let labels = long_labels("label", count);
+    let lines = vec![
+        archive::archive_line(&base).unwrap(),
+        delta_fn(
+            &archive::DeltaAction::Labels {
+                add: labels.clone(),
+                remove: Vec::new(),
+            },
+            &base.id,
+            "2026-08-05T01:00:00Z",
+        ),
+        delta_fn(
+            &archive::DeltaAction::Labels {
+                add: Vec::new(),
+                remove: labels,
+            },
+            &base.id,
+            "2026-08-05T02:00:00Z",
+        ),
+    ];
+    write_archive_lines(&vault, "closed.jsonl", &lines);
+
+    let started = std::time::Instant::now();
+    let folded = archive::read_archived(&vault, &base.id).unwrap().unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(folded.labels, Vec::<String>::new());
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "folding 2x{count} labels must stay linear, took {elapsed:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn large_labels_diff_emits_one_delta_in_linear_time() {
+    let vault = temp_vault("delta-labels-diff-scale");
+    let count = 20_000;
+    let at = "2026-08-05T03:00:00Z";
+    let old_labels = long_labels("old", count);
+    let new_labels = long_labels("new", count);
+
+    let mut base =
+        nask_core::issue::create_issue(&vault, "Label diff scale", Some("body text")).unwrap();
+    base.labels = old_labels.clone();
+    base.close("done", "2026-08-04T10:00:00Z", false).unwrap();
+    nask_core::issue::write_issue(&vault, &base).unwrap();
+
+    let mut after = base.clone();
+    after.labels = new_labels.clone();
+    after.updated_at = at.to_string();
+    for label in &new_labels {
+        after.history.push(format!("{at} label: +{label}"));
+    }
+    for label in &old_labels {
+        after.history.push(format!("{at} label: -{label}"));
+    }
+
+    let started = std::time::Instant::now();
+    archive::write_archived(&vault, &after).unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "deriving a 2x{count}-label delta must stay linear, took {elapsed:?}"
+    );
+    let text = archive_text(&vault, "closed.jsonl");
+    assert_eq!(text.lines().count(), 2, "one labels delta appended");
+    let line = text.lines().nth(1).unwrap();
+    assert!(
+        line.contains(r#""kind":"delta""#) && line.contains(r#""action":"labels""#),
+        "the large diff emits one labels delta: {line:.200}"
+    );
+    let folded = archive::read_archived(&vault, &base.id).unwrap().unwrap();
+    assert_eq!(folded, after, "the derived delta folds to the new record");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archive_id_lookup_reads_hand_written_escaped_and_reordered_ids() {
+    let vault = temp_vault("archive-id-prefilter");
+    let first = nask_core::issue::create_issue(&vault, "Reordered id line", Some("body")).unwrap();
+    let second = nask_core::issue::create_issue(&vault, "Escaped id line", Some("body")).unwrap();
+
+    let canonical_first = archive::archive_line(&first).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&canonical_first).unwrap();
+    let object = value.as_object().unwrap();
+    let mut reversed = serde_json::Map::new();
+    for key in object.keys().rev() {
+        reversed.insert(key.clone(), object[key].clone());
+    }
+    let reordered = serde_json::to_string(&serde_json::Value::Object(reversed)).unwrap();
+    assert!(
+        !reordered.starts_with(r#"{"kind":"snapshot","id":"#),
+        "reordering the keys moves the id out of the leading position: {reordered}"
+    );
+
+    let canonical_second = archive::archive_line(&second).unwrap();
+    let escaped_id = format!(
+        "\\u{:04x}{}",
+        u32::from(second.id.as_bytes()[0]),
+        &second.id[1..]
+    );
+    let escaped = canonical_second.replacen(
+        &format!(r#""id":"{}""#, second.id),
+        &format!(r#""id":"{escaped_id}""#),
+        1,
+    );
+    assert_ne!(escaped, canonical_second, "the id is escaped in the line");
+
+    fs::create_dir_all(vault.issues_dir().join(".archive")).unwrap();
+    write_archive_lines(&vault, "closed.jsonl", &[reordered, escaped]);
+    let read_first = archive::read_archived(&vault, &first.id).unwrap().unwrap();
+    assert_eq!(read_first.id, first.id);
+    assert_eq!(read_first.title, first.title);
+    let read_second = archive::read_archived(&vault, &second.id).unwrap().unwrap();
+    assert_eq!(read_second.id, second.id);
+    assert_eq!(read_second.title, second.title);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+// ---------------------------------------------------------------------------
 // Folding a 100k-line archive must stay bounded: the delta vocabulary adds
 // only a small fold branch to the same linear pass as the all-snapshot
 // fold — the ±30% budget versus the all-snapshot walk. The fixture is
