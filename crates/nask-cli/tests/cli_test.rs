@@ -30390,6 +30390,87 @@ fn archive_list_summary_reports_per_status_and_per_segment() {
 }
 
 #[test]
+fn archive_list_summary_counts_valid_records_through_a_corrupt_line() {
+    use std::io::Write as _;
+
+    let fixture = archive_observability_fixture("archive-summary-corrupt");
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(&fixture.closed)
+        .unwrap();
+    writeln!(file, "this is not a jsonl record").unwrap();
+    drop(file);
+
+    let rows = nask()
+        .current_dir(&fixture.dir)
+        .args(["vault", "archive", "list", "--scope", "closed", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        rows.status.success(),
+        "list --json: {}",
+        String::from_utf8_lossy(&rows.stderr)
+    );
+    let rows_value = parse_json(&rows);
+    let total = rows_value["total"].as_u64().unwrap();
+    assert_eq!(
+        total, 3,
+        "the read fold skips the corrupt line: {rows_value}"
+    );
+
+    let summary = nask()
+        .current_dir(&fixture.dir)
+        .args(["vault", "archive", "list", "--summary", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        summary.status.success(),
+        "summary --json: {}",
+        String::from_utf8_lossy(&summary.stderr)
+    );
+    let archive = &parse_json(&summary)["archive"];
+    assert_eq!(
+        archive["records"].as_u64().unwrap(),
+        total,
+        "the block matches the list total through a corrupt line: {archive}"
+    );
+    assert_eq!(
+        archive["records_by_status"],
+        serde_json::json!([
+            {"status": "closed", "records": 2},
+            {"status": "in_progress", "records": 1},
+        ]),
+        "{archive}"
+    );
+    assert_eq!(archive["residue_count"], 1, "{archive}");
+    assert_eq!(
+        archive["residue_statuses"],
+        serde_json::json!(["in_progress"]),
+        "{archive}"
+    );
+    assert_eq!(archive["logs"][0]["residue"], 1, "{archive}");
+
+    let info = nask()
+        .current_dir(&fixture.dir)
+        .args(["vault", "info"])
+        .output()
+        .unwrap();
+    assert!(
+        info.status.success(),
+        "vault info: {}",
+        String::from_utf8_lossy(&info.stderr)
+    );
+    let text = String::from_utf8_lossy(&info.stdout);
+    assert!(text.contains("archive_closed_records: 3"), "{text}");
+    assert!(
+        text.contains("archive_closed_records_by_status: closed=2, in_progress=1"),
+        "{text}"
+    );
+    assert!(text.contains("archive_closed_residue_count: 1"), "{text}");
+    fs::remove_dir_all(&fixture.dir).ok();
+}
+
+#[test]
 fn archive_list_trash_scope() {
     let dir = temp_dir("archive-list-trash-scope");
     init_ok(&dir);

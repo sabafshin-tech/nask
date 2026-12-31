@@ -4876,7 +4876,9 @@ pub struct ClosedLogState {
     /// Every effective record's id and stored status in this log, in id
     /// order — the same index walk that feeds [`Self::residue`], so the
     /// observability block reads the status buckets without a second pass
-    /// over the log.
+    /// over the log. A log whose strict index fails over an unparseable
+    /// line is scanned leniently with the read fold's skip rule, so its
+    /// valid records still reach the observability block.
     pub record_statuses: Vec<(String, IssueStatus)>,
     /// The rotation bound in force; `0` disables the bound term.
     pub bound: u64,
@@ -4945,12 +4947,13 @@ pub struct ArchiveState {
 /// superseded count, and residue share one index walk.
 ///
 /// A log that cannot be parsed is still REPORTABLE: its corrupt lines come
-/// back as findings, and the three measurements that need a parse (ratio,
-/// superseded count, residue) are the terms they can be — `0`, `0`, and
-/// empty — because no ratio is defined over a line that does not fold. The
-/// repair is where corruption is loud: a compaction or a seal of that log
-/// fails with [`ArchiveError::InvalidRecord`] and the doctor names the
-/// failure.
+/// back as findings. The ratio and the superseded count read `0` there —
+/// they need the strict index, and no ratio is defined over a line that
+/// does not fold — while the record statuses and residue are scanned
+/// leniently, skipping unparseable lines with the read fold's rule, so the
+/// observability block still counts the valid records. The repair is where
+/// corruption is loud: a compaction or a seal of that log fails with
+/// [`ArchiveError::InvalidRecord`] and the doctor names the failure.
 ///
 /// # Errors
 ///
@@ -4985,14 +4988,17 @@ pub fn archive_state(vault: &Vault, config: &ArchiveConfig) -> Result<ArchiveSta
         let superseded_lines = index
             .as_ref()
             .map_or(0, |index| superseded_line_count(&log, index).unwrap_or(0));
-        let mut record_statuses: Vec<(String, IssueStatus)> =
-            index.as_ref().map_or_else(Vec::new, |index| {
-                index
-                    .last_status
-                    .iter()
-                    .map(|(id, status)| (id.clone(), *status))
-                    .collect()
-            });
+        let mut record_statuses: Vec<(String, IssueStatus)> = match index.as_ref() {
+            Some(index) => index
+                .last_status
+                .iter()
+                .map(|(id, status)| (id.clone(), *status))
+                .collect(),
+            // A log that fails the strict index still has valid records:
+            // fall back to the read fold's skip rule so one corrupt line
+            // does not zero the observability block.
+            None => LogIndex::statuses_skipping_corrupt_lines(&log)?,
+        };
         record_statuses.sort_by(|left, right| left.0.cmp(&right.0));
         let residue: Vec<(String, IssueStatus)> = record_statuses
             .iter()
@@ -5104,8 +5110,9 @@ pub fn archive_observability(
     let state = archive_state(vault, config)?;
     // The effective record set across the closed logs: the first log in
     // discovery order carries the record (matching the fold the read paths
-    // apply), and a log that does not parse contributes nothing — the same
-    // lenient rule as the residue term.
+    // apply); each log's record statuses already follow the read fold's
+    // skip rule for unparseable lines, so one corrupt line does not zero
+    // the set.
     let mut record_statuses: std::collections::BTreeMap<String, IssueStatus> =
         std::collections::BTreeMap::new();
     for log_state in &state.logs {
@@ -5473,6 +5480,10 @@ struct LogIndex {
 
 impl LogIndex {
     /// Walk `log`'s ordered files once, collecting both maps.
+    ///
+    /// Strict: any unparseable line fails the walk, which the repair paths
+    /// rely on to reject a corrupt log loudly. The observability status
+    /// scan falls back to [`Self::statuses_skipping_corrupt_lines`].
     fn walk(log: &ClosedLog) -> Result<Self, ArchiveError> {
         let mut index = Self {
             last_snapshot: std::collections::HashMap::new(),
@@ -5496,6 +5507,32 @@ impl LogIndex {
             }
         }
         Ok(index)
+    }
+
+    /// Walk `log` leniently for the stored status of every valid snapshot
+    /// record: unparseable lines are skipped with the same rule the read
+    /// fold applies (doctor flags them), so one corrupt line does not zero
+    /// a log that still folds. Output is sorted by id.
+    fn statuses_skipping_corrupt_lines(
+        log: &ClosedLog,
+    ) -> Result<Vec<(String, IssueStatus)>, ArchiveError> {
+        let mut statuses: std::collections::BTreeMap<String, IssueStatus> =
+            std::collections::BTreeMap::new();
+        for path in log.paths() {
+            let text = read_archive_text(&path)?;
+            let display = path.display().to_string();
+            for (position, line) in text.lines().enumerate() {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                if let Ok(ParsedRecord::Snapshot(parsed)) =
+                    parse_archive_record(&display, position + 1, line)
+                {
+                    let _ = statuses.insert(parsed.id.clone(), parsed.status);
+                }
+            }
+        }
+        Ok(statuses.into_iter().collect())
     }
 }
 

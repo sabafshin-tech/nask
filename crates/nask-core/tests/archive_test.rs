@@ -6879,6 +6879,67 @@ fn archive_state_exposes_record_statuses_for_the_observability_block() {
 }
 
 #[test]
+fn archive_observability_counts_valid_records_through_a_corrupt_line() {
+    let vault = temp_vault("observability-corrupt");
+    let first = create_and_close(&vault, "First record", "done");
+    let second = create_and_close(&vault, "Second record", "done");
+    let mut residue = create_and_close(&vault, "Residue record", "done");
+    residue.status = IssueStatus::InProgress;
+    write_log(
+        &vault,
+        "closed.jsonl",
+        &[
+            archive::archive_line(&first).unwrap(),
+            archive::archive_line(&second).unwrap(),
+            archive::archive_line(&residue).unwrap(),
+        ],
+    );
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(archive_path(&vault, "closed.jsonl"))
+        .unwrap();
+    writeln!(file, "this is not a jsonl record").unwrap();
+    drop(file);
+
+    let config = vault.archive_config().unwrap();
+    let state = archive::archive_state(&vault, &config).unwrap();
+    let log = &state.logs[0];
+    assert_eq!(
+        log.record_statuses.len(),
+        3,
+        "the valid records survive the corrupt line: {:?}",
+        log.record_statuses
+    );
+    assert_eq!(
+        log.residue,
+        vec![(residue.id, IssueStatus::InProgress)],
+        "residue counts the valid residue record"
+    );
+    assert_eq!(
+        log.superseded_lines, 0,
+        "the strict index still declines over the corrupt log"
+    );
+    assert_eq!(log.dirty_ratio, 0.0);
+
+    let obs = archive::archive_observability(&vault, &config, 0).unwrap();
+    let effective = archive::closed_effective_records(&vault).unwrap();
+    assert_eq!(
+        obs.records,
+        effective.len(),
+        "the block matches the lenient read fold"
+    );
+    assert_eq!(obs.records, 3, "the block reports the valid records");
+    assert_eq!(
+        obs.records_by_status,
+        vec![(IssueStatus::Closed, 2), (IssueStatus::InProgress, 1)]
+    );
+    assert_eq!(obs.residue_count, 1);
+    assert_eq!(obs.residue_statuses, vec![IssueStatus::InProgress]);
+    assert_eq!(obs.logs[0].residue, 1);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
 fn archive_log_stats_scope_selects_closed_trash_and_all() {
     let vault = temp_vault("stats-scope");
     create_and_close(&vault, "Closed record", "done");
