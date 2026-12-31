@@ -16,7 +16,7 @@
 
 use nask_core::archive::{
     self, ArchiveConfig, ArchiveFindingKind, ArchiveFormat, ArchiveLineKind, ArchiveListFilter,
-    ArchiveVerifyFindingKind, HydrateOptions,
+    ArchiveScope, ArchiveVerifyFindingKind, HydrateOptions,
 };
 use nask_core::issue::{IssueError, IssueStatus, Priority};
 use nask_core::vault::Vault;
@@ -6668,5 +6668,293 @@ fn plan_seal_matches_the_real_seal() {
         plan.remainder_lines,
         "the plan states what stays in the current file"
     );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archive_observability_reports_size_bound_seals_and_residue() {
+    let vault = temp_vault("observability");
+    set_archive_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+
+    let sealed = create_and_close(&vault, "Sealed record", "done");
+    let current = create_and_close(&vault, "Current record", "done");
+    let mut residue = create_and_close(&vault, "Residue record", "done");
+    residue.status = IssueStatus::InProgress;
+    write_log(
+        &vault,
+        "closed-2026-11-001.jsonl",
+        &[archive::archive_line(&sealed).unwrap()],
+    );
+    write_log(
+        &vault,
+        "closed.jsonl",
+        &[
+            archive::archive_line(&current).unwrap(),
+            archive::archive_line(&residue).unwrap(),
+        ],
+    );
+
+    let config = vault.archive_config().unwrap();
+    let obs = archive::archive_observability(&vault, &config, 7).unwrap();
+    assert_eq!(
+        obs.markdown_issues, 7,
+        "the caller's markdown issue count is reported verbatim"
+    );
+    assert_eq!(obs.records, 3);
+    assert_eq!(
+        obs.records_by_status,
+        vec![(IssueStatus::Closed, 2), (IssueStatus::InProgress, 1)],
+        "status buckets sort by status name"
+    );
+    assert_eq!(obs.bound_bytes, 4096);
+    assert!(obs.rotation_enabled);
+    assert_eq!(obs.seal_count, 1, "one sealed segment file");
+    assert_eq!(obs.residue_count, 1);
+    assert_eq!(obs.residue_statuses, vec![IssueStatus::InProgress]);
+    assert_eq!(obs.logs.len(), 1);
+    let log = &obs.logs[0];
+    assert_eq!(log.current, archive_path(&vault, "closed.jsonl"));
+    assert_eq!(log.current_bytes, fs::metadata(&log.current).unwrap().len());
+    assert_eq!(log.segments.len(), 1);
+    assert_eq!(
+        log.segments[0].path,
+        archive_path(&vault, "closed-2026-11-001.jsonl")
+    );
+    assert_eq!(
+        log.segments[0].bytes,
+        fs::metadata(&log.segments[0].path).unwrap().len()
+    );
+    assert_eq!(log.bytes, log.current_bytes + log.segments[0].bytes);
+    assert!(!log.over_bound);
+    assert!(!log.segments[0].over_bound);
+    assert_eq!(log.residue, 1);
+
+    // Rotation off (`0`) disables the bound comparison.
+    set_archive_config(&vault, "archive:\n  segment:\n    max_bytes: 0");
+    let off_config = vault.archive_config().unwrap();
+    let off = archive::archive_observability(&vault, &off_config, 0).unwrap();
+    assert_eq!(off.bound_bytes, 0);
+    assert!(!off.rotation_enabled);
+    assert!(!off.logs[0].over_bound);
+    assert!(!off.logs[0].segments[0].over_bound);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archive_observability_flags_an_over_bound_file_against_the_bound() {
+    let vault = temp_vault("observability-bound");
+    set_archive_config(&vault, "archive:\n  segment:\n    max_bytes: 4096");
+    let template = create_and_close(&vault, "Over-bound template", "done");
+    let lines: Vec<String> = (0..2)
+        .map(|n| fixture_line(&template, &format!("NASK-ovr{n:04}"), 3000))
+        .collect();
+    write_log(&vault, "closed.jsonl", &lines);
+
+    let config = vault.archive_config().unwrap();
+    let obs = archive::archive_observability(&vault, &config, 0).unwrap();
+    let log = &obs.logs[0];
+    assert_eq!(log.current_bytes, fs::metadata(&log.current).unwrap().len());
+    assert!(log.current_bytes > 4096);
+    assert!(log.over_bound);
+    assert_eq!(obs.seal_count, 0);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn list_archive_records_scope_selects_closed_trash_and_all() {
+    let vault = temp_vault("list-scope");
+    let closed = create_and_close(&vault, "Closed record", "done");
+    let trashed = nask_core::issue::create_issue(&vault, "Trashed record", Some("body")).unwrap();
+    nask_core::issue::delete_issue(&vault, &trashed.id).unwrap();
+    let both = create_and_close(&vault, "Closed then deleted", "done");
+    nask_core::issue::delete_issue(&vault, &both.id).unwrap();
+
+    let closed_rows = archive::list_archive_records(&vault, &ArchiveListFilter::default()).unwrap();
+    let closed_ids: Vec<String> = closed_rows.iter().map(|row| row.id.clone()).collect();
+    assert_eq!(closed_ids.len(), 2, "{closed_ids:?}");
+    assert!(closed_ids.contains(&closed.id));
+    assert!(closed_ids.contains(&both.id));
+    assert!(!closed_ids.contains(&trashed.id));
+    for row in &closed_rows {
+        assert!(row.log.ends_with("closed.jsonl"), "{}", row.log);
+    }
+
+    let trash_rows = archive::list_archive_records(
+        &vault,
+        &ArchiveListFilter {
+            scope: ArchiveScope::Trash,
+            ..ArchiveListFilter::default()
+        },
+    )
+    .unwrap();
+    let trash_ids: Vec<String> = trash_rows.iter().map(|row| row.id.clone()).collect();
+    let trash_effective: Vec<String> = archive::trash_effective_records(&vault)
+        .unwrap()
+        .into_iter()
+        .map(|issue| issue.id)
+        .collect();
+    assert_eq!(trash_ids, trash_effective);
+    assert_eq!(trash_ids.len(), 2, "{trash_ids:?}");
+    for row in &trash_rows {
+        assert!(row.log.ends_with("trash.jsonl"), "{}", row.log);
+    }
+
+    let open_trash = archive::list_archive_records(
+        &vault,
+        &ArchiveListFilter {
+            scope: ArchiveScope::Trash,
+            status: Some(IssueStatus::Open),
+            ..ArchiveListFilter::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(open_trash.len(), 1);
+    assert_eq!(
+        open_trash[0].id, trashed.id,
+        "selection filters apply to trash rows"
+    );
+
+    let all_rows = archive::list_archive_records(
+        &vault,
+        &ArchiveListFilter {
+            scope: ArchiveScope::All,
+            ..ArchiveListFilter::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(all_rows.len(), 3, "{all_rows:?}");
+    assert_eq!(
+        all_rows.iter().filter(|row| row.id == both.id).count(),
+        1,
+        "a record in both logs appears once: {all_rows:?}"
+    );
+    let both_row = all_rows.iter().find(|row| row.id == both.id).unwrap();
+    assert!(
+        both_row.log.ends_with("trash.jsonl"),
+        "the trash row is the terminal record and wins: {}",
+        both_row.log
+    );
+    let trash_row = all_rows.iter().find(|row| row.id == trashed.id).unwrap();
+    assert!(trash_row.log.ends_with("trash.jsonl"), "{}", trash_row.log);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archive_state_exposes_record_statuses_for_the_observability_block() {
+    let vault = temp_vault("state-statuses");
+    let template = create_and_close(&vault, "Status template", "done");
+    fs::write(archive_path(&vault, "closed.jsonl"), "").unwrap();
+    let mut closed = template.clone();
+    closed.id = "NASK-aaa001".to_string();
+    let mut residue = template;
+    residue.id = "NASK-zzz001".to_string();
+    residue.status = IssueStatus::InProgress;
+    write_log(
+        &vault,
+        "closed.jsonl",
+        &[
+            archive::archive_line(&closed).unwrap(),
+            archive::archive_line(&residue).unwrap(),
+        ],
+    );
+
+    let config = vault.archive_config().unwrap();
+    let state = archive::archive_state(&vault, &config).unwrap();
+    assert_eq!(state.logs.len(), 1);
+    let log = &state.logs[0];
+    assert_eq!(
+        log.record_statuses,
+        vec![
+            ("NASK-aaa001".to_string(), IssueStatus::Closed),
+            ("NASK-zzz001".to_string(), IssueStatus::InProgress),
+        ],
+        "statuses arrive in id order, straight from the state walk"
+    );
+    assert_eq!(
+        log.residue,
+        vec![("NASK-zzz001".to_string(), IssueStatus::InProgress)],
+        "residue is the same map filtered by the archive statuses"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archive_observability_counts_valid_records_through_a_corrupt_line() {
+    let vault = temp_vault("observability-corrupt");
+    let first = create_and_close(&vault, "First record", "done");
+    let second = create_and_close(&vault, "Second record", "done");
+    let mut residue = create_and_close(&vault, "Residue record", "done");
+    residue.status = IssueStatus::InProgress;
+    write_log(
+        &vault,
+        "closed.jsonl",
+        &[
+            archive::archive_line(&first).unwrap(),
+            archive::archive_line(&second).unwrap(),
+            archive::archive_line(&residue).unwrap(),
+        ],
+    );
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(archive_path(&vault, "closed.jsonl"))
+        .unwrap();
+    writeln!(file, "this is not a jsonl record").unwrap();
+    drop(file);
+
+    let config = vault.archive_config().unwrap();
+    let state = archive::archive_state(&vault, &config).unwrap();
+    let log = &state.logs[0];
+    assert_eq!(
+        log.record_statuses.len(),
+        3,
+        "the valid records survive the corrupt line: {:?}",
+        log.record_statuses
+    );
+    assert_eq!(
+        log.residue,
+        vec![(residue.id, IssueStatus::InProgress)],
+        "residue counts the valid residue record"
+    );
+    assert_eq!(
+        log.superseded_lines, 0,
+        "the strict index still declines over the corrupt log"
+    );
+    assert_eq!(log.dirty_ratio, 0.0);
+
+    let obs = archive::archive_observability(&vault, &config, 0).unwrap();
+    let effective = archive::closed_effective_records(&vault).unwrap();
+    assert_eq!(
+        obs.records,
+        effective.len(),
+        "the block matches the lenient read fold"
+    );
+    assert_eq!(obs.records, 3, "the block reports the valid records");
+    assert_eq!(
+        obs.records_by_status,
+        vec![(IssueStatus::Closed, 2), (IssueStatus::InProgress, 1)]
+    );
+    assert_eq!(obs.residue_count, 1);
+    assert_eq!(obs.residue_statuses, vec![IssueStatus::InProgress]);
+    assert_eq!(obs.logs[0].residue, 1);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archive_log_stats_scope_selects_closed_trash_and_all() {
+    let vault = temp_vault("stats-scope");
+    create_and_close(&vault, "Closed record", "done");
+    let live = nask_core::issue::create_issue(&vault, "Deleted record", Some("body")).unwrap();
+    nask_core::issue::delete_issue(&vault, &live.id).unwrap();
+
+    let closed = archive::archive_log_stats_in_scope(&vault, ArchiveScope::Closed).unwrap();
+    assert_eq!(closed.len(), 1);
+    assert!(closed[0].path.ends_with("closed.jsonl"));
+    let trash = archive::archive_log_stats_in_scope(&vault, ArchiveScope::Trash).unwrap();
+    assert_eq!(trash.len(), 1);
+    assert!(trash[0].path.ends_with("trash.jsonl"));
+    let all = archive::archive_log_stats_in_scope(&vault, ArchiveScope::All).unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(archive::archive_log_stats(&vault, false).unwrap().len(), 1);
+    assert_eq!(archive::archive_log_stats(&vault, true).unwrap().len(), 2);
     fs::remove_dir_all(&vault.root).ok();
 }

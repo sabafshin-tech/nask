@@ -896,6 +896,29 @@ pub enum VaultIndexCommands {
     },
 }
 
+/// The `vault archive list --scope` choices: which archive logs the
+/// command reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+pub enum ArchiveScopeChoice {
+    /// The closed logs only.
+    Closed,
+    /// The trash logs only.
+    Trash,
+    /// The closed and the trash logs.
+    #[default]
+    All,
+}
+
+impl From<ArchiveScopeChoice> for nask_core::archive::ArchiveScope {
+    fn from(choice: ArchiveScopeChoice) -> Self {
+        match choice {
+            ArchiveScopeChoice::Closed => Self::Closed,
+            ArchiveScopeChoice::Trash => Self::Trash,
+            ArchiveScopeChoice::All => Self::All,
+        }
+    }
+}
+
 /// `vault archive` subcommands: hydrate (the operator projection back to
 /// markdown) and the read-only list/inspect/verify reports.
 #[derive(Subcommand)]
@@ -939,11 +962,29 @@ pub enum VaultArchiveCommands {
     },
     /// List the effective archived records (read-only).
     ///
-    /// One row per archived id across the closed logs, with its stored
+    /// One row per archived id across the selected logs, with its stored
     /// status, project, effective `updated_at`, record counts (snapshots
     /// and folded deltas), and whether a live markdown file shadows it.
-    /// Exit codes: 0 = rows; 1 = no match; 2 = error.
+    ///
+    /// A closed-log row arrives with the status the record held when it
+    /// was archived: `closed` arrived by a close; any other stored status
+    /// in a closed log is residue — archived under a status outside the
+    /// current archive statuses, cleared by `vault archive hydrate`
+    /// followed by a status transition. A trash-log row arrived by
+    /// deletion and carries the status the issue held at deletion; recover
+    /// it with `vault restore`. An id present in both a closed and a trash
+    /// log is listed once, as its trash row. By default every closed and
+    /// trash log is read; `--scope` narrows the set. Exit codes: 0 = rows;
+    /// 1 = no match; 2 = error.
     List {
+        /// Which archive logs to read: `closed`, `trash`, or `all`
+        #[arg(
+            long,
+            value_enum,
+            value_name = "SCOPE",
+            default_value_t = ArchiveScopeChoice::All
+        )]
+        scope: ArchiveScopeChoice,
         /// Only records whose stored status equals this value
         #[arg(long, value_name = "STATUS")]
         status: Option<String>,
@@ -961,8 +1002,15 @@ pub enum VaultArchiveCommands {
         /// `YYYY-MM-DD`; a date covers the whole UTC day)
         #[arg(long, value_name = "TIME")]
         until: Option<String>,
-        /// Print per-log counts, sizes, and dirty ratios instead of rows
-        #[arg(long, conflicts_with_all = ["status", "project", "id", "since", "until"])]
+        /// Print per-log counts, sizes, and dirty ratios with the closed
+        /// archive's size-and-bound block (per-status counts, per-segment
+        /// bytes against the bound, rotation state, seal count, and
+        /// residue) instead of rows; the block describes the closed archive
+        /// and ignores `--scope`
+        #[arg(
+            long,
+            conflicts_with_all = ["status", "project", "id", "since", "until", "limit", "offset"]
+        )]
         summary: bool,
         /// Maximum rows printed (default: all; 0 is rejected loudly)
         #[arg(long, value_name = "N")]

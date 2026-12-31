@@ -5,6 +5,8 @@
 
 use serde::Serialize;
 
+use crate::archive::ArchiveInfo;
+
 /// Result of `vault_info`.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct VaultInfoResult {
@@ -20,6 +22,12 @@ pub struct VaultInfoResult {
     pub managed_doc_count: usize,
     /// Markdown files under `issues/`.
     pub issue_count: usize,
+    /// The closed archive's size-and-bound block: markdown issue count,
+    /// archived records by stored status, per-log and per-segment sizes
+    /// against the rotation bound, rotation state, seal count, and
+    /// residue — the log set, bound, and residue read from the same state
+    /// predicate `vault doctor` reports and repairs from.
+    pub archive: ArchiveInfo,
     /// The active embedded-block parser mode (`lint.blocks:` in
     /// nask.yaml): `heuristic` (default) or `strict`.
     pub blocks_mode: String,

@@ -130,6 +130,31 @@ re-run over an already-archived set is a no-op. Hydration's
 overwrites the live file, bypassing the `archive.hydrate_statuses`
 gate; the whole request is classified before any write.
 
+The archive is a set of JSONL logs: the current `closed.jsonl` plus the
+sealed segments `closed-<YYYY>-<MM>-<NNN>.jsonl` that precede it in
+fold order (segments sort by month and ordinal, then the current
+file); `trash.jsonl` holds deleted issues. `archive.segment.max_bytes`
+bounds each closed-log file (default 5 MiB; `0` disables rotation): a
+write that would pass the bound seals whole lines out of the current
+file into new segments and replaces the current file — a seal never
+rewrites an existing segment — while a compaction may drop superseded
+lines from any file of the log; no record is deleted for its size or
+age. `vault info` reports the closed archive's block — markdown issue
+count, archived records by stored status, per-log bytes, per-segment
+bytes against the bound, rotation state, seal count, and residue — and
+`vault archive list --summary` reports per-file statistics alongside
+the same closed-archive block, which `--scope` does not narrow.
+`vault archive list --scope closed|trash|all` selects the logs it
+reads (default `all`, matching `vault archive verify`). A closed-log
+row's stored status is the status the record was archived with:
+`closed` means it arrived through a close, while any other stored
+status in a closed log is residue — a record archived under a status
+outside the current `archive.archive_statuses` and kept as stored;
+`vault archive hydrate <id>` materialises it back to markdown so a
+status transition can follow. A trash-log row arrived by deletion and
+carries the status the issue held at deletion; recover it with `vault
+restore <id>`.
+
 ## Live data and tuning
 
 `vault_info` reports this vault's effective status machine and issue

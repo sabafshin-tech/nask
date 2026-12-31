@@ -47,11 +47,11 @@ use crate::NaskServer;
 #[allow(missing_docs)]
 #[tool_router(router = meta_tools_router, vis = "pub(crate)")]
 impl NaskServer {
-    /// Vault overview: root path, doc and issue counts, and the active
+    /// Vault overview: root path, doc and issue counts, the active
     /// embedded-block parser mode (`lint.blocks:` — `heuristic` or
-    /// `strict`).
+    /// `strict`), and the archive's size, bound state, seals, and residue.
     #[tool(
-        description = "Vault facts: root, counts, parser mode, index state, and the effective workflow (status machine plus issue type map). Details: nask://guide/overview.",
+        description = "Vault facts: root, counts, parser mode, index state, the effective workflow (status machine plus issue type map), and the archive block (size, bound state, seals, residue). Details: nask://guide/overview.",
         annotations(
             read_only_hint = true,
             idempotent_hint = true,
@@ -61,9 +61,9 @@ impl NaskServer {
     )]
     async fn vault_info(&self) -> Result<Json<VaultInfoResult>, crate::tools::ToolError> {
         // Every part of this report is blocking work — the config
-        // accessor reads, the doc/issue count walks, and the
-        // index-freshness probe (a stat walk plus `Index::open`) — so it
-        // runs on the blocking pool.
+        // accessor reads, the doc/issue count walks, the archive state
+        // walk, and the index-freshness probe (a stat walk plus
+        // `Index::open`) — so it runs on the blocking pool.
         let vault = self.vault.clone();
         let result = tokio::task::spawn_blocking(move || {
             let blocks_mode = vault
@@ -87,11 +87,21 @@ impl NaskServer {
             let counts = nask_core::vault::vault_counts(&vault).map_err(|error| {
                 crate::tools::ToolError::rejection(format!("vault info: {error}"))
             })?;
+            let archive_config = vault.archive_config().map_err(|error| {
+                crate::tools::ToolError::rejection(format!("nask.yaml: {error}"))
+            })?;
+            let archive_observability = nask_core::archive::archive_observability(
+                &vault,
+                &archive_config,
+                counts.issue_count(),
+            )
+            .map_err(|error| crate::tools::ToolError::rejection(format!("vault info: {error}")))?;
             Ok::<_, crate::tools::ToolError>(VaultInfoResult {
                 root: vault.root.display().to_string(),
                 doc_count: counts.doc_count(),
                 managed_doc_count: counts.managed_doc_count(),
                 issue_count: counts.issue_count(),
+                archive: nask_api::ArchiveInfo::from_observability(&vault, &archive_observability),
                 blocks_mode: match blocks_mode {
                     nask_core::lint_block::BlockParserMode::Strict => "strict".to_string(),
                     nask_core::lint_block::BlockParserMode::Heuristic => "heuristic".to_string(),

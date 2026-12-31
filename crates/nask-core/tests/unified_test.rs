@@ -1102,12 +1102,13 @@ fn read_and_edit_payloads_prune_default_fields() {
 #[test]
 fn result_dto_defaults_are_omitted_and_non_defaults_stay() {
     use nask_api::{
-        ArchiveHydrateResult, ArchiveHydratedIssue, ArchiveInspectResult, ArchiveListRow,
-        ArchiveLogStatsResult, ArchiveVerifyFindingResult, ArchiveVerifyResult, ConfigCheckResult,
-        ConfigEntryDto, ConfigEnvVarDto, ConfigListResult, ConfigSetResult, ConfigWhereResult,
-        DocDetail, DocImportFileResult, DocListResult, DocSummary, DoctorCheckDto, DoctorResult,
-        FmtConflictResult, FmtFileResult, FmtResult, IssueArchiveResult, IssueSummary, MetaSource,
-        PageInfo, ReindexResult, RollupProgress, SubtaskRollup, ValidateResult, VaultInfoResult,
+        ArchiveHydrateResult, ArchiveHydratedIssue, ArchiveInfo, ArchiveInspectResult,
+        ArchiveListRow, ArchiveLogStatsResult, ArchiveVerifyFindingResult, ArchiveVerifyResult,
+        ConfigCheckResult, ConfigEntryDto, ConfigEnvVarDto, ConfigListResult, ConfigSetResult,
+        ConfigWhereResult, DocDetail, DocImportFileResult, DocListResult, DocSummary,
+        DoctorCheckDto, DoctorResult, FmtConflictResult, FmtFileResult, FmtResult,
+        IssueArchiveResult, IssueSummary, MetaSource, PageInfo, ReindexResult, RollupProgress,
+        SubtaskRollup, ValidateResult, VaultInfoResult,
     };
     use nask_core::git_links::LinkedCommit;
     use nask_core::issue::Priority;
@@ -1548,6 +1549,17 @@ fn result_dto_defaults_are_omitted_and_non_defaults_stay() {
         doc_count: 0,
         managed_doc_count: 0,
         issue_count: 0,
+        archive: ArchiveInfo {
+            markdown_issues: 0,
+            records: 0,
+            records_by_status: Vec::new(),
+            bound_bytes: 5_242_880,
+            rotation_enabled: true,
+            seal_count: 0,
+            residue_count: 0,
+            residue_statuses: Vec::new(),
+            logs: Vec::new(),
+        },
         blocks_mode: "heuristic".to_string(),
         index_auto: true,
         index_stale: false,
@@ -1558,6 +1570,12 @@ fn result_dto_defaults_are_omitted_and_non_defaults_stay() {
     assert!(json.get("index_hint").is_none());
     assert_eq!(json["root"], "/abs");
     assert!(json["workflow"]["status_machine"].is_object());
+    assert_eq!(json["archive"]["bound_bytes"], 5_242_880);
+    assert!(
+        json["archive"].get("residue_statuses").is_none(),
+        "empty residue statuses are omitted: {}",
+        json["archive"]
+    );
     info.index_hint = Some("rebuild".to_string());
     let json = serde_json::to_value(&info).expect("vault info present");
     assert_eq!(json["index_hint"], "rebuild");

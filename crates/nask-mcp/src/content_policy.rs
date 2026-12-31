@@ -30,12 +30,12 @@ pub(crate) const FULL_PAYLOAD_ARG: &str = "full_payload";
 /// The size gate (in bytes of the serialized payload): results at or
 /// below it keep the serialized JSON in `content`; results above it ship
 /// the compact summary. Measured shapes behind the value: the small
-/// control results (a `vault_info` payload is ~0.2 KiB, a default
-/// `search_replace` edit result ~0.4 KiB) stay verbatim, while the
-/// ordinary read/list/write shapes (~2.7 KiB read metadata, 4–72 KiB
-/// body reads and listings) are gated; a summary costs ~0.3 KiB, so the
-/// trade breaks even far below the gate and the chosen value simply
-/// keeps the smallest, most frequent results pure JSON.
+/// control results (a default `search_replace` edit result ~0.4 KiB)
+/// stay verbatim, while the ordinary read/list/write shapes (~2.7 KiB
+/// read metadata, ~3 KiB `vault_info` with its workflow and archive
+/// block, 4–72 KiB body reads and listings) are gated; a summary costs
+/// ~0.3 KiB, so the trade breaks even far below the gate and the chosen
+/// value simply keeps the smallest, most frequent results pure JSON.
 pub(crate) const CONTENT_SUMMARY_THRESHOLD_BYTES: usize = 2048;
 
 /// Bound on the summary's `keys` pointer list — payloads are structs

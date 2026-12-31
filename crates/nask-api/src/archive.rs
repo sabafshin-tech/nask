@@ -11,8 +11,8 @@
 use std::path::Path;
 
 use nask_core::archive::{
-    ArchiveInspectReport, ArchiveLineKind, ArchiveLogStats, ArchiveVerifyReport, ArchivedRecordRow,
-    HydrateReport,
+    ArchiveInspectReport, ArchiveLineKind, ArchiveLogStats, ArchiveObservability,
+    ArchiveVerifyReport, ArchivedRecordRow, HydrateReport,
 };
 use nask_core::graph::vault_relative_path;
 use nask_core::vault::Vault;
@@ -89,14 +89,22 @@ pub struct ArchiveListRow {
     pub id: String,
     /// The record title.
     pub title: String,
-    /// The record's stored status.
+    /// The record's stored status, as stored at archive time (never
+    /// changed by hydration). A closed-log row arrives with the status
+    /// the record held when it was archived: `closed` arrived by a close;
+    /// any other stored status in a closed log is residue — archived under
+    /// a status outside the current archive statuses, cleared by
+    /// `vault archive hydrate` followed by a status transition. A
+    /// trash-log row arrived by deletion and carries the status the issue
+    /// held at deletion; recover it with `vault restore`.
     pub status: String,
     /// The record's project, when it has one; omitted when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     /// The effective `updated_at` (the fold's).
     pub updated_at: String,
-    /// The carrying closed log, vault-relative.
+    /// The carrying archive log, vault-relative (a closed log or
+    /// `trash.jsonl`).
     pub log: String,
     /// Snapshot lines for the id in the carrying log (including
     /// superseded ones); omitted when zero.
@@ -194,22 +202,150 @@ impl ArchiveLogStatsResult {
     }
 }
 
+/// One stored-status bucket of archived records.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct ArchiveStatusCount {
+    /// The record's stored status.
+    pub status: String,
+    /// Number of effective archived records carrying the status.
+    pub records: usize,
+}
+
+/// One sealed segment's size against the rotation bound.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct ArchiveSegmentInfo {
+    /// The segment path, vault-relative.
+    pub path: String,
+    /// The segment's byte size.
+    pub bytes: u64,
+    /// Whether the segment exceeds the archive's rotation bound.
+    pub over_bound: bool,
+}
+
+/// One closed log's size and bound state.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct ArchiveLogInfo {
+    /// The log's current append target, vault-relative.
+    pub current: String,
+    /// Bytes in the current file (`0` when absent).
+    pub current_bytes: u64,
+    /// Total bytes across the current file and its sealed segments.
+    pub bytes: u64,
+    /// Sealed segments, in fold order.
+    pub segments: Vec<ArchiveSegmentInfo>,
+    /// Whether any file of the log exceeds the rotation bound.
+    pub over_bound: bool,
+    /// Records in this log whose stored status is outside
+    /// `archive.archive_statuses`.
+    pub residue: usize,
+}
+
+/// The closed archive's size-and-bound block: markdown issue count,
+/// archived records by stored status, per-log and per-segment sizes
+/// against the rotation bound, rotation state, seal count, and residue.
+/// Trash logs are outside the block — the bound and residue describe the
+/// closed archive only.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct ArchiveInfo {
+    /// Markdown issue files under the issues tree (the live working set).
+    pub markdown_issues: usize,
+    /// Effective archived records across the closed logs (trash records
+    /// are not counted).
+    pub records: usize,
+    /// Effective closed-archive records by stored status, sorted by
+    /// status.
+    pub records_by_status: Vec<ArchiveStatusCount>,
+    /// The rotation bound in bytes (`archive.segment.max_bytes`); `0`
+    /// means rotation is disabled.
+    pub bound_bytes: u64,
+    /// Whether rotation is enabled (`bound_bytes > 0`).
+    pub rotation_enabled: bool,
+    /// Sealed segment files across every closed log.
+    pub seal_count: usize,
+    /// Closed-archive records whose stored status is outside
+    /// `archive.archive_statuses`.
+    pub residue_count: usize,
+    /// The stored statuses the residue records carry, sorted; omitted
+    /// when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub residue_statuses: Vec<String>,
+    /// One row per closed log, in discovery order.
+    pub logs: Vec<ArchiveLogInfo>,
+}
+
+impl ArchiveInfo {
+    /// Map the core observability block to the wire shape.
+    #[must_use]
+    pub fn from_observability(vault: &Vault, observability: &ArchiveObservability) -> Self {
+        Self {
+            markdown_issues: observability.markdown_issues,
+            records: observability.records,
+            records_by_status: observability
+                .records_by_status
+                .iter()
+                .map(|(status, records)| ArchiveStatusCount {
+                    status: status.to_string(),
+                    records: *records,
+                })
+                .collect(),
+            bound_bytes: observability.bound_bytes,
+            rotation_enabled: observability.rotation_enabled,
+            seal_count: observability.seal_count,
+            residue_count: observability.residue_count,
+            residue_statuses: observability
+                .residue_statuses
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            logs: observability
+                .logs
+                .iter()
+                .map(|log| ArchiveLogInfo {
+                    current: vault_relative_path(vault, &log.current),
+                    current_bytes: log.current_bytes,
+                    bytes: log.bytes,
+                    over_bound: log.over_bound,
+                    residue: log.residue,
+                    segments: log
+                        .segments
+                        .iter()
+                        .map(|segment| ArchiveSegmentInfo {
+                            path: vault_relative_path(vault, &segment.path),
+                            bytes: segment.bytes,
+                            over_bound: segment.over_bound,
+                        })
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+}
+
 /// Result of `vault archive list --summary`.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct ArchiveSummaryResult {
-    /// One row per log.
+    /// One row per archive file in the selected scope.
     pub logs: Vec<ArchiveLogStatsResult>,
+    /// The closed archive's size-and-bound block: per-status counts,
+    /// per-log and per-segment sizes against the bound, rotation state,
+    /// seal count, and residue.
+    pub archive: ArchiveInfo,
 }
 
 impl ArchiveSummaryResult {
-    /// Map core stats rows to the wire shape.
+    /// Map core stats rows and the observability block to the wire shape.
     #[must_use]
-    pub fn from_stats(vault: &Vault, stats: &[ArchiveLogStats]) -> Self {
+    pub fn from_report(
+        vault: &Vault,
+        stats: &[ArchiveLogStats],
+        observability: &ArchiveObservability,
+    ) -> Self {
         Self {
             logs: stats
                 .iter()
                 .map(|row| ArchiveLogStatsResult::from_stats(vault, row))
                 .collect(),
+            archive: ArchiveInfo::from_observability(vault, observability),
         }
     }
 }
