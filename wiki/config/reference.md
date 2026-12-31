@@ -26,8 +26,14 @@ change.
 | `archive.format` | enum: jsonl | jsonl | set | fatal | Append-log format (only jsonl implemented) |
 | `archive.archive_statuses` | list | [closed] | file | fatal | Statuses that compact on write |
 | `archive.hydrate_statuses` | list | every status the machine can hold | file | fatal | Statuses that may materialize on edit |
-| `archive.compact_dirty_ratio` | number | unset (auto compaction off) | set | fatal | Dirty-ratio compaction trigger in (0, 1] |
+| `archive.compact_dirty_ratio` | number | unset (auto compaction off) | set | fatal | Tidy-up pass trigger in (0, 1]: gates on the log's non-canonical shape (deltas and superseded snapshots), not on reclaimable bytes |
 | `archive.segment.max_bytes` | int | 5242880 | set | fatal | Maximum bytes per closed-log file, sized so an editor and a pull-request diff still render it; a write past it seals ordered segments first, 0 disables rotation (non-zero floor 4096) |
+
+### Retired keys
+
+- `archive.protected_statuses` is retired — it existed only to shield statuses from the markdown-count cap, and eviction is withdrawn. Nothing was deleted by this upgrade, and no record is ever evicted for its size or age: the archive's on-disk size is bounded per file by archive.segment.max_bytes (default 5242880 bytes; set it to 0 to keep one unbounded log). Remove the key with nask vault doctor fix --only archive.
+- `archive.hard_limit` is retired — the markdown-count cap evicted issues from the working tree, and eviction is withdrawn. Nothing was deleted by this upgrade, and no record is ever evicted for its size or age: the archive's on-disk size is bounded per file by archive.segment.max_bytes (default 5242880 bytes; set it to 0 to keep one unbounded log). Remove the key with nask vault doctor fix --only archive.
+- `archive.retention` is retired — retention is deferred, and no configuration can delete an archived record. Nothing was deleted by this upgrade, and no record is ever evicted for its size or age: the archive's on-disk size is bounded per file by archive.segment.max_bytes (default 5242880 bytes; set it to 0 to keep one unbounded log). Records already removed by an earlier retention run are recoverable from version control: git log -p -- issues/.archive/closed.jsonl. Remove the key with nask vault doctor fix --only archive.
 
 ## conformance
 

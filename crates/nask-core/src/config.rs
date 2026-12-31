@@ -440,7 +440,7 @@ pub const REGISTRY: &[ConfigEntry] = &[
     entry("archive.format", ConfigDomain::Archive, ConfigKind::Enum(&["jsonl"]), Some("jsonl"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Append-log format (only jsonl implemented)"),
     entry("archive.archive_statuses", ConfigDomain::Archive, ConfigKind::List, Some("[closed]"), ConfigStrictness::Fatal, ConfigSetAbility::File, "Statuses that compact on write"),
     entry("archive.hydrate_statuses", ConfigDomain::Archive, ConfigKind::List, Some("every status the machine can hold"), ConfigStrictness::Fatal, ConfigSetAbility::File, "Statuses that may materialize on edit"),
-    entry("archive.compact_dirty_ratio", ConfigDomain::Archive, ConfigKind::Number, Some("unset (auto compaction off)"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Dirty-ratio compaction trigger in (0, 1]"),
+    entry("archive.compact_dirty_ratio", ConfigDomain::Archive, ConfigKind::Number, Some("unset (auto compaction off)"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Tidy-up pass trigger in (0, 1]: gates on the log's non-canonical shape (deltas and superseded snapshots), not on reclaimable bytes"),
     entry("archive.segment.max_bytes", ConfigDomain::Archive, ConfigKind::Int, Some("5242880"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Maximum bytes per closed-log file, sized so an editor and a pull-request diff still render it; a write past it seals ordered segments first, 0 disables rotation (non-zero floor 4096)"),
     // ── index / graph / gating / git links ──────────────────────────
     entry("index.auto", ConfigDomain::Index, ConfigKind::Bool, Some("true"), ConfigStrictness::Fatal, ConfigSetAbility::Set, "Auto-refresh the FTS index before searches"),
@@ -3706,6 +3706,9 @@ pub fn reference_page() -> String {
             );
         }
         out.push('\n');
+        if domain == ConfigDomain::Archive.label() {
+            render_retired_archive_keys(&mut out);
+        }
     }
     let _ = writeln!(
         out,
@@ -3713,6 +3716,22 @@ pub fn reference_page() -> String {
         ENV_SHADOWS.join("` / `")
     );
     out
+}
+
+/// Render the retired `archive:` keys beneath the live archive table: each
+/// key is listed with the route text the config loader refuses it with.
+fn render_retired_archive_keys(out: &mut String) {
+    use std::fmt::Write as _;
+    out.push_str("### Retired keys\n\n");
+    for retired in crate::archive::RETIRED_ARCHIVE_KEYS {
+        let path = format!("archive.{}", retired.key);
+        let message = crate::archive::retired_key_message(retired);
+        let rendered = message
+            .strip_prefix(&path)
+            .map_or_else(|| message.clone(), |rest| format!("`{path}`{rest}"));
+        let _ = writeln!(out, "- {rendered}");
+    }
+    out.push('\n');
 }
 
 #[cfg(test)]
