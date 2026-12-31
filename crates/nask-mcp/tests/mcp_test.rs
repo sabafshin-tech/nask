@@ -12911,6 +12911,7 @@ async fn completions_serve_live_prompt_arguments() -> anyhow::Result<()> {
     let vault = Vault::init(&root, "TEST")?;
     let first_issue = nask_core::issue::create_issue(&vault, "Fix the sync gap", None)?;
     let second_issue = nask_core::issue::create_issue(&vault, "Ship the completion table", None)?;
+    let archived_issue = nask_core::issue::create_issue(&vault, "Retire the old record", None)?;
     let created_doc = doc::create_doc(&vault, "doc", "Alpha Note", None)?;
     let doc_path = nask_core::graph::vault_relative_path(&vault, &created_doc.path);
     let doc_id = created_doc
@@ -12920,6 +12921,7 @@ async fn completions_serve_live_prompt_arguments() -> anyhow::Result<()> {
     // A plain Markdown file under docs is not a live nask doc.
     fs::write(vault.docs_dir().join("plain.md"), "# Plain\n\nbody\n")?;
     let (server_handle, client) = spawn_server(vault.clone()).await;
+    close_and_archive_issue(&client, &archived_issue.id).await?;
 
     // 1) Known issue-id arguments complete with the live issue ids.
     let mut issue_ids = vec![first_issue.id.clone(), second_issue.id.clone()];
@@ -12934,8 +12936,9 @@ async fn completions_serve_live_prompt_arguments() -> anyhow::Result<()> {
         assert_eq!(completion.has_more, Some(false), "{prompt}: {completion:?}");
     }
 
-    // 2) Record-reference arguments offer the live issue ids and doc
-    // references (path and frontmatter id).
+    // 2) The link-record arguments offer the live record references
+    // (issue ids and doc references) beside the closed-archive issue
+    // ids; repair_vault.path stays live-only.
     let mut record_references = vec![
         first_issue.id.clone(),
         second_issue.id.clone(),
@@ -12943,20 +12946,31 @@ async fn completions_serve_live_prompt_arguments() -> anyhow::Result<()> {
         doc_id.clone(),
     ];
     record_references.sort();
-    for (prompt, argument) in [
-        ("link_records", "source"),
-        ("link_records", "target"),
-        ("repair_vault", "path"),
-    ] {
+    let mut link_record_references = record_references.clone();
+    link_record_references.push(archived_issue.id.clone());
+    link_record_references.sort();
+    for (prompt, argument) in [("link_records", "source"), ("link_records", "target")] {
         let completion = client
             .peer()
             .complete_prompt_argument(prompt, argument, "", None)
             .await?;
         assert_eq!(
-            completion.values, record_references,
+            completion.values, link_record_references,
             "{prompt}.{argument}: {completion:?}"
         );
     }
+    let repair_path = client
+        .peer()
+        .complete_prompt_argument("repair_vault", "path", "", None)
+        .await?;
+    assert_eq!(
+        repair_path.values, record_references,
+        "repair_vault.path: {repair_path:?}"
+    );
+    assert!(
+        !repair_path.values.contains(&archived_issue.id),
+        "repair_vault.path must stay live-only: {repair_path:?}"
+    );
 
     // 3) The type arguments complete from the live vault vocabularies.
     let mut expected_issue_types = vault.type_machine()?.valid_types();
@@ -12996,6 +13010,23 @@ async fn completions_serve_live_prompt_arguments() -> anyhow::Result<()> {
         filtered_doc.values,
         vec![doc_path.clone()],
         "{filtered_doc:?}"
+    );
+    let filtered_archived = client
+        .peer()
+        .complete_prompt_argument("link_records", "source", &archived_issue.id, None)
+        .await?;
+    assert_eq!(
+        filtered_archived.values,
+        vec![archived_issue.id.clone()],
+        "{filtered_archived:?}"
+    );
+    let archived_not_repairable = client
+        .peer()
+        .complete_prompt_argument("repair_vault", "path", &archived_issue.id, None)
+        .await?;
+    assert!(
+        archived_not_repairable.values.is_empty(),
+        "{archived_not_repairable:?}"
     );
     let no_match = client
         .peer()
@@ -13309,6 +13340,15 @@ async fn completions_cap_prompt_argument_values_at_100() -> anyhow::Result<()> {
     assert_eq!(capped.values, expected, "{capped:?}");
     assert_eq!(capped.total, Some(105), "{capped:?}");
     assert_eq!(capped.has_more, Some(true), "{capped:?}");
+
+    // The archived-inclusive link-record source keeps the same cap.
+    let capped_links = client
+        .peer()
+        .complete_prompt_argument("link_records", "source", "", None)
+        .await?;
+    assert_eq!(capped_links.values, expected, "{capped_links:?}");
+    assert_eq!(capped_links.total, Some(105), "{capped_links:?}");
+    assert_eq!(capped_links.has_more, Some(true), "{capped_links:?}");
 
     // A prefix that selects one id stays unpaginated.
     let single = client
