@@ -138,9 +138,9 @@ bounds each closed-log file (default 5 MiB; `0` disables rotation): a
 write that would pass the bound seals whole lines out of the current
 file into new segments and replaces the current file — a seal never
 rewrites an existing segment — while a compaction may drop superseded
-lines from any file of the log. Nothing is evicted and no record
-expires: the bound limits each file's size, never the archive's
-contents. `vault info` reports the closed archive's block — markdown issue
+lines from any file of the log. Nothing is deleted for its size or age
+and no record expires: the bound limits each file's size, never the
+archive's contents. `vault info` reports the closed archive's block — markdown issue
 count, archived records by stored status, per-log bytes, per-segment
 bytes against the bound, rotation state, seal count, and residue — and
 `vault archive list --summary` reports per-file statistics alongside
@@ -153,18 +153,17 @@ status in a closed log is residue — a record archived under a status
 outside the current `archive.archive_statuses` and kept as stored;
 `vault archive hydrate <id>` materialises it back to markdown so a
 status transition can follow. Beside `vault archive hydrate`, the
-second recovery path is version control: a record an earlier retention
+second recovery path is version control: a record an earlier archive
 run deleted is recovered with `git log -p -- issues/.archive/closed.jsonl`.
 A trash-log row arrived by deletion and carries the status the issue
 held at deletion; recover it with `vault restore <id>`.
 
-Three `archive:` keys are retired and refused at config load:
-`archive.protected_statuses`, `archive.hard_limit`, and
-`archive.retention` (with its `max_lines` and `max_age_days`
-children). Each is replaced by `archive.segment.max_bytes` — default
-5242880 bytes, and `0` keeps one unbounded log. Nothing was deleted by
-the upgrade; the repair is `nask vault doctor fix --only archive`,
-which removes the retired keys from `nask.yaml`.
+Three `archive` keys are retired and refused at config load, child keys
+included; the configuration reference (`nask://config/reference`) lists
+them under Retired keys. They are replaced by `archive.segment.max_bytes`
+— default 5242880 bytes, and `0` keeps one unbounded log. Nothing was
+deleted by the upgrade; the repair is `nask vault doctor fix --only
+archive`, which removes the retired keys from `nask.yaml`.
 
 ## Live data and tuning
 
