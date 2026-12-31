@@ -3396,6 +3396,173 @@ fn a_delta_append_crossing_the_bound_seals_and_preserves_the_effective_record() 
     fs::remove_dir_all(&vault.root).ok();
 }
 
+#[test]
+fn archived_reverse_order_multi_label_removal_appends_one_labels_delta() {
+    let vault = temp_vault("archived-label-remove-order");
+    let mut issue =
+        nask_core::issue::create_issue(&vault, "Remove order", Some("body text")).unwrap();
+    issue.add_label("m1", "2026-08-04T10:00:00Z").unwrap();
+    issue.add_label("m2", "2026-08-04T10:00:00Z").unwrap();
+    issue.close("done", "2026-08-04T10:00:00Z", false).unwrap();
+    nask_core::issue::write_issue(&vault, &issue).unwrap();
+
+    let token = archived_version(&vault, &issue.id);
+    let mut edited = nask_core::issue::read_issue(&vault, &issue.id).unwrap();
+    let now = "2026-08-05T01:00:00Z";
+    edited.remove_label("m2", now).unwrap();
+    edited.remove_label("m1", now).unwrap();
+    nask_core::issue::write_issue_checked(&vault, &edited, &token).unwrap();
+
+    let text = archive_text(&vault, "closed.jsonl");
+    assert_eq!(text.lines().count(), 2, "one labels delta appended: {text}");
+    let line = text.lines().nth(1).unwrap();
+    assert!(
+        line.contains(r#""kind":"delta""#) && line.contains(r#""action":"labels""#),
+        "the reverse-order removal appends a labels delta: {line}"
+    );
+    assert!(
+        line.contains(r#""remove":["m2","m1"]"#),
+        "the removal order follows the caller's history order: {line}"
+    );
+    let folded = archive::read_archived(&vault, &issue.id).unwrap().unwrap();
+    assert_eq!(folded, edited, "the delta folds to the mutated record");
+    assert_eq!(folded.labels, Vec::<String>::new());
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+/// Labels that share a long prefix so the fold and diff membership compares
+/// are not short-circuited by an early byte difference.
+fn long_labels(prefix: &str, count: usize) -> Vec<String> {
+    let stem = "x".repeat(40);
+    (0..count)
+        .map(|index| format!("{stem}{prefix}-{index:05}"))
+        .collect()
+}
+
+#[test]
+fn large_labels_delta_folds_in_linear_time() {
+    let vault = temp_vault("delta-labels-scale");
+    let base = create_and_close(&vault, "Label scale", "done");
+    let count = 50_000;
+    let labels = long_labels("label", count);
+    let lines = vec![
+        archive::archive_line(&base).unwrap(),
+        delta_fn(
+            &archive::DeltaAction::Labels {
+                add: labels.clone(),
+                remove: Vec::new(),
+            },
+            &base.id,
+            "2026-08-05T01:00:00Z",
+        ),
+        delta_fn(
+            &archive::DeltaAction::Labels {
+                add: Vec::new(),
+                remove: labels,
+            },
+            &base.id,
+            "2026-08-05T02:00:00Z",
+        ),
+    ];
+    write_archive_lines(&vault, "closed.jsonl", &lines);
+
+    let started = std::time::Instant::now();
+    let folded = archive::read_archived(&vault, &base.id).unwrap().unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(folded.labels, Vec::<String>::new());
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "folding 2x{count} labels must stay linear, took {elapsed:?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn large_labels_diff_emits_one_delta_in_linear_time() {
+    let vault = temp_vault("delta-labels-diff-scale");
+    let count = 20_000;
+    let at = "2026-08-05T03:00:00Z";
+    let old_labels = long_labels("old", count);
+    let new_labels = long_labels("new", count);
+
+    let mut base =
+        nask_core::issue::create_issue(&vault, "Label diff scale", Some("body text")).unwrap();
+    base.labels = old_labels.clone();
+    base.close("done", "2026-08-04T10:00:00Z", false).unwrap();
+    nask_core::issue::write_issue(&vault, &base).unwrap();
+
+    let mut after = base.clone();
+    after.labels = new_labels.clone();
+    after.updated_at = at.to_string();
+    for label in &new_labels {
+        after.history.push(format!("{at} label: +{label}"));
+    }
+    for label in &old_labels {
+        after.history.push(format!("{at} label: -{label}"));
+    }
+
+    let started = std::time::Instant::now();
+    archive::write_archived(&vault, &after).unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "deriving a 2x{count}-label delta must stay linear, took {elapsed:?}"
+    );
+    let text = archive_text(&vault, "closed.jsonl");
+    assert_eq!(text.lines().count(), 2, "one labels delta appended");
+    let line = text.lines().nth(1).unwrap();
+    assert!(
+        line.contains(r#""kind":"delta""#) && line.contains(r#""action":"labels""#),
+        "the large diff emits one labels delta: {line:.200}"
+    );
+    let folded = archive::read_archived(&vault, &base.id).unwrap().unwrap();
+    assert_eq!(folded, after, "the derived delta folds to the new record");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archive_id_lookup_reads_hand_written_escaped_and_reordered_ids() {
+    let vault = temp_vault("archive-id-prefilter");
+    let first = nask_core::issue::create_issue(&vault, "Reordered id line", Some("body")).unwrap();
+    let second = nask_core::issue::create_issue(&vault, "Escaped id line", Some("body")).unwrap();
+
+    let canonical_first = archive::archive_line(&first).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&canonical_first).unwrap();
+    let object = value.as_object().unwrap();
+    let mut reversed = serde_json::Map::new();
+    for key in object.keys().rev() {
+        reversed.insert(key.clone(), object[key].clone());
+    }
+    let reordered = serde_json::to_string(&serde_json::Value::Object(reversed)).unwrap();
+    assert!(
+        !reordered.starts_with(r#"{"kind":"snapshot","id":"#),
+        "reordering the keys moves the id out of the leading position: {reordered}"
+    );
+
+    let canonical_second = archive::archive_line(&second).unwrap();
+    let escaped_id = format!(
+        "\\u{:04x}{}",
+        u32::from(second.id.as_bytes()[0]),
+        &second.id[1..]
+    );
+    let escaped = canonical_second.replacen(
+        &format!(r#""id":"{}""#, second.id),
+        &format!(r#""id":"{escaped_id}""#),
+        1,
+    );
+    assert_ne!(escaped, canonical_second, "the id is escaped in the line");
+
+    fs::create_dir_all(vault.issues_dir().join(".archive")).unwrap();
+    write_archive_lines(&vault, "closed.jsonl", &[reordered, escaped]);
+    let read_first = archive::read_archived(&vault, &first.id).unwrap().unwrap();
+    assert_eq!(read_first.id, first.id);
+    assert_eq!(read_first.title, first.title);
+    let read_second = archive::read_archived(&vault, &second.id).unwrap().unwrap();
+    assert_eq!(read_second.id, second.id);
+    assert_eq!(read_second.title, second.title);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
 // ---------------------------------------------------------------------------
 // Folding a 100k-line archive must stay bounded: the delta vocabulary adds
 // only a small fold branch to the same linear pass as the all-snapshot

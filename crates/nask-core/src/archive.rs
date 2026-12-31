@@ -124,6 +124,7 @@
 //! and a corrupt pre-existing line is rejected loudly instead of being
 //! silently dropped (the rewritten log is valid JSONL by construction).
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fmt::Write as _;
 use std::fs;
@@ -922,17 +923,23 @@ impl DeltaAction {
     fn apply_field(&self, at: &str, issue: &mut Issue) {
         match self {
             Self::Labels { add, remove } => {
-                for label in add {
-                    if !issue.labels.iter().any(|existing| existing == label) {
-                        issue.labels.push(label.clone());
-                        issue.record_change(at, &format!("label: +{label}"));
+                let mut additions: Vec<&str> = Vec::new();
+                {
+                    let existing: HashSet<&str> = issue.labels.iter().map(String::as_str).collect();
+                    let mut seen: HashSet<&str> = HashSet::new();
+                    for label in add {
+                        let name = label.as_str();
+                        if !existing.contains(name) && seen.insert(name) {
+                            additions.push(name);
+                        }
                     }
                 }
-                for label in remove {
-                    if let Some(position) =
-                        issue.labels.iter().position(|existing| existing == label)
-                    {
-                        issue.labels.remove(position);
+                for label in additions {
+                    issue.labels.push(label.to_string());
+                    issue.record_change(at, &format!("label: +{label}"));
+                }
+                if !remove.is_empty() && !issue.labels.is_empty() {
+                    for label in remove_labels(&mut issue.labels, remove) {
                         issue.record_change(at, &format!("label: -{label}"));
                     }
                 }
@@ -976,8 +983,9 @@ impl DeltaAction {
                 // `Issue::set_status` refuses leaving `closed` and treats a
                 // same-status set as a no-op; the arm mirrors both without
                 // the error return a fold reader would discard.
-                if issue.status == IssueStatus::Closed && *status != IssueStatus::Closed {
-                } else if *status != issue.status {
+                if (issue.status != IssueStatus::Closed || *status == IssueStatus::Closed)
+                    && *status != issue.status
+                {
                     let old = issue.status;
                     issue.status = *status;
                     issue.record_change(at, &format!("status: {old} -> {status}"));
@@ -989,6 +997,37 @@ impl DeltaAction {
             | Self::HistoryAppend { .. } => {}
         }
     }
+}
+
+/// Remove one occurrence per named label from `labels`, preserving the
+/// surviving order, and return the labels actually removed in the order
+/// `remove` names them (the order [`Issue::remove_label`] records).
+fn remove_labels<'a>(labels: &mut Vec<String>, remove: &'a [String]) -> Vec<&'a str> {
+    let (dropped, removed) = {
+        let mut positions: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (index, label) in labels.iter().enumerate().rev() {
+            positions.entry(label.as_str()).or_default().push(index);
+        }
+        let mut dropped = vec![false; labels.len()];
+        let mut removed: Vec<&str> = Vec::new();
+        for label in remove {
+            if let Some(slots) = positions.get_mut(label.as_str())
+                && let Some(position) = slots.pop()
+            {
+                dropped[position] = true;
+                removed.push(label.as_str());
+            }
+        }
+        (dropped, removed)
+    };
+    if !removed.is_empty() {
+        *labels = std::mem::take(labels)
+            .into_iter()
+            .zip(dropped)
+            .filter_map(|(label, dropped)| (!dropped).then_some(label))
+            .collect();
+    }
+    removed
 }
 
 /// One delta line in the append log: the `kind` discriminator, the
@@ -1457,55 +1496,52 @@ fn delta_actions_between(before: &Issue, after: &Issue) -> Option<Vec<DeltaActio
         });
     }
     if before.labels != after.labels {
+        let before_set: HashSet<&str> = before.labels.iter().map(String::as_str).collect();
+        let after_set: HashSet<&str> = after.labels.iter().map(String::as_str).collect();
         let add = after
             .labels
             .iter()
-            .filter(|label| !before.labels.contains(label))
+            .filter(|label| !before_set.contains(label.as_str()))
             .cloned()
             .collect();
-        let remove = before
-            .labels
-            .iter()
-            .filter(|label| !after.labels.contains(label))
-            .cloned()
-            .collect();
+        let remove = ordered_label_removals(before, after, &after_set);
         actions.push(DeltaAction::Labels { add, remove });
     }
-    for target in after
-        .related_issues
-        .iter()
-        .filter(|id| !before.related_issues.contains(id))
-    {
-        actions.push(DeltaAction::RelatedAdd {
-            target: target.clone(),
-        });
+    if before.related_issues != after.related_issues {
+        let before_set: HashSet<&str> = before.related_issues.iter().map(String::as_str).collect();
+        let after_set: HashSet<&str> = after.related_issues.iter().map(String::as_str).collect();
+        for target in &after.related_issues {
+            if !before_set.contains(target.as_str()) {
+                actions.push(DeltaAction::RelatedAdd {
+                    target: target.clone(),
+                });
+            }
+        }
+        for target in &before.related_issues {
+            if !after_set.contains(target.as_str()) {
+                actions.push(DeltaAction::RelatedRemove {
+                    target: target.clone(),
+                });
+            }
+        }
     }
-    for target in before
-        .related_issues
-        .iter()
-        .filter(|id| !after.related_issues.contains(id))
-    {
-        actions.push(DeltaAction::RelatedRemove {
-            target: target.clone(),
-        });
-    }
-    for target in after
-        .supersedes
-        .iter()
-        .filter(|id| !before.supersedes.contains(id))
-    {
-        actions.push(DeltaAction::SupersedesAdd {
-            target: target.clone(),
-        });
-    }
-    for target in before
-        .supersedes
-        .iter()
-        .filter(|id| !after.supersedes.contains(id))
-    {
-        actions.push(DeltaAction::SupersedesRemove {
-            target: target.clone(),
-        });
+    if before.supersedes != after.supersedes {
+        let before_set: HashSet<&str> = before.supersedes.iter().map(String::as_str).collect();
+        let after_set: HashSet<&str> = after.supersedes.iter().map(String::as_str).collect();
+        for target in &after.supersedes {
+            if !before_set.contains(target.as_str()) {
+                actions.push(DeltaAction::SupersedesAdd {
+                    target: target.clone(),
+                });
+            }
+        }
+        for target in &before.supersedes {
+            if !after_set.contains(target.as_str()) {
+                actions.push(DeltaAction::SupersedesRemove {
+                    target: target.clone(),
+                });
+            }
+        }
     }
     let mut replayed = before.clone();
     replay_actions(&mut replayed, at, &actions).ok()?;
@@ -1531,6 +1567,49 @@ fn delta_actions_between(before: &Issue, after: &Issue) -> Option<Vec<DeltaActio
         }
     }
     Some(actions)
+}
+
+/// The labels `after` drops from `before`, ordered as the write path
+/// removed them: the `label: -<name>` history entries appended at
+/// `after.updated_at` name the order, and labels the history does not carry
+/// keep the stored list order. A history entry the record does not hold
+/// leaves the remaining labels in stored order, so the exact-replay gate
+/// still decides whether the derived delta is emitted.
+fn ordered_label_removals(before: &Issue, after: &Issue, after_set: &HashSet<&str>) -> Vec<String> {
+    let stored: Vec<&str> = before
+        .labels
+        .iter()
+        .filter(|label| !after_set.contains(label.as_str()))
+        .map(String::as_str)
+        .collect();
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for label in &stored {
+        *counts.entry(*label).or_insert(0) += 1;
+    }
+    let mut ordered: Vec<String> = Vec::with_capacity(stored.len());
+    if after.history.starts_with(&before.history) {
+        let prefix = format!("{} label: -", after.updated_at);
+        for entry in &after.history[before.history.len()..] {
+            let Some(label) = entry.strip_prefix(&prefix) else {
+                continue;
+            };
+            if let Some(count) = counts.get_mut(label)
+                && *count > 0
+            {
+                *count -= 1;
+                ordered.push(label.to_string());
+            }
+        }
+    }
+    for label in stored {
+        if let Some(count) = counts.get_mut(label)
+            && *count > 0
+        {
+            *count -= 1;
+            ordered.push(label.to_string());
+        }
+    }
+    ordered
 }
 
 /// The record lines a record-level write appends to `path` for `after`:
@@ -2341,6 +2420,33 @@ pub fn trash_effective_records(vault: &Vault) -> Result<Vec<Issue>, IssueError> 
     Ok(all)
 }
 
+/// Cheap prefilter for a single-id fold: whether `line` can be a record
+/// whose `id` is `id`. Every writer leads a line with the id as a plain
+/// JSON string (`{"kind":"snapshot","id":"…"`, `{"kind":"delta","id":"…"`;
+/// legacy v2 snapshots start `{"id":"…"`), so a different leading id
+/// cannot carry `id` and skips the full parse. Any other shape —
+/// whitespace, reordered keys, an escaped id — returns `true` so the
+/// parser decides.
+fn line_may_carry_id(line: &str, id: &str) -> bool {
+    const PREFIXES: [&str; 3] = [
+        r#"{"kind":"snapshot","id":""#,
+        r#"{"kind":"delta","id":""#,
+        r#"{"id":""#,
+    ];
+    for prefix in PREFIXES {
+        let Some(rest) = line.strip_prefix(prefix) else {
+            continue;
+        };
+        let value_len = id.len();
+        let closes_here = rest.as_bytes().get(value_len) == Some(&b'"');
+        return match rest.get(..value_len) {
+            Some(value) if closes_here && !value.contains('\\') => value == id,
+            _ => true,
+        };
+    }
+    true
+}
+
 /// The last parseable record for `id` in `path`, if any. The fold: the
 /// most recent snapshot for the id with every delta after it applied in
 /// line order. Orphan deltas (before any snapshot for the id) and
@@ -2353,7 +2459,7 @@ fn last_record_for(path: &Path, id: &str) -> Result<Option<Issue>, IssueError> {
     let text = fs::read_to_string(path)?;
     let mut state: Option<Issue> = None;
     for (idx, line) in text.lines().enumerate() {
-        if line.trim().is_empty() {
+        if line.trim().is_empty() || !line_may_carry_id(line, id) {
             continue;
         }
         if let Ok(record) = parse_archive_record(&path.display().to_string(), idx + 1, line) {
@@ -2509,6 +2615,9 @@ fn last_record_in_log(log: &ClosedLog, id: &str) -> Result<Option<Issue>, IssueE
     stable_fold(log, |view| {
         let mut state: Option<Issue> = None;
         walk_log_lines(view, |path, line_no, line| {
+            if !line_may_carry_id(line, id) {
+                return;
+            }
             if let Ok(record) = parse_archive_record(&path.display().to_string(), line_no, line) {
                 match record {
                     ParsedRecord::Snapshot(parsed) if parsed.id == id => {
@@ -4095,8 +4204,10 @@ pub struct ArchiveRecordLine {
     pub kind: ArchiveLineKind,
     /// Delta timestamp (None for snapshots).
     pub at: Option<String>,
-    /// Delta action name (`comment_add`, `subtask_set`, `history_append`;
-    /// None for snapshots).
+    /// The [`DeltaAction`] wire name (`comment_add`, `comment_update`,
+    /// `subtask_set`, `history_append`, `labels`, `priority`,
+    /// `related_add`, `related_remove`, `supersedes_add`,
+    /// `supersedes_remove`, `status_event`; None for snapshots).
     pub action: Option<String>,
     /// Whether the stored `content_hash` matches the reconstructed
     /// canonical line; `None` when the line carries no marker (v2).
