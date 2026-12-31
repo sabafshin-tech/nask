@@ -2149,6 +2149,68 @@ fn archived_batch_metadata_reappends_in_place_without_materializing_or_deadlock(
 }
 
 #[test]
+fn archived_batch_history_only_record_edit_appends_a_history_delta() {
+    // A record-level batch edit whose only net effect is the batch audit
+    // entry (the trailing space is trimmed by the parser, so the body is
+    // unchanged) appends a history delta instead of a snapshot, and the
+    // folded record equals the snapshot-path record.
+    let vault = temp_vault("archived-batch-delta");
+    let closed = create_and_close(&vault, "Batch delta probe", "closed");
+    let record = archived_record(&vault, &closed.id);
+    let markdown = nask_core::issue::render_issue(&record);
+    let target = archived_target(&vault, &closed.id);
+    let snapshot = Snapshot::from_text(target, &markdown).expect("archive snapshot");
+    let body_line = markdown
+        .lines()
+        .position(|line| line == "body text")
+        .map(|index| index + 1)
+        .expect("body line");
+
+    let result = apply_batch_to_target(
+        &vault,
+        &snapshot,
+        &batch(
+            &snapshot,
+            vec![EditOperation::update(
+                EditTarget::Lines {
+                    start: body_line,
+                    end: body_line,
+                },
+                "body text ",
+            )],
+        ),
+    )
+    .expect("archived record edit");
+    assert!(
+        markdown_issue_files(&vault).is_empty(),
+        "a record-level edit must not materialize a file"
+    );
+    let text = fs::read_to_string(vault.issues_dir().join(".archive/closed.jsonl")).unwrap();
+    assert_eq!(text.lines().count(), 2, "one delta line appended: {text}");
+    let line = text.lines().nth(1).unwrap();
+    assert!(
+        line.contains(r#""kind":"delta""#) && line.contains(r#""action":"history_append""#),
+        "a history-only record edit emits a history_append delta: {line}"
+    );
+    let after = archived_record(&vault, &closed.id);
+    assert_eq!(after.body, "body text");
+    assert!(
+        after
+            .history
+            .iter()
+            .any(|entry| entry.contains("batch edit")),
+        "the folded record carries the batch audit entry: {:?}",
+        after.history
+    );
+    assert_eq!(
+        result.version,
+        nask_core::edit_batch::version_for(&nask_core::issue::render_issue(&after)),
+        "the payload version binds to the persisted record"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
 fn archived_batch_body_edit_preserves_the_stored_slug() {
     // The hydrate-on-edit path re-parses the RENDERED
     // markdown under the archive JSONL path as identity, so the

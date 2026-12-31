@@ -4017,8 +4017,9 @@ fn register_refusal(reference: &str, ops: &[ElementOp]) -> Option<Vec<OpVerdict>
 ///   render owns it) and record `comment added: <id>` themselves;
 /// - supersedes ops delegate to the links seam and run alone;
 /// - live issues persist through `write_issue_checked`; archived
-///   issues append the corrected record via `archive::write_archived`
-///   (no markdown round-trip — the retired comment seam's mechanics).
+///   issues append the corrected record's delta or snapshot lines under
+///   the locked per-archive-path flock (no markdown round-trip — the
+///   retired comment seam's mechanics).
 #[expect(
     clippy::too_many_lines,
     reason = "one readable pipeline: gates -> body/comment chain -> delegated supersedes -> persist"
@@ -4645,12 +4646,15 @@ fn edit_elements_issue(
             crate::archive::append_archive_line_impl(vault, &guard.path, &lines)
                 .map(|_report| ())?;
         } else {
-            crate::archive::append_archive_line_impl(
-                vault,
-                &guard.path,
-                &[crate::archive::archive_line(&issue)?],
-            )
-            .map(|_report| ())?;
+            // A body edit re-snapshots (RO-1); any change the delta
+            // vocabulary can express folds back to the same record as a
+            // delta line.
+            let lines =
+                crate::archive::emitted_record_lines(&guard.path, guard.record.as_ref(), &issue)?;
+            if !lines.is_empty() {
+                crate::archive::append_archive_line_impl(vault, &guard.path, &lines)
+                    .map(|_report| ())?;
+            }
         }
         guard.path.clone()
     } else {

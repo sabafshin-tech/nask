@@ -10081,3 +10081,80 @@ fn the_read_seam_refuses_exactly_the_root_qualified_storage_set() {
     }
     fs::remove_dir_all(&vault.root).ok();
 }
+
+#[test]
+fn archived_supersedes_element_op_appends_a_delta_while_related_re_snapshots() {
+    use nask_core::element_ops::{RelatedAddOp, SupersedesAddOp};
+
+    let vault = temp_vault("unified-archived-delta");
+    let issue = create_issue(&vault, "Archived delta base");
+    let target = create_issue(&vault, "Archived delta supersedes target");
+    let related = create_issue(&vault, "Archived delta related target");
+    let archived = archive_an_issue(&vault, &issue.id);
+
+    let version = read_doc_version(&vault, &archived);
+    let out = unified::edit_elements(
+        &vault,
+        &archived,
+        &version,
+        &[ElementOp::SupersedesAdd(SupersedesAddOp {
+            target: target.id.clone(),
+        })],
+        false,
+        false,
+    )
+    .expect("archived supersedes_add");
+    assert!(out.result.changed);
+    let log = fs::read_to_string(vault.issues_dir().join(".archive/closed.jsonl")).unwrap();
+    assert_eq!(log.lines().count(), 2, "one delta line appended: {log}");
+    let line = log.lines().nth(1).unwrap();
+    assert!(
+        line.contains(r#""kind":"delta""#) && line.contains(r#""action":"supersedes_add""#),
+        "the archived supersedes seam appends a delta: {line}"
+    );
+    let record = nask_core::archive::read_archived(&vault, &archived)
+        .unwrap()
+        .expect("archived record");
+    assert!(
+        record.supersedes.contains(&target.id),
+        "{:?}",
+        record.supersedes
+    );
+
+    let version = read_doc_version(&vault, &archived);
+    let out = unified::edit_elements(
+        &vault,
+        &archived,
+        &version,
+        &[ElementOp::RelatedAdd(RelatedAddOp {
+            issue: Some(related.id.clone()),
+            doc: None,
+            uri: None,
+            label: None,
+        })],
+        false,
+        false,
+    )
+    .expect("archived related_add");
+    assert!(out.result.changed);
+    let log = fs::read_to_string(vault.issues_dir().join(".archive/closed.jsonl")).unwrap();
+    assert_eq!(
+        log.lines().count(),
+        3,
+        "a ## Related body edit stays on the snapshot path: {log}"
+    );
+    let line = log.lines().nth(2).unwrap();
+    assert!(
+        line.contains(r#""kind":"snapshot""#),
+        "the body section edit re-snapshots: {line}"
+    );
+    let record = nask_core::archive::read_archived(&vault, &archived)
+        .unwrap()
+        .expect("archived record");
+    assert!(
+        record.body.contains(&format!("[[{}]]", related.id)),
+        "the entry landed in the body: {:?}",
+        record.body
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
