@@ -3904,6 +3904,32 @@ fn push_inspect_line(
     }
 }
 
+/// The log set an archive read covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ArchiveScope {
+    /// The closed logs only (the bounded archive).
+    #[default]
+    Closed,
+    /// The trash logs only.
+    Trash,
+    /// Both the closed and the trash logs.
+    All,
+}
+
+impl ArchiveScope {
+    /// Whether the scope includes the closed logs.
+    #[must_use]
+    pub const fn includes_closed(self) -> bool {
+        matches!(self, Self::Closed | Self::All)
+    }
+
+    /// Whether the scope includes the trash logs.
+    #[must_use]
+    pub const fn includes_trash(self) -> bool {
+        matches!(self, Self::Trash | Self::All)
+    }
+}
+
 /// One effective archived record row (`vault archive list`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchivedRecordRow {
@@ -3911,7 +3937,11 @@ pub struct ArchivedRecordRow {
     pub id: String,
     /// The record title.
     pub title: String,
-    /// The record's stored status (never changed by hydration).
+    /// The record's stored status (never changed by hydration). A record
+    /// arrives with the status it held when it was archived: `closed` is
+    /// a close, and any other stored status is residue left in place by
+    /// an archive-status policy that did not archive it — recover such a
+    /// record with `vault archive hydrate`.
     pub status: IssueStatus,
     /// The record's project, when it has one.
     pub project: Option<String>,
@@ -3936,6 +3966,8 @@ pub struct ArchivedRecordRow {
 /// conjunctive.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ArchiveListFilter {
+    /// The log set to read; defaults to the closed logs only.
+    pub scope: ArchiveScope,
     /// Only this issue id.
     pub id: Option<String>,
     /// Only records whose stored status equals this value.
@@ -3960,11 +3992,104 @@ struct FoldedRow {
     carrier: String,
 }
 
-/// List the effective records of every closed log (global and
-/// per-project), sorted by id. Reads are lenient — unparseable lines are
-/// skipped (doctor/verify own corruption reports) — and the fold is the
-/// same last-snapshot-plus-deltas walk the read paths use, across the
-/// whole segment set.
+/// Fold one logical log into the per-id effective rows: the whole segment
+/// set in total order, counting the record lines the fold consumed and
+/// remembering the file that carried the id's LAST line. The accumulator
+/// is rebuilt per attempt (the stable fold discards a disturbed one), so a
+/// retry can never double-count.
+fn fold_log_rows(
+    log: &ClosedLog,
+) -> Result<std::collections::BTreeMap<String, FoldedRow>, ArchiveError> {
+    let mut fold: std::collections::BTreeMap<String, FoldedRow> = std::collections::BTreeMap::new();
+    walk_log_lines(log, |path, line_no, line| {
+        let display = path.display().to_string();
+        let Ok(record) = parse_archive_record(&display, line_no, line) else {
+            return;
+        };
+        match record {
+            ParsedRecord::Snapshot(parsed) => {
+                let id = parsed.id.clone();
+                if let Some(entry) = fold.get_mut(&id) {
+                    entry.record = *parsed;
+                    entry.snapshots += 1;
+                    entry.carrier.clone_from(&display);
+                } else {
+                    fold.insert(
+                        id,
+                        FoldedRow {
+                            record: *parsed,
+                            snapshots: 1,
+                            deltas: 0,
+                            carrier: display,
+                        },
+                    );
+                }
+            }
+            ParsedRecord::Delta(delta) => {
+                if let Some(entry) = fold.get_mut(&delta.id) {
+                    let _ = delta.action.apply(&delta.at, &mut entry.record);
+                    entry.deltas += 1;
+                    entry.carrier.clone_from(&display);
+                }
+            }
+        }
+    })?;
+    Ok(fold)
+}
+
+/// Push the filtered rows of one folded log onto `rows`.
+fn push_archive_rows(
+    rows: &mut Vec<ArchivedRecordRow>,
+    live_stems: &std::collections::BTreeSet<String>,
+    fold: std::collections::BTreeMap<String, FoldedRow>,
+    filter: &ArchiveListFilter,
+    since: Option<chrono::DateTime<chrono::Utc>>,
+    until: Option<chrono::DateTime<chrono::Utc>>,
+) {
+    for (id, entry) in fold {
+        let record = entry.record;
+        if filter.id.as_deref().is_some_and(|wanted| wanted != id) {
+            continue;
+        }
+        if filter.status.is_some_and(|status| record.status != status) {
+            continue;
+        }
+        if filter
+            .project
+            .as_deref()
+            .is_some_and(|project| record.project.as_deref() != Some(project))
+        {
+            continue;
+        }
+        if since.is_some_and(|bound| !at_or_after(&record.updated_at, bound)) {
+            continue;
+        }
+        if until.is_some_and(|bound| !at_or_before(&record.updated_at, bound)) {
+            continue;
+        }
+        rows.push(ArchivedRecordRow {
+            shadowed: live_file_exists(live_stems, &id),
+            id,
+            title: record.title,
+            status: record.status,
+            project: record.project,
+            updated_at: record.updated_at,
+            log: entry.carrier,
+            snapshots: entry.snapshots,
+            deltas: entry.deltas,
+        });
+    }
+}
+
+/// List the effective records of the logs `filter.scope` selects (closed
+/// logs by default, global and per-project), sorted by id. Reads are
+/// lenient — unparseable lines are skipped (doctor/verify own corruption
+/// reports) — and the fold is the same last-snapshot-plus-deltas walk the
+/// read paths use, across the whole segment set.
+///
+/// An id present in more than one log appears once: closed logs are
+/// discovered before trash logs, and the stable sort plus deduplication
+/// keeps the first row.
 ///
 /// # Errors
 ///
@@ -3986,82 +4111,20 @@ pub fn list_archive_records(
         .transpose()?;
     let live_stems = live_issue_stems(vault)?;
     let mut rows: Vec<ArchivedRecordRow> = Vec::new();
-    for log in all_closed_logs(vault) {
-        // Fold across the whole log set while counting the record lines the
-        // fold consumed and remembering the file that carried the id's
-        // LAST line in total order. The accumulator is rebuilt per attempt
-        // (the stable fold discards a disturbed one), so a retry can never
-        // double-count.
-        let fold = stable_fold::<_, ArchiveError>(&log, |view| {
-            let mut fold: std::collections::BTreeMap<String, FoldedRow> =
-                std::collections::BTreeMap::new();
-            walk_log_lines(view, |path, line_no, line| {
-                let display = path.display().to_string();
-                let Ok(record) = parse_archive_record(&display, line_no, line) else {
-                    return;
-                };
-                match record {
-                    ParsedRecord::Snapshot(parsed) => {
-                        let id = parsed.id.clone();
-                        if let Some(entry) = fold.get_mut(&id) {
-                            entry.record = *parsed;
-                            entry.snapshots += 1;
-                            entry.carrier.clone_from(&display);
-                        } else {
-                            fold.insert(
-                                id,
-                                FoldedRow {
-                                    record: *parsed,
-                                    snapshots: 1,
-                                    deltas: 0,
-                                    carrier: display,
-                                },
-                            );
-                        }
-                    }
-                    ParsedRecord::Delta(delta) => {
-                        if let Some(entry) = fold.get_mut(&delta.id) {
-                            let _ = delta.action.apply(&delta.at, &mut entry.record);
-                            entry.deltas += 1;
-                            entry.carrier.clone_from(&display);
-                        }
-                    }
-                }
-            })?;
-            Ok(fold)
-        })?;
-        for (id, entry) in fold {
-            let record = entry.record;
-            if filter.id.as_deref().is_some_and(|wanted| wanted != id) {
-                continue;
-            }
-            if filter.status.is_some_and(|status| record.status != status) {
-                continue;
-            }
-            if filter
-                .project
-                .as_deref()
-                .is_some_and(|project| record.project.as_deref() != Some(project))
-            {
-                continue;
-            }
-            if since.is_some_and(|bound| !at_or_after(&record.updated_at, bound)) {
-                continue;
-            }
-            if until.is_some_and(|bound| !at_or_before(&record.updated_at, bound)) {
-                continue;
-            }
-            rows.push(ArchivedRecordRow {
-                shadowed: live_file_exists(&live_stems, &id),
-                id,
-                title: record.title,
-                status: record.status,
-                project: record.project,
-                updated_at: record.updated_at,
-                log: entry.carrier,
-                snapshots: entry.snapshots,
-                deltas: entry.deltas,
-            });
+    if filter.scope.includes_closed() {
+        for log in all_closed_logs(vault) {
+            let fold = stable_fold::<_, ArchiveError>(&log, fold_log_rows)?;
+            push_archive_rows(&mut rows, &live_stems, fold, filter, since, until);
+        }
+    }
+    if filter.scope.includes_trash() {
+        for path in all_trash_archive_paths(vault) {
+            let log = ClosedLog {
+                current: path,
+                segments: Vec::new(),
+            };
+            let fold = fold_log_rows(&log)?;
+            push_archive_rows(&mut rows, &live_stems, fold, filter, since, until);
         }
     }
     rows.sort_by(|a, b| a.id.cmp(&b.id));
@@ -4164,6 +4227,45 @@ pub struct ArchiveLogStats {
     pub dirty_ratio: f64,
 }
 
+/// Statistics for the logs `scope` selects, in discovery order: one row
+/// per archive file (a sealed segment, a current log, or a trash log).
+///
+/// # Errors
+///
+/// [`ArchiveError::Io`] on filesystem errors.
+pub fn archive_log_stats_in_scope(
+    vault: &Vault,
+    scope: ArchiveScope,
+) -> Result<Vec<ArchiveLogStats>, ArchiveError> {
+    let live_stems = live_issue_stems(vault)?;
+    let mut stats = Vec::new();
+    // One row per file, over a stable file set per logical log: a seal
+    // committing mid-scan would otherwise let a segment appear (or the
+    // current shrink) between the listing and the reads.
+    if scope.includes_closed() {
+        for log in all_closed_logs(vault) {
+            let mut rows = stable_fold::<_, ArchiveError>(&log, |view| {
+                let mut rows = Vec::new();
+                for path in view.paths() {
+                    if path.is_file() {
+                        rows.push(log_stats_for(&path, &live_stems)?);
+                    }
+                }
+                Ok(rows)
+            })?;
+            stats.append(&mut rows);
+        }
+    }
+    if scope.includes_trash() {
+        for path in all_trash_archive_paths(vault) {
+            if path.is_file() {
+                stats.push(log_stats_for(&path, &live_stems)?);
+            }
+        }
+    }
+    Ok(stats)
+}
+
 /// Statistics for every closed log (and, with `include_trash`, every
 /// trash log), in discovery order.
 ///
@@ -4174,31 +4276,14 @@ pub fn archive_log_stats(
     vault: &Vault,
     include_trash: bool,
 ) -> Result<Vec<ArchiveLogStats>, ArchiveError> {
-    let live_stems = live_issue_stems(vault)?;
-    let mut stats = Vec::new();
-    // One row per file, over a stable file set per logical log: a seal
-    // committing mid-scan would otherwise let a segment appear (or the
-    // current shrink) between the listing and the reads.
-    for log in all_closed_logs(vault) {
-        let mut rows = stable_fold::<_, ArchiveError>(&log, |view| {
-            let mut rows = Vec::new();
-            for path in view.paths() {
-                if path.is_file() {
-                    rows.push(log_stats_for(&path, &live_stems)?);
-                }
-            }
-            Ok(rows)
-        })?;
-        stats.append(&mut rows);
-    }
-    if include_trash {
-        for path in all_trash_archive_paths(vault) {
-            if path.is_file() {
-                stats.push(log_stats_for(&path, &live_stems)?);
-            }
-        }
-    }
-    Ok(stats)
+    archive_log_stats_in_scope(
+        vault,
+        if include_trash {
+            ArchiveScope::All
+        } else {
+            ArchiveScope::Closed
+        },
+    )
 }
 
 /// The lenient single-log stats walk behind [`archive_log_stats`] and
@@ -4913,6 +4998,145 @@ pub fn archive_state(vault: &Vault, config: &ArchiveConfig) -> Result<ArchiveSta
         }
     }
     Ok(ArchiveState { logs, stray })
+}
+
+/// One sealed segment's size against the rotation bound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SegmentObservability {
+    /// The segment file path.
+    pub path: PathBuf,
+    /// The segment's byte size.
+    pub bytes: u64,
+    /// Whether the segment exceeds the rotation bound.
+    pub over_bound: bool,
+}
+
+/// One closed log's size and bound state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosedLogObservability {
+    /// The log's current append target (`closed.jsonl`).
+    pub current: PathBuf,
+    /// Bytes in the current file (`0` when absent).
+    pub current_bytes: u64,
+    /// Total bytes across the current file and its sealed segments.
+    pub bytes: u64,
+    /// Sealed segments, in fold order.
+    pub segments: Vec<SegmentObservability>,
+    /// Whether any file of the log exceeds the rotation bound.
+    pub over_bound: bool,
+    /// Records in this log whose stored status is outside
+    /// `archive.archive_statuses`.
+    pub residue: usize,
+}
+
+/// The archive's size-and-bound observability block: markdown issue
+/// count, archived records by stored status, per-log and per-segment
+/// sizes against the rotation bound, rotation state, seal count, and
+/// residue — the shared shape behind `vault info` and `vault archive list
+/// --summary`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveObservability {
+    /// Markdown issue files under the issues tree (the live working set).
+    pub markdown_issues: usize,
+    /// Effective archived records across the closed logs.
+    pub records: usize,
+    /// Effective archived records by stored status, sorted by status.
+    pub records_by_status: Vec<(IssueStatus, usize)>,
+    /// The rotation bound in bytes (`archive.segment.max_bytes`); `0`
+    /// disables rotation.
+    pub bound_bytes: u64,
+    /// Whether rotation is enabled (`bound_bytes > 0`).
+    pub rotation_enabled: bool,
+    /// Sealed segment files across every closed log.
+    pub seal_count: usize,
+    /// Archived records whose stored status is outside
+    /// `archive.archive_statuses`.
+    pub residue_count: usize,
+    /// The stored statuses the residue records carry, sorted.
+    pub residue_statuses: Vec<IssueStatus>,
+    /// One row per closed log, in discovery order.
+    pub logs: Vec<ClosedLogObservability>,
+}
+
+/// Measure the closed archive's size, bound, seals, and residue.
+///
+/// One walk surface for the observability block: the log set, bound, and
+/// residue come from [`archive_state`] (the predicate doctor reports and
+/// repairs from), the status buckets from [`closed_effective_records`],
+/// and every byte count from the file itself. A seal is a file: the seal
+/// count is the number of well-formed segment files across the closed
+/// logs, never a stored counter.
+///
+/// # Errors
+///
+/// [`ArchiveError::Io`] on filesystem errors; [`ArchiveError::Issue`]
+/// when a closed log cannot be folded or the issues tree cannot be walked.
+pub fn archive_observability(
+    vault: &Vault,
+    config: &ArchiveConfig,
+) -> Result<ArchiveObservability, ArchiveError> {
+    let markdown_issues = crate::index::markdown_files(vault, &vault.issues_dir())
+        .map_err(IssueError::from)?
+        .len();
+    let state = archive_state(vault, config)?;
+    let records = closed_effective_records(vault)?;
+    let mut status_counts: std::collections::BTreeMap<String, (IssueStatus, usize)> =
+        std::collections::BTreeMap::new();
+    for record in &records {
+        let entry = status_counts
+            .entry(record.status.to_string())
+            .or_insert((record.status, 0));
+        entry.1 += 1;
+    }
+    let records_by_status: Vec<(IssueStatus, usize)> = status_counts.into_values().collect();
+    let bound = config.segment_max_bytes;
+    let mut logs = Vec::with_capacity(state.logs.len());
+    let mut seal_count = 0usize;
+    let mut residue_count = 0usize;
+    let mut residue_statuses: std::collections::BTreeMap<String, IssueStatus> =
+        std::collections::BTreeMap::new();
+    for log_state in &state.logs {
+        let current = log_state.log.current().to_path_buf();
+        let current_bytes = fs::metadata(&current).map_or(0, |meta| meta.len());
+        let mut bytes = current_bytes;
+        let mut over_bound = bound > 0 && current_bytes > bound;
+        let mut segments = Vec::with_capacity(log_state.log.segments().len());
+        for segment in log_state.log.segments() {
+            let segment_bytes = fs::metadata(segment).map_or(0, |meta| meta.len());
+            let segment_over_bound = bound > 0 && segment_bytes > bound;
+            bytes = bytes.saturating_add(segment_bytes);
+            over_bound = over_bound || segment_over_bound;
+            segments.push(SegmentObservability {
+                path: segment.clone(),
+                bytes: segment_bytes,
+                over_bound: segment_over_bound,
+            });
+        }
+        seal_count += segments.len();
+        residue_count += log_state.residue.len();
+        for (_, status) in &log_state.residue {
+            let _ = residue_statuses.insert(status.to_string(), *status);
+        }
+        logs.push(ClosedLogObservability {
+            current,
+            current_bytes,
+            bytes,
+            segments,
+            over_bound,
+            residue: log_state.residue.len(),
+        });
+    }
+    Ok(ArchiveObservability {
+        markdown_issues,
+        records: records.len(),
+        records_by_status,
+        bound_bytes: bound,
+        rotation_enabled: bound > 0,
+        seal_count,
+        residue_count,
+        residue_statuses: residue_statuses.into_values().collect(),
+        logs,
+    })
 }
 
 /// The result of one archive log compaction pass.

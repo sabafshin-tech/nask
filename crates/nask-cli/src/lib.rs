@@ -896,6 +896,29 @@ pub enum VaultIndexCommands {
     },
 }
 
+/// The `vault archive list --scope` choices: which archive logs the
+/// command reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+pub enum ArchiveScopeChoice {
+    /// The closed logs only.
+    Closed,
+    /// The trash logs only.
+    Trash,
+    /// The closed and the trash logs.
+    #[default]
+    All,
+}
+
+impl From<ArchiveScopeChoice> for nask_core::archive::ArchiveScope {
+    fn from(choice: ArchiveScopeChoice) -> Self {
+        match choice {
+            ArchiveScopeChoice::Closed => Self::Closed,
+            ArchiveScopeChoice::Trash => Self::Trash,
+            ArchiveScopeChoice::All => Self::All,
+        }
+    }
+}
+
 /// `vault archive` subcommands: hydrate (the operator projection back to
 /// markdown) and the read-only list/inspect/verify reports.
 #[derive(Subcommand)]
@@ -939,11 +962,24 @@ pub enum VaultArchiveCommands {
     },
     /// List the effective archived records (read-only).
     ///
-    /// One row per archived id across the closed logs, with its stored
+    /// One row per archived id across the selected logs, with its stored
     /// status, project, effective `updated_at`, record counts (snapshots
     /// and folded deltas), and whether a live markdown file shadows it.
-    /// Exit codes: 0 = rows; 1 = no match; 2 = error.
+    /// The stored status is the one the record was archived with: `closed`
+    /// arrived by a close; any other status is residue left in place by
+    /// an archive-status policy that did not archive it — hydrating the
+    /// record restores it to markdown. By default every closed and trash
+    /// log is read; `--scope` narrows the set. Exit codes: 0 = rows;
+    /// 1 = no match; 2 = error.
     List {
+        /// Which archive logs to read: `closed`, `trash`, or `all`
+        #[arg(
+            long,
+            value_enum,
+            value_name = "SCOPE",
+            default_value_t = ArchiveScopeChoice::All
+        )]
+        scope: ArchiveScopeChoice,
         /// Only records whose stored status equals this value
         #[arg(long, value_name = "STATUS")]
         status: Option<String>,
@@ -961,8 +997,14 @@ pub enum VaultArchiveCommands {
         /// `YYYY-MM-DD`; a date covers the whole UTC day)
         #[arg(long, value_name = "TIME")]
         until: Option<String>,
-        /// Print per-log counts, sizes, and dirty ratios instead of rows
-        #[arg(long, conflicts_with_all = ["status", "project", "id", "since", "until"])]
+        /// Print per-log counts, sizes, and dirty ratios with the archive
+        /// size-and-bound block (per-status counts, per-segment bytes
+        /// against the bound, rotation state, seal count, and residue)
+        /// instead of rows
+        #[arg(
+            long,
+            conflicts_with_all = ["status", "project", "id", "since", "until", "limit", "offset"]
+        )]
         summary: bool,
         /// Maximum rows printed (default: all; 0 is rejected loudly)
         #[arg(long, value_name = "N")]

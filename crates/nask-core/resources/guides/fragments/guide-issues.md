@@ -130,6 +130,26 @@ re-run over an already-archived set is a no-op. Hydration's
 overwrites the live file, bypassing the `archive.hydrate_statuses`
 gate; the whole request is classified before any write.
 
+The archive is a set of JSONL logs: the current `closed.jsonl` plus the
+sealed segments `closed-<YYYY>-<MM>-<NNN>.jsonl` that precede it in
+fold order (segments sort by month and ordinal, then the current
+file). `archive.segment.max_bytes` bounds each file (default 5 MiB; `0`
+disables rotation): a write that would pass the bound seals whole lines
+out of the current file into a new segment, a sealed segment is never
+rewritten, and no record is deleted for its size or age. `vault info`
+reports the archive block — markdown issue count, archived records by
+stored status, per-log bytes, per-segment bytes against the bound,
+rotation state, seal count, and residue — and `vault archive list
+--summary` reports per-file statistics alongside the same block.
+`vault archive list --scope closed|trash|all` selects the logs it
+reads (default `all`, matching `vault archive verify`). A record's
+stored status is the status it was archived with: `closed` means it
+arrived through a close, while any other stored status is residue — a
+record archived under a status outside the current
+`archive.archive_statuses` and kept as stored. `vault archive hydrate
+<id>` materialises such a record back to markdown so a status
+transition can follow.
+
 ## Live data and tuning
 
 `vault_info` reports this vault's effective status machine and issue

@@ -30026,6 +30026,29 @@ fn vault_archive_list_summary_refuses_selection_flags() {
         "--since with --summary must fail"
     );
 
+    // Pagination is refused the same way: it selects no rows on the
+    // summary path, so a silently ignored `--limit 0` or `--offset` is a
+    // usage error, not a no-op.
+    for flag in [["--limit", "0"], ["--offset", "5"]] {
+        let paginated = nask()
+            .current_dir(&dir)
+            .args(["vault", "archive", "list", "--summary"])
+            .args(flag)
+            .output()
+            .unwrap();
+        assert_eq!(
+            paginated.status.code(),
+            Some(2),
+            "--summary with {flag:?} must fail: {}",
+            String::from_utf8_lossy(&paginated.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&paginated.stderr);
+        assert!(
+            stderr.contains("cannot be used with") && stderr.contains("--summary"),
+            "the conflict is named: {stderr}"
+        );
+    }
+
     // The summary view itself still works.
     let summary = nask()
         .current_dir(&dir)
@@ -30043,6 +30066,503 @@ fn vault_archive_list_summary_refuses_selection_flags() {
         String::from_utf8_lossy(&summary.stdout)
     );
     fs::remove_dir_all(&dir).ok();
+}
+
+/// An archive observability fixture: one sealed segment, one current
+/// closed record, one residue record whose stored status is not in
+/// `archive.archive_statuses`, and one trashed issue. Returns the paths
+/// and ids for byte- and count-level assertions.
+struct ArchiveFixture {
+    dir: std::path::PathBuf,
+    closed: std::path::PathBuf,
+    segment: std::path::PathBuf,
+}
+
+fn archive_observability_fixture(name: &str) -> ArchiveFixture {
+    let dir = temp_dir(name);
+    init_ok(&dir);
+    let closed_id = create_archived_issue(&dir, "Archived current");
+    let _sealed_id = create_archived_issue(&dir, "Archived sealed");
+    let residue_id = create_archived_issue(&dir, "Residue record");
+    let trash_id = create_issue(&dir, "Trashed record");
+    let version = cli_issue_version(&dir, &trash_id);
+    let delete = nask()
+        .current_dir(&dir)
+        .args(["delete", &trash_id, "--expect-version", &version])
+        .output()
+        .unwrap();
+    assert!(
+        delete.status.success(),
+        "delete: {}",
+        String::from_utf8_lossy(&delete.stderr)
+    );
+
+    let archive_dir = dir.join("issues").join(".archive");
+    let closed = archive_dir.join("closed.jsonl");
+    let segment = archive_dir.join("closed-2026-11-001.jsonl");
+    let text = fs::read_to_string(&closed).unwrap();
+    let lines: Vec<String> = text.lines().map(str::to_string).collect();
+    assert_eq!(lines.len(), 3, "three closed snapshots: {lines:?}");
+    let closed_index = lines
+        .iter()
+        .position(|line| line.contains(&closed_id))
+        .unwrap();
+    let residue_index = lines
+        .iter()
+        .position(|line| line.contains(&residue_id))
+        .unwrap();
+    let sealed_index = (0..lines.len())
+        .find(|index| *index != closed_index && *index != residue_index)
+        .unwrap();
+    let residue_line =
+        lines[residue_index].replace("\"status\":\"closed\"", "\"status\":\"in_progress\"");
+    assert_ne!(
+        residue_line, lines[residue_index],
+        "the stored status key mutated"
+    );
+    fs::write(&segment, format!("{}\n", lines[sealed_index])).unwrap();
+    fs::write(
+        &closed,
+        format!("{}\n{}\n", lines[closed_index], residue_line),
+    )
+    .unwrap();
+    ArchiveFixture {
+        dir,
+        closed,
+        segment,
+    }
+}
+
+#[test]
+fn vault_info_reports_archive_size_and_bound() {
+    let fixture = archive_observability_fixture("vault-info-archive");
+    let info = nask()
+        .current_dir(&fixture.dir)
+        .args(["vault", "info"])
+        .output()
+        .unwrap();
+    assert!(
+        info.status.success(),
+        "vault info: {}",
+        String::from_utf8_lossy(&info.stderr)
+    );
+    let text = String::from_utf8_lossy(&info.stdout);
+
+    let segment_bytes = fs::metadata(&fixture.segment).unwrap().len();
+    let current_bytes = fs::metadata(&fixture.closed).unwrap().len();
+    let total_bytes = segment_bytes + current_bytes;
+    let closed_lines = fs::read_to_string(&fixture.closed)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .count();
+    assert_eq!(closed_lines, 2, "two records in the current file");
+
+    assert!(text.contains("issues: 0"), "{text}");
+    assert!(text.contains("archive_markdown_issues: 0"), "{text}");
+    assert!(text.contains("archive_records: 3"), "{text}");
+    assert!(
+        text.contains("archive_records_by_status: closed=2, in_progress=1"),
+        "{text}"
+    );
+    assert!(text.contains("archive_bound_bytes: 5242880"), "{text}");
+    assert!(text.contains("archive_rotation_enabled: true"), "{text}");
+    assert!(text.contains("archive_seal_count: 1"), "{text}");
+    assert!(text.contains("archive_residue_count: 1"), "{text}");
+    assert!(
+        text.contains("archive_residue_statuses: in_progress"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "archive_log: issues/.archive/closed.jsonl: {total_bytes} bytes, \
+             current {current_bytes} bytes, 1 segment(s), over_bound=false, residue=1"
+        )),
+        "every per-log number equals the file itself: {text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "archive_segment: issues/.archive/closed-2026-11-001.jsonl: \
+             {segment_bytes} bytes, bound 5242880, over_bound=false"
+        )),
+        "every per-segment number equals the file itself: {text}"
+    );
+    fs::remove_dir_all(&fixture.dir).ok();
+}
+
+#[test]
+fn archive_list_summary_reports_per_status_and_per_segment() {
+    let fixture = archive_observability_fixture("archive-summary-rows");
+
+    let json = nask()
+        .current_dir(&fixture.dir)
+        .args(["vault", "archive", "list", "--summary", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        json.status.success(),
+        "summary --json: {}",
+        String::from_utf8_lossy(&json.stderr)
+    );
+    let value = parse_json(&json);
+    let paths: Vec<&str> = value["logs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["path"].as_str().unwrap())
+        .collect();
+    assert!(
+        paths.contains(&"issues/.archive/closed.jsonl"),
+        "the current file row: {paths:?}"
+    );
+    assert!(
+        paths.contains(&"issues/.archive/closed-2026-11-001.jsonl"),
+        "the segment row: {paths:?}"
+    );
+    assert!(
+        paths.contains(&"issues/.archive/trash.jsonl"),
+        "the default scope is all: {paths:?}"
+    );
+
+    let segment_bytes = fs::metadata(&fixture.segment).unwrap().len();
+    let current_bytes = fs::metadata(&fixture.closed).unwrap().len();
+    let archive = &value["archive"];
+    assert_eq!(archive["markdown_issues"], 0, "{archive}");
+    assert_eq!(archive["records"], 3, "{archive}");
+    assert_eq!(
+        archive["records_by_status"],
+        serde_json::json!([
+            {"status": "closed", "records": 2},
+            {"status": "in_progress", "records": 1},
+        ]),
+        "{archive}"
+    );
+    assert_eq!(archive["bound_bytes"], 5_242_880, "{archive}");
+    assert_eq!(archive["rotation_enabled"], true, "{archive}");
+    assert_eq!(archive["seal_count"], 1, "{archive}");
+    assert_eq!(archive["residue_count"], 1, "{archive}");
+    assert_eq!(
+        archive["residue_statuses"],
+        serde_json::json!(["in_progress"]),
+        "{archive}"
+    );
+    let log = &archive["logs"][0];
+    assert_eq!(log["current"], "issues/.archive/closed.jsonl", "{log}");
+    assert_eq!(log["current_bytes"], current_bytes, "{log}");
+    assert_eq!(
+        log["bytes"],
+        current_bytes + segment_bytes,
+        "the log total is current plus segments"
+    );
+    assert_eq!(log["over_bound"], false, "{log}");
+    assert_eq!(log["residue"], 1, "{log}");
+    let segment = &log["segments"][0];
+    assert_eq!(
+        segment["path"], "issues/.archive/closed-2026-11-001.jsonl",
+        "{segment}"
+    );
+    assert_eq!(segment["bytes"], segment_bytes, "{segment}");
+    assert_eq!(segment["over_bound"], false, "{segment}");
+
+    // The human summary carries the same per-status and per-segment rows.
+    let human = nask()
+        .current_dir(&fixture.dir)
+        .args(["vault", "archive", "list", "--summary"])
+        .output()
+        .unwrap();
+    assert!(
+        human.status.success(),
+        "summary: {}",
+        String::from_utf8_lossy(&human.stderr)
+    );
+    let text = String::from_utf8_lossy(&human.stdout);
+    assert!(
+        text.contains("archive_records_by_status: closed=2, in_progress=1"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "archive_segment: issues/.archive/closed-2026-11-001.jsonl: \
+             {segment_bytes} bytes, bound 5242880, over_bound=false"
+        )),
+        "{text}"
+    );
+
+    // `--scope closed` narrows the per-file rows to the closed logs only;
+    // the archive block still describes the closed archive.
+    let closed = nask()
+        .current_dir(&fixture.dir)
+        .args([
+            "vault",
+            "archive",
+            "list",
+            "--summary",
+            "--scope",
+            "closed",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        closed.status.success(),
+        "summary closed: {}",
+        String::from_utf8_lossy(&closed.stderr)
+    );
+    let closed_value = parse_json(&closed);
+    let closed_paths: Vec<&str> = closed_value["logs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["path"].as_str().unwrap())
+        .collect();
+    assert!(
+        !closed_paths
+            .iter()
+            .any(|path| path.ends_with("trash.jsonl")),
+        "scope closed excludes trash: {closed_paths:?}"
+    );
+    assert_eq!(
+        closed_value["archive"]["records_by_status"],
+        serde_json::json!([
+            {"status": "closed", "records": 2},
+            {"status": "in_progress", "records": 1},
+        ]),
+        "the archive block is the closed archive"
+    );
+    fs::remove_dir_all(&fixture.dir).ok();
+}
+
+#[test]
+fn archive_list_trash_scope() {
+    let dir = temp_dir("archive-list-trash-scope");
+    init_ok(&dir);
+    let closed_id = create_archived_issue(&dir, "Closed record");
+    let trash_id = create_issue(&dir, "Trashed record");
+    let version = cli_issue_version(&dir, &trash_id);
+    let delete = nask()
+        .current_dir(&dir)
+        .args(["delete", &trash_id, "--expect-version", &version])
+        .output()
+        .unwrap();
+    assert!(
+        delete.status.success(),
+        "delete: {}",
+        String::from_utf8_lossy(&delete.stderr)
+    );
+
+    let list_scope = |scope: &str| -> serde_json::Value {
+        let out = nask()
+            .current_dir(&dir)
+            .args(["vault", "archive", "list", "--scope", scope, "--json"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "list --scope {scope}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        parse_json(&out)
+    };
+    let ids = |value: &serde_json::Value| -> Vec<String> {
+        value["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    // Default scope is `all`: both logs are read.
+    let default = nask()
+        .current_dir(&dir)
+        .args(["vault", "archive", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(default.status.success());
+    let default = parse_json(&default);
+    let default_ids = ids(&default);
+    assert_eq!(default_ids.len(), 2, "{default_ids:?}");
+    assert!(default_ids.contains(&closed_id));
+    assert!(default_ids.contains(&trash_id));
+
+    let closed = list_scope("closed");
+    assert_eq!(ids(&closed), vec![closed_id]);
+    assert!(
+        closed["rows"][0]["log"]
+            .as_str()
+            .unwrap()
+            .ends_with("issues/.archive/closed.jsonl"),
+        "{closed}"
+    );
+
+    let trash = list_scope("trash");
+    assert_eq!(ids(&trash), vec![trash_id.clone()]);
+    let trash_row = &trash["rows"][0];
+    assert_eq!(trash_row["status"], "open", "{trash_row}");
+    assert_eq!(
+        trash_row["log"], "issues/.archive/trash.jsonl",
+        "a trash row carries its log: {trash_row}"
+    );
+
+    let all = list_scope("all");
+    assert_eq!(ids(&all), default_ids);
+
+    // The trash rows equal the shared core seam exactly — the same fold
+    // and row shape the archive-aware read paths use.
+    let vault = nask_core::vault::Vault::discover(&dir).unwrap();
+    let core_rows = nask_core::archive::list_archive_records(
+        &vault,
+        &nask_core::archive::ArchiveListFilter {
+            scope: nask_core::archive::ArchiveScope::Trash,
+            ..nask_core::archive::ArchiveListFilter::default()
+        },
+    )
+    .unwrap();
+    let effective: Vec<String> = nask_core::archive::trash_effective_records(&vault)
+        .unwrap()
+        .into_iter()
+        .map(|issue| issue.id)
+        .collect();
+    let cli_rows = trash["rows"].as_array().unwrap();
+    assert_eq!(cli_rows.len(), core_rows.len());
+    for (row, core) in cli_rows.iter().zip(&core_rows) {
+        assert_eq!(row["id"], core.id);
+        assert_eq!(row["status"], core.status.to_string());
+        assert_eq!(row["title"], core.title);
+        assert!(row["log"].as_str().unwrap().ends_with("trash.jsonl"));
+        assert_eq!(
+            row["snapshots"].as_u64().unwrap_or(0),
+            core.snapshots as u64
+        );
+        assert_eq!(row["deltas"].as_u64().unwrap_or(0), core.deltas as u64);
+    }
+    assert_eq!(ids(&trash), effective);
+
+    // Human trash rows name the carrying log too.
+    let human = nask()
+        .current_dir(&dir)
+        .args(["vault", "archive", "list", "--scope", "trash"])
+        .output()
+        .unwrap();
+    assert!(
+        human.status.success(),
+        "human trash rows: {}",
+        String::from_utf8_lossy(&human.stderr)
+    );
+    let text = String::from_utf8_lossy(&human.stdout);
+    assert!(text.contains(&trash_id), "{text}");
+    assert!(text.contains("issues/.archive/trash.jsonl"), "{text}");
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// Patterns that would report an archive size or eviction cap: the
+/// retired markdown-count cap, eviction, retention, the retired config
+/// keys, and "cap"/"ceiling" in the archive's own vocabulary.
+fn cap_report_patterns() -> Vec<regex::Regex> {
+    [
+        r"(?i)\bevict(?:s|ed|ing|ion|ions)?\b",
+        r"(?i)\bretention\b",
+        r"(?i)\bhard[ _-]?limit\b",
+        r"(?i)\bprotected_statuses\b",
+        r"(?i)\bmarkdown[- ]count\b[^.\n]{0,20}\b(?:cap|ceiling)\b",
+        r"(?i)\b(?:cap|ceiling)\b[^.\n]{0,20}\bmarkdown[- ]count\b",
+        r"(?i)\b(?:archive|archived|archive's)\b[^.\n]{0,30}\bcap(?:s|ped|ping)?\b",
+        r"(?i)\bcap(?:s|ped|ping)?\b[^.\n]{0,30}\b(?:archive|archived|archive's)\b",
+    ]
+    .into_iter()
+    .map(|pattern| regex::Regex::new(pattern).expect("the cap pattern compiles"))
+    .collect()
+}
+
+fn assert_no_cap_report(surface: &str, text: &str, patterns: &[regex::Regex]) {
+    let mut findings = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        for pattern in patterns {
+            if pattern.is_match(line) {
+                findings.push(format!("{surface}:{}: {}", index + 1, line.trim()));
+            }
+        }
+    }
+    assert!(
+        findings.is_empty(),
+        "archive cap language reported on {surface}:\n{}",
+        findings.join("\n")
+    );
+}
+
+/// Walk every file under `root` and scan it with the cap patterns.
+fn scan_snapshot_tree(root: &std::path::Path, patterns: &[regex::Regex]) {
+    let mut stack = vec![root.to_path_buf()];
+    let mut scanned = 0usize;
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.is_file() {
+                let text = fs::read_to_string(&path).unwrap_or_default();
+                let surface = path.display().to_string();
+                assert_no_cap_report(&surface, &text, patterns);
+                scanned += 1;
+            }
+        }
+    }
+    assert!(scanned > 0, "the snapshot tree {} is empty", root.display());
+}
+
+#[test]
+fn no_surface_reports_a_cap() {
+    let patterns = cap_report_patterns();
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir.join("..").join("..");
+
+    // Frozen snapshots: CLI help, man pages, and the MCP tool surface.
+    for tree in [
+        manifest_dir.join("tests").join("help_snapshots"),
+        manifest_dir.join("tests").join("man_snapshots"),
+        repo_root
+            .join("crates")
+            .join("nask-mcp")
+            .join("tests")
+            .join("snapshots"),
+    ] {
+        scan_snapshot_tree(&tree, &patterns);
+    }
+
+    // The rendered `vault info`, `list --summary`, and `verify` outputs on
+    // a realistic archive (sealed segment + residue + trash).
+    let fixture = archive_observability_fixture("cap-walk");
+    for args in [
+        &["vault", "info"][..],
+        &["vault", "archive", "list", "--summary"][..],
+        &["vault", "archive", "list", "--summary", "--json"][..],
+        &["vault", "archive", "verify"][..],
+        &["vault", "archive", "verify", "--json"][..],
+        &["vault", "archive", "list"][..],
+        &["vault", "archive", "list", "--json"][..],
+    ] {
+        let out = nask()
+            .current_dir(&fixture.dir)
+            .args(args)
+            .output()
+            .unwrap();
+        let surface = format!("nask {}", args.join(" "));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_no_cap_report(&surface, &stdout, &patterns);
+        assert_no_cap_report(&surface, &stderr, &patterns);
+    }
+
+    // The served guide: the hybrid issues page carrying the archive
+    // section.
+    let vault = nask_core::vault::Vault::discover(&fixture.dir).unwrap();
+    let (guide, _) = nask_core::resources::read_resource_uri(&vault, "nask://guide/issues")
+        .expect("the issues guide is served");
+    assert_no_cap_report("nask://guide/issues", &guide, &patterns);
+    let wiki_page =
+        fs::read_to_string(repo_root.join("wiki").join("guide").join("issues.md")).unwrap();
+    assert_no_cap_report("wiki/guide/issues.md", &wiki_page, &patterns);
+    fs::remove_dir_all(&fixture.dir).ok();
 }
 
 // ---- comment show ----------------------------------------------------------

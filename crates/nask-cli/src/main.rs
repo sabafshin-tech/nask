@@ -29,13 +29,13 @@ use nask::{
 // construction). The CLI links the `nask-mcp` library: `nask mcp` runs
 // the server in process.
 use nask_api::{
-    ArchiveHydrateResult, ArchiveInspectResult, ArchiveListResult, ArchiveSummaryResult,
-    ArchiveVerifyResult, ConfigCheckResult, ConfigEffectiveResult, ConfigEntryDto, ConfigGetResult,
-    ConfigListResult, ConfigSetResult, ConfigWhereResult, DeleteRestoreResult, DocDetail,
-    DocLinksResult, DocListError, DocListResult, DocSummary, DocTocEntry, DocTocResult,
-    DoctorResult, FmtResult, IssueArchiveResult, IssueLinksResult, IssueListResult, IssueSummary,
-    MetaSource, PageInfo, QueryHit, QueryResult, ReindexResult, ResourceGetResult, RollupProgress,
-    SubtaskRollup, UnimportedDocSummary, ValidateResult,
+    ArchiveHydrateResult, ArchiveInfo, ArchiveInspectResult, ArchiveListResult,
+    ArchiveSummaryResult, ArchiveVerifyResult, ConfigCheckResult, ConfigEffectiveResult,
+    ConfigEntryDto, ConfigGetResult, ConfigListResult, ConfigSetResult, ConfigWhereResult,
+    DeleteRestoreResult, DocDetail, DocLinksResult, DocListError, DocListResult, DocSummary,
+    DocTocEntry, DocTocResult, DoctorResult, FmtResult, IssueArchiveResult, IssueLinksResult,
+    IssueListResult, IssueSummary, MetaSource, PageInfo, QueryHit, QueryResult, ReindexResult,
+    ResourceGetResult, RollupProgress, SubtaskRollup, UnimportedDocSummary, ValidateResult,
 };
 use nask_core::archive;
 use nask_core::author;
@@ -2013,6 +2013,11 @@ fn cmd_vault_info() -> anyhow::Result<()> {
     let index_stale = freshness != reindex::IndexFreshness::Fresh;
     let index_hint = reindex::reindex_hint(freshness).map(str::to_string);
     let counts = nask_core::vault::vault_counts(&vault)?;
+    let archive_config = vault
+        .archive_config()
+        .map_err(|error| anyhow::anyhow!("nask.yaml: {error}"))?;
+    let archive_observability = archive::archive_observability(&vault, &archive_config)?;
+    let archive_info = ArchiveInfo::from_observability(&vault, &archive_observability);
     println!("root: {}", vault.root.display());
     println!("docs: {}", counts.doc_count());
     println!("managed_doc_count: {}", counts.managed_doc_count());
@@ -2050,7 +2055,55 @@ fn cmd_vault_info() -> anyhow::Result<()> {
             .collect::<Vec<_>>()
             .join(", ")
     );
+    render_archive_block(&archive_info);
     Ok(())
+}
+
+/// Render the archive size-and-bound block shared by `vault info` and
+/// `vault archive list --summary` as `key: value` lines mirroring the
+/// `ArchiveInfo` field names.
+fn render_archive_block(archive: &ArchiveInfo) {
+    println!("archive_markdown_issues: {}", archive.markdown_issues);
+    println!("archive_records: {}", archive.records);
+    if !archive.records_by_status.is_empty() {
+        println!(
+            "archive_records_by_status: {}",
+            archive
+                .records_by_status
+                .iter()
+                .map(|row| format!("{}={}", row.status, row.records))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    println!("archive_bound_bytes: {}", archive.bound_bytes);
+    println!("archive_rotation_enabled: {}", archive.rotation_enabled);
+    println!("archive_seal_count: {}", archive.seal_count);
+    println!("archive_residue_count: {}", archive.residue_count);
+    if !archive.residue_statuses.is_empty() {
+        println!(
+            "archive_residue_statuses: {}",
+            archive.residue_statuses.join(", ")
+        );
+    }
+    for log in &archive.logs {
+        println!(
+            "archive_log: {}: {} bytes, current {} bytes, {} segment(s), \
+             over_bound={}, residue={}",
+            log.current,
+            log.bytes,
+            log.current_bytes,
+            log.segments.len(),
+            log.over_bound,
+            log.residue
+        );
+        for segment in &log.segments {
+            println!(
+                "archive_segment: {}: {} bytes, bound {}, over_bound={}",
+                segment.path, segment.bytes, archive.bound_bytes, segment.over_bound
+            );
+        }
+    }
 }
 
 /// `vault index status`: report the derived-index state — built with the
@@ -5624,6 +5677,7 @@ fn cmd_issue_archive(
 /// The `vault archive list` selection, captured as one value so the
 /// command helper stays under the argument-count lint.
 struct ArchiveListArgs {
+    scope: archive::ArchiveScope,
     status: Option<String>,
     project: Option<String>,
     id: Option<String>,
@@ -5652,6 +5706,7 @@ fn cmd_vault_archive(command: VaultArchiveCommands) -> anyhow::Result<()> {
             json,
         ),
         VaultArchiveCommands::List {
+            scope,
             status,
             project,
             id,
@@ -5662,6 +5717,7 @@ fn cmd_vault_archive(command: VaultArchiveCommands) -> anyhow::Result<()> {
             offset,
             json,
         } => cmd_vault_archive_list(&ArchiveListArgs {
+            scope: scope.into(),
             status,
             project,
             id,
@@ -5719,13 +5775,18 @@ fn cmd_vault_archive_hydrate(
 }
 
 /// `vault archive list`: the read-only effective-record listing (or the
-/// per-log summary with `--summary`). Exit 0 = rows; 1 = no match;
+/// per-file summary with `--summary`). Exit 0 = rows; 1 = no match;
 /// 2 = error.
 fn cmd_vault_archive_list(args: &ArchiveListArgs) -> anyhow::Result<()> {
     let vault = vault_from_cwd()?;
+    let scope = args.scope;
     if args.summary {
-        let stats = archive::archive_log_stats(&vault, false)?;
-        let result = ArchiveSummaryResult::from_stats(&vault, &stats);
+        let stats = archive::archive_log_stats_in_scope(&vault, scope)?;
+        let archive_config = vault
+            .archive_config()
+            .map_err(|error| anyhow::anyhow!("nask.yaml: {error}"))?;
+        let observability = archive::archive_observability(&vault, &archive_config)?;
+        let result = ArchiveSummaryResult::from_report(&vault, &stats, &observability);
         if args.json {
             print_json(&result);
         } else {
@@ -5744,6 +5805,7 @@ fn cmd_vault_archive_list(args: &ArchiveListArgs) -> anyhow::Result<()> {
                     log.dirty_ratio
                 );
             }
+            render_archive_block(&result.archive);
         }
         if result.logs.is_empty() {
             std::process::exit(nask::EXIT_NEGATIVE);
@@ -5762,6 +5824,7 @@ fn cmd_vault_archive_list(args: &ArchiveListArgs) -> anyhow::Result<()> {
         None => None,
     };
     let filter = archive::ArchiveListFilter {
+        scope,
         id: args.id.clone(),
         status,
         project: args.project.clone(),
@@ -5785,10 +5848,11 @@ fn cmd_vault_archive_list(args: &ArchiveListArgs) -> anyhow::Result<()> {
     } else {
         for row in &result.rows {
             println!(
-                "{}  {}  {}  snap={} delta={}{}",
+                "{}  {}  {}  {}  snap={} delta={}{}",
                 row.id,
                 row.status,
                 row.updated_at,
+                row.log,
                 row.snapshots,
                 row.deltas,
                 if row.shadowed { "  (live)" } else { "" }

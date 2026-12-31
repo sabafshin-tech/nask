@@ -509,6 +509,91 @@ async fn vault_info_reports_root_and_counts() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn vault_info_reports_archive_size_and_bound() -> anyhow::Result<()> {
+    let root = temp_vault("vault-info-archive");
+    let vault = Vault::init(&root, "TEST")?;
+    let mut closed_issues = Vec::new();
+    for title in ["Sealed record", "Current record", "Residue record"] {
+        let mut issue = nask_core::issue::create_issue(&vault, title, Some("body"))?;
+        issue.close("done", "2026-09-01T10:00:00Z", false)?;
+        nask_core::issue::write_issue(&vault, &issue)?;
+        closed_issues.push(issue);
+    }
+    let archive_dir = vault.issues_dir().join(".archive");
+    let closed_path = archive_dir.join("closed.jsonl");
+    let segment_path = archive_dir.join("closed-2026-11-001.jsonl");
+    let text = fs::read_to_string(&closed_path)?;
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    assert_eq!(lines.len(), 3, "three closed snapshots: {lines:?}");
+    let residue_id = closed_issues[2].id.clone();
+    let residue_index = lines
+        .iter()
+        .position(|line| line.contains(&residue_id))
+        .expect("the residue record is in the log");
+    lines[residue_index] =
+        lines[residue_index].replace("\"status\":\"closed\"", "\"status\":\"in_progress\"");
+    let sealed_id = closed_issues[0].id.clone();
+    let sealed_index = lines
+        .iter()
+        .position(|line| line.contains(&sealed_id))
+        .expect("the sealed record is in the log");
+    let sealed_line = lines.remove(sealed_index);
+    fs::write(&segment_path, format!("{sealed_line}\n"))?;
+    fs::write(&closed_path, format!("{}\n{}\n", lines[0], lines[1]))?;
+
+    let (server_handle, client) = spawn_server(vault).await;
+    let result = client
+        .call_tool(CallToolRequestParams::new("vault_info"))
+        .await?;
+    assert!(!result.is_error.unwrap_or(false), "{}", first_text(&result));
+    let info = result
+        .structured_content
+        .expect("vault_info returns structured content");
+    let segment_bytes = fs::metadata(&segment_path)?.len();
+    let current_bytes = fs::metadata(&closed_path)?.len();
+    let archive = &info["archive"];
+    assert_eq!(archive["markdown_issues"], 0, "{archive}");
+    assert_eq!(archive["records"], 3, "{archive}");
+    assert_eq!(
+        archive["records_by_status"],
+        json!([
+            {"status": "closed", "records": 2},
+            {"status": "in_progress", "records": 1},
+        ]),
+        "{archive}"
+    );
+    assert_eq!(archive["bound_bytes"], 5_242_880, "{archive}");
+    assert_eq!(archive["rotation_enabled"], true, "{archive}");
+    assert_eq!(archive["seal_count"], 1, "{archive}");
+    assert_eq!(archive["residue_count"], 1, "{archive}");
+    assert_eq!(
+        archive["residue_statuses"],
+        json!(["in_progress"]),
+        "{archive}"
+    );
+    let log = &archive["logs"][0];
+    assert_eq!(log["current"], "issues/.archive/closed.jsonl", "{log}");
+    assert_eq!(log["current_bytes"], current_bytes, "{log}");
+    assert_eq!(
+        log["bytes"],
+        current_bytes + segment_bytes,
+        "the log total is current plus segments"
+    );
+    assert_eq!(log["over_bound"], false, "{log}");
+    assert_eq!(log["residue"], 1, "{log}");
+    let segment = &log["segments"][0];
+    assert_eq!(
+        segment["path"], "issues/.archive/closed-2026-11-001.jsonl",
+        "{segment}"
+    );
+    assert_eq!(segment["bytes"], segment_bytes, "{segment}");
+    assert_eq!(segment["over_bound"], false, "{segment}");
+
+    teardown(server_handle, client).await;
+    Ok(())
+}
+
 /// `vault_info`, `read view: overview`, `validate` and its scoped form
 /// agree on one docs-tree doc plus one registered doc: a stale register
 /// entry adds no managed count and is reported by the whole-vault run.

@@ -5,7 +5,7 @@
     "openWorldHint": false,
     "readOnlyHint": true
   },
-  "description": "Vault facts: root, counts, parser mode, index state, and the effective workflow (status machine plus issue type map). Details: nask://guide/overview.",
+  "description": "Vault facts: root, counts, parser mode, index state, the effective workflow (status machine plus issue type map), and the archive block (size, bound state, seals, residue). Details: nask://guide/overview.",
   "inputSchema": {
     "properties": {
       "full_payload": {
