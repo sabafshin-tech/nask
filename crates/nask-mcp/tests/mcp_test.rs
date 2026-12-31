@@ -26439,8 +26439,6 @@ async fn wait_for_fresh_second() {
 /// `updated` stamp.
 const UPDATED_STAMP_PLACEHOLDER: &str = "<updated-stamp>";
 
-/// Split a rendered doc into its frontmatter block (between the fences) and
-/// the text after the closing fence.
 fn split_frontmatter(text: &str) -> (&str, &str) {
     text.strip_prefix("---\n")
         .and_then(|rest| rest.split_once("\n---\n"))
@@ -26561,6 +26559,29 @@ fn rendered_doc_with_stamp(stamp: &str) -> String {
 }
 
 #[test]
+fn is_utc_second_stamp_accepts_a_leap_day() {
+    assert!(is_utc_second_stamp("2024-02-29T00:00:00Z"));
+}
+
+#[test]
+fn is_utc_second_stamp_rejects_calendar_invalid_stamps() {
+    for stamp in [
+        "2026-02-29T00:00:00Z",
+        "2026-02-30T00:00:00Z",
+        "2026-04-31T00:00:00Z",
+        "2026-13-01T00:00:00Z",
+        "2026-01-01T24:00:00Z",
+        "2026-01-01T00:00:60Z",
+        "2026-0a-01T00:00:00Z",
+    ] {
+        assert!(
+            !is_utc_second_stamp(stamp),
+            "calendar-invalid stamp is rejected: {stamp}"
+        );
+    }
+}
+
+#[test]
 fn normalize_updated_stamp_matches_only_the_stamp_and_its_history_entry() {
     let first = rendered_doc_with_stamp("2026-01-01T00:00:01Z");
     let second = rendered_doc_with_stamp("2026-01-01T00:00:02Z");
@@ -26603,12 +26624,32 @@ fn normalize_updated_stamp_rejects_a_malformed_stamp() {
 
 #[test]
 #[should_panic(expected = "expected one `- 2026-01-01T00:00:01Z updated` History entry")]
-fn normalize_updated_stamp_rejects_a_history_entry_missing_its_stamp() {
+fn normalize_updated_stamp_rejects_a_mismatched_history_entry() {
     let mismatched = rendered_doc_with_stamp("2026-01-01T00:00:01Z").replace(
         "- 2026-01-01T00:00:01Z updated\n",
         "- 2026-01-01T00:00:02Z updated\n",
     );
     normalize_updated_stamp(&mismatched);
+}
+
+#[test]
+#[should_panic(expected = "expected one frontmatter `updated` stamp")]
+fn normalize_updated_stamp_rejects_a_duplicated_frontmatter_stamp() {
+    let duplicated = rendered_doc_with_stamp("2026-01-01T00:00:01Z").replace(
+        "updated: \"2026-01-01T00:00:01Z\"\n",
+        "updated: \"2026-01-01T00:00:01Z\"\nupdated: \"2026-01-01T00:00:01Z\"\n",
+    );
+    normalize_updated_stamp(&duplicated);
+}
+
+#[test]
+#[should_panic(expected = "expected one `- 2026-01-01T00:00:01Z updated` History entry")]
+fn normalize_updated_stamp_rejects_a_duplicated_history_entry() {
+    let duplicated = rendered_doc_with_stamp("2026-01-01T00:00:01Z").replace(
+        "- 2026-01-01T00:00:01Z updated\n",
+        "- 2026-01-01T00:00:01Z updated\n- 2026-01-01T00:00:01Z updated\n",
+    );
+    normalize_updated_stamp(&duplicated);
 }
 
 #[tokio::test]
@@ -26691,7 +26732,7 @@ async fn edit_dry_run_element_simulation_reports_post_canonical_text() -> anyhow
     );
     assert_eq!(
         normalised_applied, normalised_text,
-        "the dry-run text equals the persisted text apart from the fresh updated stamp"
+        "the dry-run text equals the applied text apart from the fresh updated stamp"
     );
     assert_eq!(
         fs::read_to_string(&path)?,
