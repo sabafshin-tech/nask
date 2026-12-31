@@ -865,7 +865,8 @@ fn init_inner(
     // never the repository root. A missing tree is skipped with a warning
     // — the ignore writer never creates trees; `nask doctor --fix`
     // reconciles the files once the tree exists. A file that cannot be
-    // read is left untouched, loudly.
+    // read is left untouched, loudly; a stale nask section is replaced
+    // and announced on stderr.
     for note in crate::hygiene::write_scoped_ignores(&vault)? {
         match &note.outcome {
             crate::hygiene::ScopedWrite::TreeMissing => {
@@ -880,6 +881,12 @@ fn init_inner(
             crate::hygiene::ScopedWrite::Unreadable(error) => {
                 eprintln!(
                     "nask: cannot read {} ({error}) — no bytes were written",
+                    note.path.display()
+                );
+            }
+            crate::hygiene::ScopedWrite::Replaced => {
+                eprintln!(
+                    "nask: replaced the nask section in {} with the current section",
                     note.path.display()
                 );
             }

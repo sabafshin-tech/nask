@@ -350,7 +350,9 @@ fn scoped_ignore_check_ignore_matrix_default_trees() {
         return;
     }
     let dir = temp_dir("init-scoped-matrix");
-    for sub in [
+    let parked = format!(".nask/index-trash-{}-0", std::process::id());
+    let parked_file = format!("{parked}/snapshot.json");
+    let mut subdirs: Vec<String> = [
         ".nask/templates/docs",
         ".nask/index",
         ".nask/locks",
@@ -358,7 +360,12 @@ fn scoped_ignore_check_ignore_matrix_default_trees() {
         "issues/open",
         "issues/.archive",
         "issues/proj/.archive",
-    ] {
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    subdirs.push(parked.clone());
+    for sub in subdirs {
         fs::create_dir_all(dir.join(sub)).unwrap();
     }
     git_init(&dir);
@@ -370,6 +377,8 @@ fn scoped_ignore_check_ignore_matrix_default_trees() {
         (".nask/.gitignore", false),
         (".nask/schema.yaml", true),
         (".nask/index/snapshot.json", true),
+        (parked.as_str(), true),
+        (parked_file.as_str(), true),
         (".nask/locks/edit.lock", true),
         ("docs/guide.md", false),
         ("docs/.gitignore", false),

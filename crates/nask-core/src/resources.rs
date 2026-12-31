@@ -162,10 +162,10 @@ pub const ARCHIVE_GITIGNORE_SECTION: &str = include_str!("../resources/misc/arch
 pub const VAULT_GITIGNORE_SECTION: &str = include_str!("../resources/misc/vault-gitignore.txt");
 
 /// The `.nask/.gitignore` scoped section: positive-only
-/// patterns that keep the derived index cache, operation locks, and stale
-/// schema copies untracked while `nask.yaml` and `templates/**` stay
-/// trackable. The first line is the section's marker (its idempotency
-/// key).
+/// patterns that keep the derived index cache (including parked rebuild
+/// siblings), operation locks, and stale schema copies untracked while
+/// `nask.yaml` and `templates/**` stay trackable. The first line is the
+/// section's marker (its idempotency key).
 pub const SCOPED_NASK_GITIGNORE: &str = include_str!("../resources/misc/scoped-nask-gitignore.txt");
 
 /// The docs-tree `.gitignore` scoped section: `.trash/`
