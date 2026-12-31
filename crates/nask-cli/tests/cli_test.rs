@@ -30160,29 +30160,35 @@ fn vault_info_reports_archive_size_and_bound() {
 
     assert!(text.contains("issues: 0"), "{text}");
     assert!(text.contains("archive_markdown_issues: 0"), "{text}");
-    assert!(text.contains("archive_records: 3"), "{text}");
+    assert!(text.contains("archive_closed_records: 3"), "{text}");
     assert!(
-        text.contains("archive_records_by_status: closed=2, in_progress=1"),
+        text.contains("archive_closed_records_by_status: closed=2, in_progress=1"),
         "{text}"
     );
-    assert!(text.contains("archive_bound_bytes: 5242880"), "{text}");
-    assert!(text.contains("archive_rotation_enabled: true"), "{text}");
-    assert!(text.contains("archive_seal_count: 1"), "{text}");
-    assert!(text.contains("archive_residue_count: 1"), "{text}");
     assert!(
-        text.contains("archive_residue_statuses: in_progress"),
+        text.contains("archive_closed_bound_bytes: 5242880"),
+        "{text}"
+    );
+    assert!(
+        text.contains("archive_closed_rotation_enabled: true"),
+        "{text}"
+    );
+    assert!(text.contains("archive_closed_seal_count: 1"), "{text}");
+    assert!(text.contains("archive_closed_residue_count: 1"), "{text}");
+    assert!(
+        text.contains("archive_closed_residue_statuses: in_progress"),
         "{text}"
     );
     assert!(
         text.contains(&format!(
-            "archive_log: issues/.archive/closed.jsonl: {total_bytes} bytes, \
+            "archive_closed_log: issues/.archive/closed.jsonl: {total_bytes} bytes, \
              current {current_bytes} bytes, 1 segment(s), over_bound=false, residue=1"
         )),
         "every per-log number equals the file itself: {text}"
     );
     assert!(
         text.contains(&format!(
-            "archive_segment: issues/.archive/closed-2026-11-001.jsonl: \
+            "archive_closed_segment: issues/.archive/closed-2026-11-001.jsonl: \
              {segment_bytes} bytes, bound 5242880, over_bound=false"
         )),
         "every per-segment number equals the file itself: {text}"
@@ -30277,12 +30283,12 @@ fn archive_list_summary_reports_per_status_and_per_segment() {
     );
     let text = String::from_utf8_lossy(&human.stdout);
     assert!(
-        text.contains("archive_records_by_status: closed=2, in_progress=1"),
+        text.contains("archive_closed_records_by_status: closed=2, in_progress=1"),
         "{text}"
     );
     assert!(
         text.contains(&format!(
-            "archive_segment: issues/.archive/closed-2026-11-001.jsonl: \
+            "archive_closed_segment: issues/.archive/closed-2026-11-001.jsonl: \
              {segment_bytes} bytes, bound 5242880, over_bound=false"
         )),
         "{text}"
@@ -30329,6 +30335,57 @@ fn archive_list_summary_reports_per_status_and_per_segment() {
         ]),
         "the archive block is the closed archive"
     );
+
+    // `--summary --scope trash` prints only the trash per-file row, and
+    // the block that follows is explicitly labelled closed-only.
+    let trash_summary = nask()
+        .current_dir(&fixture.dir)
+        .args(["vault", "archive", "list", "--summary", "--scope", "trash"])
+        .output()
+        .unwrap();
+    assert!(
+        trash_summary.status.success(),
+        "summary trash: {}",
+        String::from_utf8_lossy(&trash_summary.stderr)
+    );
+    let trash_text = String::from_utf8_lossy(&trash_summary.stdout);
+    assert!(
+        trash_text
+            .lines()
+            .any(|line| line.starts_with("issues/.archive/trash.jsonl: ")
+                && line.contains("line(s)")),
+        "the trash per-file row is printed: {trash_text}"
+    );
+    assert!(
+        !trash_text
+            .lines()
+            .any(|line| line.starts_with("issues/.archive/closed") && line.contains("line(s)")),
+        "scope trash prints no closed per-file rows: {trash_text}"
+    );
+    assert!(
+        trash_text.contains("archive_closed_records: 3"),
+        "the block is labelled closed-only: {trash_text}"
+    );
+    assert!(
+        trash_text.contains("archive_closed_log: issues/.archive/closed.jsonl"),
+        "the block names its closed log: {trash_text}"
+    );
+
+    // The `--summary` help says the block describes the closed archive and
+    // ignores `--scope`.
+    let help = nask()
+        .current_dir(&fixture.dir)
+        .args(["vault", "archive", "list", "--help"])
+        .output()
+        .unwrap();
+    let help_flat: String = String::from_utf8_lossy(&help.stdout)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        help_flat.contains("the block describes the closed archive and ignores `--scope`"),
+        "{help_flat}"
+    );
     fs::remove_dir_all(&fixture.dir).ok();
 }
 
@@ -30350,6 +30407,33 @@ fn archive_list_trash_scope() {
         String::from_utf8_lossy(&delete.stderr)
     );
 
+    // A record present in both logs: close, hydrate, then delete — the
+    // ordinary CLI path that leaves the id in `closed.jsonl` and
+    // `trash.jsonl`. The trash row is the terminal record and must win the
+    // default view.
+    let both_id = create_archived_issue(&dir, "Closed then deleted");
+    let hydrate = nask()
+        .current_dir(&dir)
+        .args(["vault", "archive", "hydrate", &both_id])
+        .output()
+        .unwrap();
+    assert!(
+        hydrate.status.success(),
+        "hydrate: {}",
+        String::from_utf8_lossy(&hydrate.stderr)
+    );
+    let both_version = cli_issue_version(&dir, &both_id);
+    let delete_both = nask()
+        .current_dir(&dir)
+        .args(["delete", &both_id, "--expect-version", &both_version])
+        .output()
+        .unwrap();
+    assert!(
+        delete_both.status.success(),
+        "delete hydrated record: {}",
+        String::from_utf8_lossy(&delete_both.stderr)
+    );
+
     let list_scope = |scope: &str| -> serde_json::Value {
         let out = nask()
             .current_dir(&dir)
@@ -30364,15 +30448,18 @@ fn archive_list_trash_scope() {
         parse_json(&out)
     };
     let ids = |value: &serde_json::Value| -> Vec<String> {
-        value["rows"]
+        let mut ids: Vec<String> = value["rows"]
             .as_array()
             .unwrap()
             .iter()
             .map(|row| row["id"].as_str().unwrap().to_string())
-            .collect()
+            .collect();
+        ids.sort();
+        ids
     };
 
-    // Default scope is `all`: both logs are read.
+    // Default scope is `all`: both logs are read, and the cross-log id
+    // appears once — as its trash row.
     let default = nask()
         .current_dir(&dir)
         .args(["vault", "archive", "list", "--json"])
@@ -30381,27 +30468,71 @@ fn archive_list_trash_scope() {
     assert!(default.status.success());
     let default = parse_json(&default);
     let default_ids = ids(&default);
-    assert_eq!(default_ids.len(), 2, "{default_ids:?}");
-    assert!(default_ids.contains(&closed_id));
-    assert!(default_ids.contains(&trash_id));
+    let all_together = {
+        let mut expected = vec![closed_id.clone(), trash_id.clone(), both_id.clone()];
+        expected.sort();
+        expected
+    };
+    assert_eq!(default_ids, all_together, "{default_ids:?}");
+    let both_rows: Vec<&serde_json::Value> = default["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["id"] == both_id)
+        .collect();
+    assert_eq!(
+        both_rows.len(),
+        1,
+        "the cross-log id is listed once: {default}"
+    );
+    assert_eq!(
+        both_rows[0]["log"], "issues/.archive/trash.jsonl",
+        "the trash row is the terminal record: {}",
+        both_rows[0]
+    );
+    assert_eq!(
+        both_rows[0]["status"], "closed",
+        "a trash row carries the status at deletion: {}",
+        both_rows[0]
+    );
 
     let closed = list_scope("closed");
-    assert_eq!(ids(&closed), vec![closed_id]);
-    assert!(
-        closed["rows"][0]["log"]
-            .as_str()
-            .unwrap()
-            .ends_with("issues/.archive/closed.jsonl"),
-        "{closed}"
+    let closed_ids = ids(&closed);
+    let closed_together = {
+        let mut expected = vec![closed_id, both_id.clone()];
+        expected.sort();
+        expected
+    };
+    assert_eq!(closed_ids, closed_together, "{closed_ids:?}");
+    let both_closed = closed["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == both_id)
+        .unwrap();
+    assert_eq!(
+        both_closed["log"], "issues/.archive/closed.jsonl",
+        "scope closed still reads the closed log: {both_closed}"
     );
 
     let trash = list_scope("trash");
-    assert_eq!(ids(&trash), vec![trash_id.clone()]);
-    let trash_row = &trash["rows"][0];
-    assert_eq!(trash_row["status"], "open", "{trash_row}");
+    let trash_ids = ids(&trash);
+    let trash_together = {
+        let mut expected = vec![trash_id.clone(), both_id.clone()];
+        expected.sort();
+        expected
+    };
+    assert_eq!(trash_ids, trash_together, "{trash_ids:?}");
+    let open_trash_row = trash["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == trash_id)
+        .unwrap();
+    assert_eq!(open_trash_row["status"], "open", "{open_trash_row}");
     assert_eq!(
-        trash_row["log"], "issues/.archive/trash.jsonl",
-        "a trash row carries its log: {trash_row}"
+        open_trash_row["log"], "issues/.archive/trash.jsonl",
+        "a trash row carries its log: {open_trash_row}"
     );
 
     let all = list_scope("all");
@@ -30437,6 +30568,43 @@ fn archive_list_trash_scope() {
         assert_eq!(row["deltas"].as_u64().unwrap_or(0), core.deltas as u64);
     }
     assert_eq!(ids(&trash), effective);
+
+    // The arrival-reason text separates trash rows from closed-archive
+    // residue: a trash row's sentence names `restore` and never points at
+    // hydrate. Check the CLI help and the served guide.
+    let help = nask()
+        .current_dir(&dir)
+        .args(["vault", "archive", "list", "--help"])
+        .output()
+        .unwrap();
+    assert!(
+        help.status.success(),
+        "help: {}",
+        String::from_utf8_lossy(&help.stderr)
+    );
+    let help_text = String::from_utf8_lossy(&help.stdout);
+    let help_flat: String = help_text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        help_flat.contains("listed once, as its trash row"),
+        "the help states the dedup rule: {help_flat}"
+    );
+    let (guide, _) = nask_core::resources::read_resource_uri(&vault, "nask://guide/issues")
+        .expect("the issues guide is served");
+    for (surface, raw) in [("help", help_text.as_ref()), ("guide", guide.as_str())] {
+        let flat: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        let sentence = flat
+            .split(". ")
+            .find(|sentence| sentence.to_ascii_lowercase().contains("trash-log row"))
+            .unwrap_or_else(|| panic!("{surface} carries a trash-row arrival sentence: {flat}"));
+        assert!(
+            sentence.contains("vault restore"),
+            "{surface} names restore for trash rows: {sentence}"
+        );
+        assert!(
+            !sentence.contains("hydrate"),
+            "{surface} does not point trash rows at hydrate: {sentence}"
+        );
+    }
 
     // Human trash rows name the carrying log too.
     let human = nask()

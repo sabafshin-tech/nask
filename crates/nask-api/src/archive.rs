@@ -90,17 +90,21 @@ pub struct ArchiveListRow {
     /// The record title.
     pub title: String,
     /// The record's stored status, as stored at archive time (never
-    /// changed by hydration): `closed` arrived by a close; any other
-    /// stored status is residue left in place by an archive-status
-    /// policy that did not archive it — recover such a record with
-    /// `vault archive hydrate`.
+    /// changed by hydration). A closed-log row arrives with the status
+    /// the record held when it was archived: `closed` arrived by a close;
+    /// any other stored status in a closed log is residue — archived under
+    /// a status outside the current archive statuses, cleared by
+    /// `vault archive hydrate` followed by a status transition. A
+    /// trash-log row arrived by deletion and carries the status the issue
+    /// held at deletion; recover it with `vault restore`.
     pub status: String,
     /// The record's project, when it has one; omitted when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     /// The effective `updated_at` (the fold's).
     pub updated_at: String,
-    /// The carrying closed log, vault-relative.
+    /// The carrying archive log, vault-relative (a closed log or
+    /// `trash.jsonl`).
     pub log: String,
     /// Snapshot lines for the id in the carrying log (including
     /// superseded ones); omitted when zero.
@@ -236,16 +240,20 @@ pub struct ArchiveLogInfo {
     pub residue: usize,
 }
 
-/// The archive's size-and-bound block: markdown issue count, archived
-/// records by stored status, per-log and per-segment sizes against the
-/// rotation bound, rotation state, seal count, and residue.
+/// The closed archive's size-and-bound block: markdown issue count,
+/// archived records by stored status, per-log and per-segment sizes
+/// against the rotation bound, rotation state, seal count, and residue.
+/// Trash logs are outside the block — the bound and residue describe the
+/// closed archive only.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct ArchiveInfo {
     /// Markdown issue files under the issues tree (the live working set).
     pub markdown_issues: usize,
-    /// Effective archived records across the closed logs.
+    /// Effective archived records across the closed logs (trash records
+    /// are not counted).
     pub records: usize,
-    /// Effective archived records by stored status, sorted by status.
+    /// Effective closed-archive records by stored status, sorted by
+    /// status.
     pub records_by_status: Vec<ArchiveStatusCount>,
     /// The rotation bound in bytes (`archive.segment.max_bytes`); `0`
     /// means rotation is disabled.
@@ -254,7 +262,7 @@ pub struct ArchiveInfo {
     pub rotation_enabled: bool,
     /// Sealed segment files across every closed log.
     pub seal_count: usize,
-    /// Archived records whose stored status is outside
+    /// Closed-archive records whose stored status is outside
     /// `archive.archive_statuses`.
     pub residue_count: usize,
     /// The stored statuses the residue records carry, sorted; omitted

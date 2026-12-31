@@ -6695,8 +6695,11 @@ fn archive_observability_reports_size_bound_seals_and_residue() {
     );
 
     let config = vault.archive_config().unwrap();
-    let obs = archive::archive_observability(&vault, &config).unwrap();
-    assert_eq!(obs.markdown_issues, 0);
+    let obs = archive::archive_observability(&vault, &config, 7).unwrap();
+    assert_eq!(
+        obs.markdown_issues, 7,
+        "the caller's markdown issue count is reported verbatim"
+    );
     assert_eq!(obs.records, 3);
     assert_eq!(
         obs.records_by_status,
@@ -6729,7 +6732,7 @@ fn archive_observability_reports_size_bound_seals_and_residue() {
     // Rotation off (`0`) disables the bound comparison.
     set_archive_config(&vault, "archive:\n  segment:\n    max_bytes: 0");
     let off_config = vault.archive_config().unwrap();
-    let off = archive::archive_observability(&vault, &off_config).unwrap();
+    let off = archive::archive_observability(&vault, &off_config, 0).unwrap();
     assert_eq!(off.bound_bytes, 0);
     assert!(!off.rotation_enabled);
     assert!(!off.logs[0].over_bound);
@@ -6748,7 +6751,7 @@ fn archive_observability_flags_an_over_bound_file_against_the_bound() {
     write_log(&vault, "closed.jsonl", &lines);
 
     let config = vault.archive_config().unwrap();
-    let obs = archive::archive_observability(&vault, &config).unwrap();
+    let obs = archive::archive_observability(&vault, &config, 0).unwrap();
     let log = &obs.logs[0];
     assert_eq!(log.current_bytes, fs::metadata(&log.current).unwrap().len());
     assert!(log.current_bytes > 4096);
@@ -6820,14 +6823,58 @@ fn list_archive_records_scope_selects_closed_trash_and_all() {
     )
     .unwrap();
     assert_eq!(all_rows.len(), 3, "{all_rows:?}");
+    assert_eq!(
+        all_rows.iter().filter(|row| row.id == both.id).count(),
+        1,
+        "a record in both logs appears once: {all_rows:?}"
+    );
     let both_row = all_rows.iter().find(|row| row.id == both.id).unwrap();
     assert!(
-        both_row.log.ends_with("closed.jsonl"),
-        "a record in both logs appears once, as the closed row: {}",
+        both_row.log.ends_with("trash.jsonl"),
+        "the trash row is the terminal record and wins: {}",
         both_row.log
     );
     let trash_row = all_rows.iter().find(|row| row.id == trashed.id).unwrap();
     assert!(trash_row.log.ends_with("trash.jsonl"), "{}", trash_row.log);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn archive_state_exposes_record_statuses_for_the_observability_block() {
+    let vault = temp_vault("state-statuses");
+    let template = create_and_close(&vault, "Status template", "done");
+    fs::write(archive_path(&vault, "closed.jsonl"), "").unwrap();
+    let mut closed = template.clone();
+    closed.id = "NASK-aaa001".to_string();
+    let mut residue = template;
+    residue.id = "NASK-zzz001".to_string();
+    residue.status = IssueStatus::InProgress;
+    write_log(
+        &vault,
+        "closed.jsonl",
+        &[
+            archive::archive_line(&closed).unwrap(),
+            archive::archive_line(&residue).unwrap(),
+        ],
+    );
+
+    let config = vault.archive_config().unwrap();
+    let state = archive::archive_state(&vault, &config).unwrap();
+    assert_eq!(state.logs.len(), 1);
+    let log = &state.logs[0];
+    assert_eq!(
+        log.record_statuses,
+        vec![
+            ("NASK-aaa001".to_string(), IssueStatus::Closed),
+            ("NASK-zzz001".to_string(), IssueStatus::InProgress),
+        ],
+        "statuses arrive in id order, straight from the state walk"
+    );
+    assert_eq!(
+        log.residue,
+        vec![("NASK-zzz001".to_string(), IssueStatus::InProgress)],
+        "residue is the same map filtered by the archive statuses"
+    );
     fs::remove_dir_all(&vault.root).ok();
 }
 

@@ -3937,11 +3937,14 @@ pub struct ArchivedRecordRow {
     pub id: String,
     /// The record title.
     pub title: String,
-    /// The record's stored status (never changed by hydration). A record
-    /// arrives with the status it held when it was archived: `closed` is
-    /// a close, and any other stored status is residue left in place by
-    /// an archive-status policy that did not archive it — recover such a
-    /// record with `vault archive hydrate`.
+    /// The record's stored status (never changed by hydration). A
+    /// closed-log row arrives with the status the record held when it was
+    /// archived: `closed` is a close, and any other stored status in a
+    /// closed log is residue — archived under a status outside the current
+    /// archive statuses; materialise it with `vault archive hydrate` and
+    /// take it through a status transition to clear it. A trash-log row
+    /// arrived by deletion and carries the status the issue held at
+    /// deletion; recover it with `vault restore`.
     pub status: IssueStatus,
     /// The record's project, when it has one.
     pub project: Option<String>,
@@ -4087,9 +4090,10 @@ fn push_archive_rows(
 /// reports) — and the fold is the same last-snapshot-plus-deltas walk the
 /// read paths use, across the whole segment set.
 ///
-/// An id present in more than one log appears once: closed logs are
-/// discovered before trash logs, and the stable sort plus deduplication
-/// keeps the first row.
+/// An id present in more than one log appears once: the trash row wins — a
+/// delete is the terminal record class the read, hydrate, and restore
+/// paths treat as authoritative — and among closed logs the first in
+/// discovery order wins (the stable sort keeps discovery order).
 ///
 /// # Errors
 ///
@@ -4127,7 +4131,10 @@ pub fn list_archive_records(
             push_archive_rows(&mut rows, &live_stems, fold, filter, since, until);
         }
     }
-    rows.sort_by(|a, b| a.id.cmp(&b.id));
+    rows.sort_by(|a, b| {
+        let rank = |row: &ArchivedRecordRow| usize::from(!is_trash_log(Path::new(&row.log)));
+        a.id.cmp(&b.id).then_with(|| rank(a).cmp(&rank(b)))
+    });
     rows.dedup_by(|a, b| a.id == b.id);
     Ok(rows)
 }
@@ -4866,6 +4873,11 @@ pub struct ClosedLogState {
     /// (or a hand-edited log). Reported with `vault archive hydrate` as the
     /// recovery path; never repaired automatically.
     pub residue: Vec<(String, IssueStatus)>,
+    /// Every effective record's id and stored status in this log, in id
+    /// order — the same index walk that feeds [`Self::residue`], so the
+    /// observability block reads the status buckets without a second pass
+    /// over the log.
+    pub record_statuses: Vec<(String, IssueStatus)>,
     /// The rotation bound in force; `0` disables the bound term.
     pub bound: u64,
 }
@@ -4973,14 +4985,20 @@ pub fn archive_state(vault: &Vault, config: &ArchiveConfig) -> Result<ArchiveSta
         let superseded_lines = index
             .as_ref()
             .map_or(0, |index| superseded_line_count(&log, index).unwrap_or(0));
-        let mut residue: Vec<(String, IssueStatus)> = index.map_or_default(|index| {
-            index
-                .last_status
-                .into_iter()
-                .filter(|(_, status)| !config.archive_statuses.contains(status))
-                .collect()
-        });
-        residue.sort_by(|left, right| left.0.cmp(&right.0));
+        let mut record_statuses: Vec<(String, IssueStatus)> =
+            index.as_ref().map_or_else(Vec::new, |index| {
+                index
+                    .last_status
+                    .iter()
+                    .map(|(id, status)| (id.clone(), *status))
+                    .collect()
+            });
+        record_statuses.sort_by(|left, right| left.0.cmp(&right.0));
+        let residue: Vec<(String, IssueStatus)> = record_statuses
+            .iter()
+            .filter(|(_, status)| !config.archive_statuses.contains(status))
+            .cloned()
+            .collect();
         logs.push(ClosedLogState {
             log,
             findings: log_findings,
@@ -4989,6 +5007,7 @@ pub fn archive_state(vault: &Vault, config: &ArchiveConfig) -> Result<ArchiveSta
             superseded_lines,
             over_bound,
             residue,
+            record_statuses,
             bound,
         });
     }
@@ -5060,35 +5079,50 @@ pub struct ArchiveObservability {
 
 /// Measure the closed archive's size, bound, seals, and residue.
 ///
-/// One walk surface for the observability block: the log set, bound, and
-/// residue come from [`archive_state`] (the predicate doctor reports and
-/// repairs from), the status buckets from [`closed_effective_records`],
-/// and every byte count from the file itself. A seal is a file: the seal
-/// count is the number of well-formed segment files across the closed
-/// logs, never a stored counter.
+/// One walk surface for the observability block: the log set, bound,
+/// residue, and stored-status buckets come from [`archive_state`] (the
+/// predicate doctor reports and repairs from — one state walk, no second
+/// archive pass), every byte count from the file itself, and the markdown
+/// issue count from the caller (`vault_counts`, so the issues tree is
+/// walked once). A seal is a file: the seal count is the number of
+/// well-formed segment files across the closed logs, never a stored
+/// counter.
+///
+/// `markdown_issues` is the live working-set count
+/// ([`crate::vault::VaultCounts::issue_count`]) reported verbatim; `0` is
+/// the empty-vault value.
 ///
 /// # Errors
 ///
 /// [`ArchiveError::Io`] on filesystem errors; [`ArchiveError::Issue`]
-/// when a closed log cannot be folded or the issues tree cannot be walked.
+/// when the archive state cannot be collected.
 pub fn archive_observability(
     vault: &Vault,
     config: &ArchiveConfig,
+    markdown_issues: usize,
 ) -> Result<ArchiveObservability, ArchiveError> {
-    let markdown_issues = crate::index::markdown_files(vault, &vault.issues_dir())
-        .map_err(IssueError::from)?
-        .len();
     let state = archive_state(vault, config)?;
-    let records = closed_effective_records(vault)?;
+    // The effective record set across the closed logs: the first log in
+    // discovery order carries the record (matching the fold the read paths
+    // apply), and a log that does not parse contributes nothing — the same
+    // lenient rule as the residue term.
+    let mut record_statuses: std::collections::BTreeMap<String, IssueStatus> =
+        std::collections::BTreeMap::new();
+    for log_state in &state.logs {
+        for (id, status) in &log_state.record_statuses {
+            let _ = record_statuses.entry(id.clone()).or_insert(*status);
+        }
+    }
     let mut status_counts: std::collections::BTreeMap<String, (IssueStatus, usize)> =
         std::collections::BTreeMap::new();
-    for record in &records {
+    for status in record_statuses.values() {
         let entry = status_counts
-            .entry(record.status.to_string())
-            .or_insert((record.status, 0));
+            .entry(status.to_string())
+            .or_insert((*status, 0));
         entry.1 += 1;
     }
     let records_by_status: Vec<(IssueStatus, usize)> = status_counts.into_values().collect();
+    let records = record_statuses.len();
     let bound = config.segment_max_bytes;
     let mut logs = Vec::with_capacity(state.logs.len());
     let mut seal_count = 0usize;
@@ -5128,7 +5162,7 @@ pub fn archive_observability(
     }
     Ok(ArchiveObservability {
         markdown_issues,
-        records: records.len(),
+        records,
         records_by_status,
         bound_bytes: bound,
         rotation_enabled: bound > 0,

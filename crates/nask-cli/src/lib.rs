@@ -965,11 +965,16 @@ pub enum VaultArchiveCommands {
     /// One row per archived id across the selected logs, with its stored
     /// status, project, effective `updated_at`, record counts (snapshots
     /// and folded deltas), and whether a live markdown file shadows it.
-    /// The stored status is the one the record was archived with: `closed`
-    /// arrived by a close; any other status is residue left in place by
-    /// an archive-status policy that did not archive it — hydrating the
-    /// record restores it to markdown. By default every closed and trash
-    /// log is read; `--scope` narrows the set. Exit codes: 0 = rows;
+    ///
+    /// A closed-log row arrives with the status the record held when it
+    /// was archived: `closed` arrived by a close; any other stored status
+    /// in a closed log is residue — archived under a status outside the
+    /// current archive statuses, cleared by `vault archive hydrate`
+    /// followed by a status transition. A trash-log row arrived by
+    /// deletion and carries the status the issue held at deletion; recover
+    /// it with `vault restore`. An id present in both a closed and a trash
+    /// log is listed once, as its trash row. By default every closed and
+    /// trash log is read; `--scope` narrows the set. Exit codes: 0 = rows;
     /// 1 = no match; 2 = error.
     List {
         /// Which archive logs to read: `closed`, `trash`, or `all`
@@ -997,10 +1002,11 @@ pub enum VaultArchiveCommands {
         /// `YYYY-MM-DD`; a date covers the whole UTC day)
         #[arg(long, value_name = "TIME")]
         until: Option<String>,
-        /// Print per-log counts, sizes, and dirty ratios with the archive
-        /// size-and-bound block (per-status counts, per-segment bytes
-        /// against the bound, rotation state, seal count, and residue)
-        /// instead of rows
+        /// Print per-log counts, sizes, and dirty ratios with the closed
+        /// archive's size-and-bound block (per-status counts, per-segment
+        /// bytes against the bound, rotation state, seal count, and
+        /// residue) instead of rows; the block describes the closed archive
+        /// and ignores `--scope`
         #[arg(
             long,
             conflicts_with_all = ["status", "project", "id", "since", "until", "limit", "offset"]

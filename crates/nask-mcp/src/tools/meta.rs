@@ -90,10 +90,12 @@ impl NaskServer {
             let archive_config = vault.archive_config().map_err(|error| {
                 crate::tools::ToolError::rejection(format!("nask.yaml: {error}"))
             })?;
-            let archive_observability =
-                nask_core::archive::archive_observability(&vault, &archive_config).map_err(
-                    |error| crate::tools::ToolError::rejection(format!("vault info: {error}")),
-                )?;
+            let archive_observability = nask_core::archive::archive_observability(
+                &vault,
+                &archive_config,
+                counts.issue_count(),
+            )
+            .map_err(|error| crate::tools::ToolError::rejection(format!("vault info: {error}")))?;
             Ok::<_, crate::tools::ToolError>(VaultInfoResult {
                 root: vault.root.display().to_string(),
                 doc_count: counts.doc_count(),

@@ -1137,6 +1137,17 @@ impl VaultCounts {
     }
 }
 
+/// Markdown issue files under the issues tree — the live issue working
+/// set, the count the archive observability block reports beside the
+/// archived records.
+///
+/// # Errors
+///
+/// [`crate::index::IndexError`] when the issues-tree walk fails.
+pub fn markdown_issue_count(vault: &Vault) -> Result<usize, crate::index::IndexError> {
+    Ok(crate::index::markdown_files(vault, &vault.issues_dir())?.len())
+}
+
 /// Count the vault's documents and issues for the `vault info` surfaces.
 ///
 /// One projection feeds both faces: the docs-tree and issues-tree
@@ -1150,7 +1161,7 @@ impl VaultCounts {
 pub fn vault_counts(vault: &Vault) -> Result<VaultCounts, crate::index::IndexError> {
     Ok(VaultCounts {
         docs_tree: crate::index::markdown_files(vault, &vault.docs_dir())?.len(),
-        issues_tree: crate::index::markdown_files(vault, &vault.issues_dir())?.len(),
+        issues_tree: markdown_issue_count(vault)?,
         managed_entries: crate::target::resolvable_register_keys(vault).len(),
     })
 }

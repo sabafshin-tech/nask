@@ -1989,7 +1989,8 @@ struct ResourcesListEntry {
 }
 
 /// `vault info`: vault facts (root, doc/issue counts, blocks mode,
-/// auto-index toggle, index staleness) — the CLI counterpart of the MCP
+/// auto-index toggle, index staleness, effective workflow, and the closed
+/// archive's size-and-bound block) — the CLI counterpart of the MCP
 /// `vault_info` tool, mirroring its field names so scripts can treat both
 /// as one surface (parity by construction). The staleness hint names the
 /// explicit `nask vault index rebuild` verb.
@@ -2016,7 +2017,8 @@ fn cmd_vault_info() -> anyhow::Result<()> {
     let archive_config = vault
         .archive_config()
         .map_err(|error| anyhow::anyhow!("nask.yaml: {error}"))?;
-    let archive_observability = archive::archive_observability(&vault, &archive_config)?;
+    let archive_observability =
+        archive::archive_observability(&vault, &archive_config, counts.issue_count())?;
     let archive_info = ArchiveInfo::from_observability(&vault, &archive_observability);
     println!("root: {}", vault.root.display());
     println!("docs: {}", counts.doc_count());
@@ -2059,15 +2061,17 @@ fn cmd_vault_info() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Render the archive size-and-bound block shared by `vault info` and
-/// `vault archive list --summary` as `key: value` lines mirroring the
-/// `ArchiveInfo` field names.
+/// Render the closed archive's size-and-bound block shared by `vault info`
+/// and `vault archive list --summary` as `key: value` lines mirroring the
+/// `ArchiveInfo` field names; every closed-archive line carries the
+/// `archive_closed_` prefix so the block cannot be read as the listed
+/// scope's totals.
 fn render_archive_block(archive: &ArchiveInfo) {
     println!("archive_markdown_issues: {}", archive.markdown_issues);
-    println!("archive_records: {}", archive.records);
+    println!("archive_closed_records: {}", archive.records);
     if !archive.records_by_status.is_empty() {
         println!(
-            "archive_records_by_status: {}",
+            "archive_closed_records_by_status: {}",
             archive
                 .records_by_status
                 .iter()
@@ -2076,19 +2080,22 @@ fn render_archive_block(archive: &ArchiveInfo) {
                 .join(", ")
         );
     }
-    println!("archive_bound_bytes: {}", archive.bound_bytes);
-    println!("archive_rotation_enabled: {}", archive.rotation_enabled);
-    println!("archive_seal_count: {}", archive.seal_count);
-    println!("archive_residue_count: {}", archive.residue_count);
+    println!("archive_closed_bound_bytes: {}", archive.bound_bytes);
+    println!(
+        "archive_closed_rotation_enabled: {}",
+        archive.rotation_enabled
+    );
+    println!("archive_closed_seal_count: {}", archive.seal_count);
+    println!("archive_closed_residue_count: {}", archive.residue_count);
     if !archive.residue_statuses.is_empty() {
         println!(
-            "archive_residue_statuses: {}",
+            "archive_closed_residue_statuses: {}",
             archive.residue_statuses.join(", ")
         );
     }
     for log in &archive.logs {
         println!(
-            "archive_log: {}: {} bytes, current {} bytes, {} segment(s), \
+            "archive_closed_log: {}: {} bytes, current {} bytes, {} segment(s), \
              over_bound={}, residue={}",
             log.current,
             log.bytes,
@@ -2099,7 +2106,7 @@ fn render_archive_block(archive: &ArchiveInfo) {
         );
         for segment in &log.segments {
             println!(
-                "archive_segment: {}: {} bytes, bound {}, over_bound={}",
+                "archive_closed_segment: {}: {} bytes, bound {}, over_bound={}",
                 segment.path, segment.bytes, archive.bound_bytes, segment.over_bound
             );
         }
@@ -5785,7 +5792,9 @@ fn cmd_vault_archive_list(args: &ArchiveListArgs) -> anyhow::Result<()> {
         let archive_config = vault
             .archive_config()
             .map_err(|error| anyhow::anyhow!("nask.yaml: {error}"))?;
-        let observability = archive::archive_observability(&vault, &archive_config)?;
+        let markdown_issues = nask_core::vault::markdown_issue_count(&vault)?;
+        let observability =
+            archive::archive_observability(&vault, &archive_config, markdown_issues)?;
         let result = ArchiveSummaryResult::from_report(&vault, &stats, &observability);
         if args.json {
             print_json(&result);
