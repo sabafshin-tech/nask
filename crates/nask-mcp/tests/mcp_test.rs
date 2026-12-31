@@ -26435,6 +26435,182 @@ async fn wait_for_fresh_second() {
     }
 }
 
+/// Placeholder both normalised comparisons use in place of a freshly minted
+/// `updated` stamp.
+const UPDATED_STAMP_PLACEHOLDER: &str = "<updated-stamp>";
+
+/// Split a rendered doc into its frontmatter block (between the fences) and
+/// the text after the closing fence.
+fn split_frontmatter(text: &str) -> (&str, &str) {
+    text.strip_prefix("---\n")
+        .and_then(|rest| rest.split_once("\n---\n"))
+        .expect("the doc opens with a fenced frontmatter block")
+}
+
+/// The doc's frontmatter `updated` stamp, which must be a UTC RFC 3339
+/// second stamp (`YYYY-MM-DDTHH:MM:SSZ`).
+fn doc_updated_stamp(text: &str) -> String {
+    let (frontmatter, _) = split_frontmatter(text);
+    let stamps: Vec<String> = frontmatter
+        .lines()
+        .filter_map(|line| line.strip_prefix("updated:"))
+        .map(|value| value.trim().trim_matches('"').to_string())
+        .collect();
+    let [stamp] = stamps.as_slice() else {
+        panic!("expected one frontmatter `updated` stamp, found {stamps:?}");
+    };
+    assert!(
+        is_utc_second_stamp(stamp),
+        "the `updated` stamp is a UTC RFC 3339 second stamp: {stamp}"
+    );
+    stamp.clone()
+}
+
+/// Whether `stamp` is a calendar-valid UTC RFC 3339 second stamp
+/// (`YYYY-MM-DDTHH:MM:SSZ`).
+fn is_utc_second_stamp(stamp: &str) -> bool {
+    let bytes = stamp.as_bytes();
+    if bytes.len() != 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+        || bytes[19] != b'Z'
+    {
+        return false;
+    }
+    let number = |range: std::ops::Range<usize>| -> Option<u32> {
+        let field = stamp.get(range)?;
+        if field.bytes().all(|byte| byte.is_ascii_digit()) {
+            field.parse().ok()
+        } else {
+            None
+        }
+    };
+    let (Some(year), Some(month), Some(day), Some(hour), Some(minute), Some(second)) = (
+        number(0..4),
+        number(5..7),
+        number(8..10),
+        number(11..13),
+        number(14..16),
+        number(17..19),
+    ) else {
+        return false;
+    };
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let last_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=last_day).contains(&day) && hour <= 23 && minute <= 59 && second <= 59
+}
+
+/// Normalise a rendered doc's fresh `updated` stamp — the frontmatter line
+/// and its paired `- <ts> updated` History entry — returning the normalised
+/// text and the stamp the document carried. Panics when the stamp or entry
+/// is absent, malformed, repeated, or the pair disagrees.
+fn normalize_updated_stamp(text: &str) -> (String, String) {
+    let stamp = doc_updated_stamp(text);
+    let (frontmatter, rest) = split_frontmatter(text);
+    let normalised_frontmatter = frontmatter
+        .lines()
+        .map(|line| {
+            if line.starts_with("updated:") {
+                line.replace(&stamp, UPDATED_STAMP_PLACEHOLDER)
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let entry = format!("- {stamp} updated");
+    let mut history_entries = 0_u8;
+    let normalised_rest = rest
+        .split_inclusive('\n')
+        .map(|line| {
+            let (content, newline) = match line.strip_suffix('\n') {
+                Some(content) => (content, "\n"),
+                None => (line, ""),
+            };
+            if content == entry {
+                history_entries += 1;
+                format!("- {UPDATED_STAMP_PLACEHOLDER} updated{newline}")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<String>();
+    assert_eq!(
+        history_entries, 1,
+        "expected one `{entry}` History entry: {rest}"
+    );
+    (
+        format!("---\n{normalised_frontmatter}\n---\n{normalised_rest}"),
+        stamp,
+    )
+}
+
+fn rendered_doc_with_stamp(stamp: &str) -> String {
+    format!(
+        "---\nid: \"TEST-aaaaaa\"\ntype: \"doc\"\ntitle: \"Normalise\"\ncreated: \"2026-01-01T00:00:00Z\"\nupdated: \"{stamp}\"\n---\n\n# Normalise\n\n## Summary\n\nsum\n\n<details>\n<summary>History (2 entries) — auto-generated; use nask history tools, do not edit manually</summary>\n\n## History\n\n- 2026-01-01T00:00:00Z created\n- {stamp} updated\n\n</details>\n"
+    )
+}
+
+#[test]
+fn normalize_updated_stamp_matches_only_the_stamp_and_its_history_entry() {
+    let first = rendered_doc_with_stamp("2026-01-01T00:00:01Z");
+    let second = rendered_doc_with_stamp("2026-01-01T00:00:02Z");
+    let (normalised_first, first_stamp) = normalize_updated_stamp(&first);
+    let (normalised_second, second_stamp) = normalize_updated_stamp(&second);
+    assert_eq!(first_stamp, "2026-01-01T00:00:01Z");
+    assert_eq!(second_stamp, "2026-01-01T00:00:02Z");
+    assert_eq!(
+        normalised_first, normalised_second,
+        "only the fresh stamp differs"
+    );
+
+    let body_changed = first.replace("sum", "different");
+    assert_ne!(
+        normalize_updated_stamp(&body_changed).0,
+        normalised_first,
+        "a body difference still differs"
+    );
+    let title_changed = first.replace("\"Normalise\"", "\"Renamed\"");
+    assert_ne!(
+        normalize_updated_stamp(&title_changed).0,
+        normalised_first,
+        "a non-stamp frontmatter difference still differs"
+    );
+}
+
+#[test]
+#[should_panic(expected = "expected one frontmatter `updated` stamp")]
+fn normalize_updated_stamp_rejects_a_missing_stamp() {
+    let missing = rendered_doc_with_stamp("2026-01-01T00:00:01Z")
+        .replace("updated: \"2026-01-01T00:00:01Z\"\n", "");
+    normalize_updated_stamp(&missing);
+}
+
+#[test]
+#[should_panic(expected = "the `updated` stamp is a UTC RFC 3339 second stamp")]
+fn normalize_updated_stamp_rejects_a_malformed_stamp() {
+    normalize_updated_stamp(&rendered_doc_with_stamp("2026-01-01T00:00:1Z"));
+}
+
+#[test]
+#[should_panic(expected = "expected one `- 2026-01-01T00:00:01Z updated` History entry")]
+fn normalize_updated_stamp_rejects_a_history_entry_missing_its_stamp() {
+    let mismatched = rendered_doc_with_stamp("2026-01-01T00:00:01Z").replace(
+        "- 2026-01-01T00:00:01Z updated\n",
+        "- 2026-01-01T00:00:02Z updated\n",
+    );
+    normalize_updated_stamp(&mismatched);
+}
+
 #[tokio::test]
 async fn edit_dry_run_element_simulation_reports_post_canonical_text() -> anyhow::Result<()> {
     let vault = Vault::init(&temp_vault("dry-element-simulate"), "TEST")?;
@@ -26456,6 +26632,7 @@ async fn edit_dry_run_element_simulation_reports_post_canonical_text() -> anyhow
     let version = read_version(&client, &doc_id).await?;
     let path = doc_path(&vault.root, "dry-element");
     let before = fs::read_to_string(&path)?;
+    let before_stamp = doc_updated_stamp(&before);
     let operations = json!([
         {"op": "section_add", "content": "## Added\n\nnew\n", "position": "end"}
     ]);
@@ -26482,9 +26659,10 @@ async fn edit_dry_run_element_simulation_reports_post_canonical_text() -> anyhow
     );
     let text = payload["text"].as_str().expect("text").to_string();
     assert!(text.contains("## Added"), "{text}");
+    let (normalised_text, dry_stamp) = normalize_updated_stamp(&text);
     assert!(
-        text.contains(" updated"),
-        "the canonical preparation rides the candidate text: {text}"
+        dry_stamp > before_stamp,
+        "the dry-run stamp advances past the pre-edit stamp: {before_stamp} -> {dry_stamp}"
     );
     assert_eq!(fs::read_to_string(&path)?, before, "dry run writes nothing");
 
@@ -26505,12 +26683,21 @@ async fn edit_dry_run_element_simulation_reports_post_canonical_text() -> anyhow
         first_text(&applied)
     );
     let applied_payload = applied.structured_content.expect("applied payload");
-    assert_eq!(
-        applied_payload["text"],
-        json!(text),
-        "the dry-run text equals the persisted text"
+    let applied_text = applied_payload["text"].as_str().expect("applied text");
+    let (normalised_applied, applied_stamp) = normalize_updated_stamp(applied_text);
+    assert!(
+        applied_stamp > before_stamp,
+        "the applied stamp advances past the pre-edit stamp: {before_stamp} -> {applied_stamp}"
     );
-    assert_eq!(fs::read_to_string(&path)?, text);
+    assert_eq!(
+        normalised_applied, normalised_text,
+        "the dry-run text equals the persisted text apart from the fresh updated stamp"
+    );
+    assert_eq!(
+        fs::read_to_string(&path)?,
+        applied_text,
+        "the persisted file carries the applied text"
+    );
 
     teardown(server_handle, client).await;
     Ok(())
