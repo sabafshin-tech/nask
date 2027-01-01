@@ -19905,6 +19905,31 @@ fn issue_edit_on_archived_real_change_strips_stale_hash_and_bumps_updated_at() {
     let closed_file = issue_file(&dir, &id);
     assert!(!closed_file.is_file());
 
+    // The archived record's timestamp is the "before" for the refresh
+    // check. The canonical timestamp has second precision, so wait for the
+    // clock to leave that second and a real refresh is strictly newer.
+    let archived_show = nask()
+        .current_dir(&dir)
+        .args(["issue", "show", &id, "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        archived_show.status.success(),
+        "show --json before the edit: {}",
+        String::from_utf8_lossy(&archived_show.stderr)
+    );
+    let archived: serde_json::Value = serde_json::from_slice(&archived_show.stdout).unwrap();
+    let updated_before = archived["updated_at"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the archived issue reports updated_at: {archived}"))
+        .to_string();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while nask_core::issue::now_rfc3339() == updated_before && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let edit_second = nask_core::issue::now_rfc3339();
+
     // Keep the edit in Description, ahead of the managed History details.
     let script = editor_script(
         &dir,
@@ -19944,10 +19969,20 @@ awk '{
     );
     assert!(!text.contains("content_hash"), "{text}");
     assert!(!text.contains("word_count"), "{text}");
+    let updated_after = text
+        .lines()
+        .find_map(|line| line.strip_prefix("updated_at: \""))
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or_else(|| panic!("the materialized issue carries updated_at: {text}"));
     assert!(
-        text.lines()
-            .any(|line| line.starts_with("updated_at: \"2026-")),
-        "updated_at must be refreshed on a real edit"
+        updated_after > updated_before.as_str(),
+        "updated_at must be refreshed on a real edit: {updated_before} -> {updated_after}"
+    );
+    let now = nask_core::issue::now_rfc3339();
+    assert!(
+        (edit_second.as_str()..=now.as_str()).contains(&updated_after),
+        "the refreshed updated_at is the edit's current timestamp: {updated_after} not in \
+         {edit_second}..={now}"
     );
 
     // The issue is active again (file-backed) and shows the new body.
