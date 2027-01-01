@@ -675,6 +675,10 @@ fn doctor_fix_refuses_a_removal_that_would_dangle_an_alias() {
         before,
         "a refused dry run writes nothing"
     );
+    assert!(
+        !archive_area_healthy(&vault, true, true),
+        "a refused plan leaves the dry-run projection unhealthy, as the real run does"
+    );
 
     let (rows, _) = archive_area_run(&vault, true, false);
     assert!(
@@ -687,6 +691,10 @@ fn doctor_fix_refuses_a_removal_that_would_dangle_an_alias() {
         fs::read_to_string(&path).unwrap(),
         before,
         "a refused repair writes nothing"
+    );
+    assert!(
+        !archive_area_healthy(&vault, true, false),
+        "the real run refuses the removal and reports the residual state unhealthy"
     );
     fs::remove_dir_all(&vault.root).ok();
 }
