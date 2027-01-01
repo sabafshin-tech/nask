@@ -651,6 +651,35 @@ fn doctor_fix_refuses_a_removal_that_would_dangle_an_alias() {
     let vault = init_vault("retired-dangling-alias");
     let before = "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  hard_limit: &hl 1000\nref: *hl\n";
     let path = write_raw_config(&vault, before);
+
+    // The dry run refuses the same removal instead of promising it.
+    let (dry_rows, planned) = archive_area_run(&vault, true, true);
+    assert!(
+        planned
+            .iter()
+            .any(|row| row.contains("removing the retired keys") && row.contains("unparseable")),
+        "the dry run carries the refusal reason: {planned:?}"
+    );
+    assert!(
+        planned.iter().all(|row| !row.contains("would remove")),
+        "the dry run promises no removal the real run refuses: {planned:?}"
+    );
+    assert!(
+        dry_rows
+            .iter()
+            .any(|row| row.contains("archive.hard_limit") && row.contains("retired")),
+        "the dry run still names every retired key: {dry_rows:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "a refused dry run writes nothing"
+    );
+    assert!(
+        !archive_area_healthy(&vault, true, true),
+        "a refused plan leaves the dry-run projection unhealthy, as the real run does"
+    );
+
     let (rows, _) = archive_area_run(&vault, true, false);
     assert!(
         rows.iter()
@@ -662,6 +691,42 @@ fn doctor_fix_refuses_a_removal_that_would_dangle_an_alias() {
         fs::read_to_string(&path).unwrap(),
         before,
         "a refused repair writes nothing"
+    );
+    assert!(
+        !archive_area_healthy(&vault, true, false),
+        "the real run refuses the removal and reports the residual state unhealthy"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn doctor_fix_removes_retired_keys_around_a_deeper_comment() {
+    let vault = init_vault("retired-deeper-comment-overlap");
+    let path = write_raw_config(
+        &vault,
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  hard_limit:\n    - 1000\n    # deeper note inside the sequence indentation\n  retention:\n    max_lines: 5\nindex:\n  auto: true\n",
+    );
+    let (rows, repairs) = archive_area_run(&vault, true, false);
+    assert!(
+        repairs
+            .iter()
+            .any(|row| row.contains("removed archive.hard_limit")),
+        "{repairs:?}"
+    );
+    assert!(
+        repairs
+            .iter()
+            .any(|row| row.contains("removed archive.retention")),
+        "{repairs:?}"
+    );
+    assert!(
+        rows.iter().all(|row| !row.contains("failed")),
+        "the two removals do not refuse each other: {rows:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\nindex:\n  auto: true\n",
+        "both retired keys and the comment between them go"
     );
     fs::remove_dir_all(&vault.root).ok();
 }
@@ -958,6 +1023,10 @@ fn doctor_fix_is_byte_identical_or_leaves_no_retired_key() {
         (
             "attached nested comment",
             "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  # retention note\n  retention:\n    max_lines: 5\nindex:\n  auto: true\n",
+        ),
+        (
+            "deeper comment between retired keys",
+            "version: \"1\"\nprefix: NASK\nstatus_fsm: false\narchive:\n  format: jsonl\n  hard_limit:\n    - 1000\n    # deeper note inside the sequence indentation\n  retention:\n    max_lines: 5\nindex:\n  auto: true\n",
         ),
         (
             "trailing comment after block",

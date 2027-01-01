@@ -751,14 +751,20 @@ fn plan_key_removal(
         })?;
         spans.push(comment_policy_span(text, span));
     }
+    // Overlapping requested spans merge into their union: every node they
+    // name is being removed, so a shared comment line (a deeper comment
+    // inside one block that also reads as the next key's attached comment)
+    // is removed once with them.
     spans.sort_unstable_by_key(|span| span.start);
-    if spans.windows(2).any(|pair| pair[0].end > pair[1].start) {
-        return Err(config::ConfigError::Patch(
-            "the removals overlap in nask.yaml; remove the keys by hand".to_string(),
-        ));
+    let mut merged: Vec<std::ops::Range<usize>> = Vec::with_capacity(spans.len());
+    for span in spans {
+        match merged.last_mut() {
+            Some(last) if span.start < last.end => last.end = last.end.max(span.end),
+            _ => merged.push(span),
+        }
     }
     let mut candidate = text.to_string();
-    for span in spans.iter().rev() {
+    for span in merged.iter().rev() {
         candidate.replace_range(span.clone(), "");
     }
 

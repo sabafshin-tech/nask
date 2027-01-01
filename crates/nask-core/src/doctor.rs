@@ -2814,19 +2814,35 @@ fn archive_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
             let routes: Vec<Vec<&str>> =
                 retired.iter().map(|key| vec!["archive", key.key]).collect();
             let borrowed: Vec<&[&str]> = routes.iter().map(Vec::as_slice).collect();
-            for key in &retired {
-                b.push_unindexed_repair(
-                    Some(DoctorArea::Archive),
-                    format!("archive config: would remove archive.{}", key.key),
-                );
-            }
-            // Preview the compaction the real run performs, against the
-            // config the removal would produce (a dry run writes nothing).
-            if let Ok(Some(candidate)) = crate::config_edit::removal_candidate(vault, &borrowed)
-                && let Ok(config) = crate::archive::ArchiveConfig::load_from_config(&candidate)
-            {
-                plan_archive_repairs(vault, b, &config, chrono::Utc::now())?;
-            }
+            let planned = match crate::config_edit::removal_candidate(vault, &borrowed) {
+                Ok(Some(candidate)) => {
+                    for key in &retired {
+                        b.push_unindexed_repair(
+                            Some(DoctorArea::Archive),
+                            format!("archive config: would remove archive.{}", key.key),
+                        );
+                    }
+                    // Preview the compaction the real run performs, against
+                    // the config the removal would produce (a dry run writes
+                    // nothing).
+                    if let Ok(config) = crate::archive::ArchiveConfig::load_from_config(&candidate)
+                    {
+                        plan_archive_repairs(vault, b, &config, chrono::Utc::now())?;
+                    }
+                    true
+                }
+                Ok(None) => false,
+                Err(error) => {
+                    // The real run refuses the same plan, so the preview
+                    // reports the refusal instead of a removal it would not
+                    // perform.
+                    b.push_unindexed_repair(
+                        Some(DoctorArea::Archive),
+                        format!("archive config: removing the retired keys would fail ({error})"),
+                    );
+                    false
+                }
+            };
             // The config stays broken, so the findings still name every
             // retired key.
             b.push_check(
@@ -2835,7 +2851,7 @@ fn archive_check(vault: &Vault, b: &mut ReportBuilder<'_>) -> Result<(), DoctorE
                 false,
                 "archive: ok".to_string(),
                 rows,
-                true,
+                planned,
             );
             return Ok(());
         }
