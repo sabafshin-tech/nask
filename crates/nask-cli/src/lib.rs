@@ -627,7 +627,7 @@ pub enum VaultCommands {
     /// `frontmatter`, `frontmatter_duplicate`, `frontmatter_style`,
     /// `empty_section`, `relissue`, `reltarget`, `supersede_cycle`,
     /// `supersede_orphan`, `supersede_self`, `supersede_symmetry`,
-    /// `supersede_adr`, `blocked_cycle`, `blocked_orphan`,
+    /// `supersede_adr`, `adr_identity`, `blocked_cycle`, `blocked_orphan`,
     /// `blocked_self`, `details_summary` severities: error | warn |
     /// silent; `strict: true` flags extra sections). Frontmatter
     /// YAML-syntax findings (duplicate keys, YAML-1.1 ambiguous bare

@@ -3305,3 +3305,277 @@ fn an_out_of_sequence_adr_number_produces_no_finding() {
     );
     fs::remove_dir_all(&vault.root).ok();
 }
+
+// ---------------------------------------------------------------------------
+// ADR identity: unnumbered names, disagreeing claims, duplicate numbers
+// ---------------------------------------------------------------------------
+
+/// An ADR frontmatter with an optional `adr` field.
+fn adr_identity_frontmatter(id: &str, number: Option<&str>) -> String {
+    let number = number.map_or_else(String::new, |number| format!("adr: \"{number}\"\n"));
+    format!(
+        "id: \"{id}\"\ntype: \"adr\"\ntitle: \"Probe\"\nstatus: \"accepted\"\n{number}\
+         created: \"2026-01-01T00:00:00Z\"\nupdated: \"2026-01-01T00:00:00Z\"\n"
+    )
+}
+
+fn adr_identity_findings(report: &FileReport) -> Vec<&Finding> {
+    report
+        .findings
+        .iter()
+        .filter(|finding| finding.rule == "ADR-IDENTITY")
+        .collect()
+}
+
+#[test]
+fn an_unnumbered_adr_reports_a_warning_naming_the_file() {
+    let vault = init_vault("adr-identity-unnumbered");
+    write_typed_doc(
+        &vault,
+        "adr/note.md",
+        &adr_identity_frontmatter("TEST-000101", None),
+        ADR_BODY,
+    );
+    let reports = lint_vault(&vault);
+    let report = report_for(&reports, "docs/adr/note.md");
+    let findings = adr_identity_findings(report);
+    assert_eq!(findings.len(), 1, "{:?}", report.findings);
+    let finding = findings[0];
+    assert_eq!(finding.severity, Severity::Warning);
+    assert_eq!((finding.line, finding.column), (0, 0));
+    assert!(
+        finding.message.contains("docs/adr/note.md"),
+        "the finding names the file: {}",
+        finding.message
+    );
+    assert!(
+        finding.message.contains("nask doc rename"),
+        "the finding names the repair verb: {}",
+        finding.message
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn an_adr_file_name_and_field_disagreement_reports_a_warning() {
+    let vault = init_vault("adr-identity-disagreement");
+    write_typed_doc(
+        &vault,
+        "adr/ADR-0008-conflict.md",
+        &adr_identity_frontmatter("TEST-000102", Some("ADR-0009")),
+        ADR_BODY,
+    );
+    let reports = lint_vault(&vault);
+    let report = report_for(&reports, "docs/adr/ADR-0008-conflict.md");
+    let findings = adr_identity_findings(report);
+    assert_eq!(findings.len(), 1, "{:?}", report.findings);
+    let finding = findings[0];
+    assert_eq!(finding.severity, Severity::Warning);
+    assert!(
+        finding.message.contains("docs/adr/ADR-0008-conflict.md")
+            && finding.message.contains("ADR-0008")
+            && finding.message.contains("ADR-0009"),
+        "the finding names the document and both numbers: {}",
+        finding.message
+    );
+    assert!(
+        finding.message.contains("make the two agree"),
+        "the finding states the repair: {}",
+        finding.message
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_duplicate_adr_number_reports_on_every_holder_naming_all_paths() {
+    let vault = init_vault("adr-identity-duplicate");
+    write_typed_doc(
+        &vault,
+        "adr/ADR-0005-alpha.md",
+        &adr_identity_frontmatter("TEST-000103", Some("ADR-0005")),
+        ADR_BODY,
+    );
+    write_typed_doc(
+        &vault,
+        "adr/core/ADR-0005-beta.md",
+        &adr_identity_frontmatter("TEST-000104", Some("ADR-0005")),
+        ADR_BODY,
+    );
+    let reports = lint_vault(&vault);
+    for suffix in [
+        "docs/adr/ADR-0005-alpha.md",
+        "docs/adr/core/ADR-0005-beta.md",
+    ] {
+        let report = report_for(&reports, suffix);
+        let findings = adr_identity_findings(report);
+        assert_eq!(findings.len(), 1, "{suffix}: {:?}", report.findings);
+        let finding = findings[0];
+        assert_eq!(finding.severity, Severity::Warning);
+        assert!(
+            finding.message.contains("docs/adr/ADR-0005-alpha.md")
+                && finding.message.contains("docs/adr/core/ADR-0005-beta.md"),
+            "each report names every holder: {}",
+            finding.message
+        );
+        assert!(
+            finding.message.contains("one document keeps the number")
+                && finding
+                    .message
+                    .contains("the others get a number no other document claims"),
+            "each report states the remedy: {}",
+            finding.message
+        );
+    }
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn duplicate_adr_claims_follow_the_shared_ledger_across_name_field_and_untyped_docs() {
+    let vault = init_vault("adr-identity-ledger");
+    // One holder claims the number from its file name alone.
+    write_typed_doc(
+        &vault,
+        "adr/ADR-0007-name.md",
+        &adr_identity_frontmatter("TEST-000105", None),
+        ADR_BODY,
+    );
+    // The other holder claims the number from its `adr` field alone; it
+    // declares no type, which the ledger still treats as a claim.
+    write_typed_doc(
+        &vault,
+        "knowledge/legacy.md",
+        "id: \"TEST-000106\"\ntitle: \"Legacy\"\nadr: \"ADR-0007\"\n",
+        "\n# Legacy\n",
+    );
+    let reports = lint_vault(&vault);
+    for suffix in ["docs/adr/ADR-0007-name.md", "docs/knowledge/legacy.md"] {
+        let report = report_for(&reports, suffix);
+        let findings = adr_identity_findings(report);
+        assert_eq!(findings.len(), 1, "{suffix}: {:?}", report.findings);
+        let finding = findings[0];
+        assert!(
+            finding.message.contains("docs/adr/ADR-0007-name.md")
+                && finding.message.contains("docs/knowledge/legacy.md"),
+            "{suffix}: the finding names both holders: {}",
+            finding.message
+        );
+    }
+    let legacy = report_for(&reports, "docs/knowledge/legacy.md");
+    assert!(
+        adr_identity_findings(legacy)
+            .iter()
+            .all(|finding| !finding.message.contains("carries no ADR number")),
+        "an untyped holder is not an unnumbered adr: {:?}",
+        legacy.findings
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_clean_adr_corpus_reports_no_adr_identity_findings() {
+    let vault = init_vault("adr-identity-clean");
+    let first = doc::create_doc(&vault, "adr", "First decision", None).expect("first");
+    let second = doc::create_doc(&vault, "adr", "Second decision", None).expect("second");
+    assert_ne!(
+        first.field_str("adr"),
+        second.field_str("adr"),
+        "the allocator hands out distinct numbers"
+    );
+    // A lower-case marker spells the same number as its field.
+    write_typed_doc(
+        &vault,
+        "adr/adr-0003-lower.md",
+        &adr_identity_frontmatter("TEST-000107", Some("ADR-0003")),
+        ADR_BODY,
+    );
+    let reports = lint_vault(&vault);
+    let findings: Vec<&Finding> = reports.iter().flat_map(adr_identity_findings).collect();
+    assert!(findings.is_empty(), "{findings:?}");
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn a_concurrently_allocated_duplicate_is_reported_on_the_next_lint_and_validate_pass() {
+    let vault = init_vault("adr-identity-concurrent");
+    let first = doc::create_doc(&vault, "adr", "First decision", None).expect("first");
+    let number = first.field_str("adr").expect("first adr number");
+    assert_eq!(number, "ADR-0001");
+    let first_display = nask_core::graph::vault_relative_path(&vault, &first.path);
+    // A racing allocator picked the same number before either write landed.
+    let racing = vault.docs_dir().join("adr/ADR-0001-racing.md");
+    fs::create_dir_all(racing.parent().unwrap()).unwrap();
+    fs::write(
+        &racing,
+        "---\nid: \"TEST-000108\"\ntype: \"adr\"\ntitle: \"Racing\"\nstatus: \"accepted\"\n\
+         adr: \"ADR-0001\"\ncreated: \"2026-01-01T00:00:00Z\"\n\
+         updated: \"2026-01-01T00:00:00Z\"\n---\n\n# Racing\n\n## Context\n\nc\n",
+    )
+    .unwrap();
+    let racing_display = nask_core::graph::vault_relative_path(&vault, &racing);
+    assert_ne!(first_display, racing_display);
+
+    let check = |reports: &[FileReport]| {
+        for display in [&first_display, &racing_display] {
+            let report = reports
+                .iter()
+                .find(|report| report.path == *display)
+                .unwrap_or_else(|| panic!("no report for {display}"));
+            let findings = adr_identity_findings(report);
+            assert_eq!(findings.len(), 1, "{display}: {:?}", report.findings);
+            assert!(
+                findings[0].message.contains(&first_display)
+                    && findings[0].message.contains(&racing_display),
+                "{display}: {}",
+                findings[0].message
+            );
+        }
+    };
+
+    let reports = lint_vault(&vault);
+    check(&reports);
+
+    let run = nask_core::validate::validate_run(
+        &vault,
+        &nask_core::validate::ValidateOptions {
+            paths: &[],
+            findings_only: false,
+        },
+    )
+    .expect("validate run");
+    check(&run.findings);
+    fs::remove_dir_all(&vault.root).ok();
+}
+
+#[test]
+fn adr_identity_severity_is_configurable() {
+    let unnumbered = |name: &str| {
+        let vault = init_vault(name);
+        write_typed_doc(
+            &vault,
+            "adr/note.md",
+            &adr_identity_frontmatter("TEST-000109", None),
+            ADR_BODY,
+        );
+        vault
+    };
+
+    let vault = unnumbered("adr-identity-error");
+    set_conformance(&vault, "adr_identity: error");
+    let reports = lint_vault(&vault);
+    let report = report_for(&reports, "docs/adr/note.md");
+    let findings = adr_identity_findings(report);
+    assert_eq!(findings.len(), 1, "{:?}", report.findings);
+    assert_eq!(findings[0].severity, Severity::Error);
+    fs::remove_dir_all(&vault.root).ok();
+
+    let vault = unnumbered("adr-identity-silent");
+    set_conformance(&vault, "adr_identity: silent");
+    let reports = lint_vault(&vault);
+    assert!(
+        reports
+            .iter()
+            .all(|report| adr_identity_findings(report).is_empty()),
+        "silent produces no ADR-IDENTITY finding: {reports:#?}"
+    );
+    fs::remove_dir_all(&vault.root).ok();
+}

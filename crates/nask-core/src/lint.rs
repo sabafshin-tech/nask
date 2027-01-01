@@ -5,8 +5,8 @@
 //! rules), embedded block validation ([`crate::lint_block`]), and
 //! nask-native checks (frontmatter schema, wikilink targets,
 //! issue layout/type/subtask invariants, supersedes/related-issues and
-//! dependency-edge frontmatter consistency, and `<details>`-block
-//! structure).
+//! dependency-edge frontmatter consistency, ADR identity, and
+//! `<details>`-block structure).
 //!
 //! # rumdl integration (library crate, not CLI)
 //!
@@ -203,6 +203,7 @@ pub const NASK_DEFAULT_DISABLE: &[&str] = &["MD012", "MD013", "MD025", "MD033", 
 /// `supersede_*`, ...) live in the config registry and are documented
 /// on the conformance configuration page.
 pub const NATIVE_RULE_IDS: &[&str] = &[
+    "ADR-IDENTITY",
     "AMBIGUOUS-WIKILINK",
     "ARCHIVE",
     "BLOCKED-CYCLE",
@@ -1680,6 +1681,21 @@ pub fn native_findings(input: &LintInput<'_>, path: &Path, text: &str) -> Vec<Fi
         ));
     }
 
+    // ADR-IDENTITY: the ADR identity states no naming seam can prevent —
+    // an `adr` document whose file name carries no ADR number, a
+    // file-name / `adr`-field disagreement, and a number claimed by more
+    // than one document. The claim ledger is the allocator's own (the
+    // docs tree, file-name marker and field both claim, marker
+    // case-insensitive).
+    if path.starts_with(vault.docs_dir()) {
+        findings.extend(adr_identity_findings(
+            input.links,
+            input.conformance,
+            &display,
+            &doc_type,
+        ));
+    }
+
     // DETAILS blocks (collapsible sections): structural validation —
     // an unterminated block swallows the rest of the document, a stray
     // `</details>` has no opener, an unclosed `<summary>` swallows the
@@ -2348,10 +2364,42 @@ pub struct LinkEntity {
     pub adr: Option<u32>,
 }
 
-/// The vault-wide context of the SUPERSEDE-* and BLOCKED-* rules: every
-/// file-backed entity, the resolvable id set (live docs, live issues,
-/// closed-archived issues), the edge lists of every resolvable node
-/// (archived records included), the ADR numbers, and the detected
+/// One docs-tree document's ADR identity claim: the number its file name
+/// carries and the number its `adr` field carries, as the ADR allocator
+/// reads them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdrIdentityClaim {
+    /// Vault-relative display path (`docs/...`).
+    pub path: String,
+    /// The number the file name carries (`ADR-NNNN` marker, matched
+    /// case-insensitively), when it carries one.
+    pub name_number: Option<u32>,
+    /// The number the frontmatter `adr` field carries, when it carries a
+    /// parseable one.
+    pub field_number: Option<u32>,
+}
+
+impl AdrIdentityClaim {
+    /// Every number the document claims — the file name's and the `adr`
+    /// field's — sorted and deduplicated.
+    #[must_use]
+    pub fn numbers(&self) -> Vec<u32> {
+        let mut numbers: Vec<u32> = self
+            .name_number
+            .into_iter()
+            .chain(self.field_number)
+            .collect();
+        numbers.sort_unstable();
+        numbers.dedup();
+        numbers
+    }
+}
+
+/// The vault-wide context of the SUPERSEDE-*, BLOCKED-*, and
+/// ADR-IDENTITY rules: every file-backed entity, the resolvable id set
+/// (live docs, live issues, closed-archived issues), the edge lists of
+/// every resolvable node (archived records included), the ADR numbers,
+/// the ADR identity claims and duplicate numbers, and the detected
 /// cycles.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkLintContext {
@@ -2375,6 +2423,12 @@ pub struct LinkLintContext {
     pub blocks_of: std::collections::BTreeMap<String, Vec<String>>,
     /// ADR numbers of ADR docs (docs only — issues carry no number).
     pub adr: std::collections::BTreeMap<String, u32>,
+    /// ADR identity claims across the docs tree (file-name marker and
+    /// `adr` field, the allocator's own ledger), in path order.
+    pub adr_claims: Vec<AdrIdentityClaim>,
+    /// Numbers claimed by more than one document: number → every holder's
+    /// display path, in path order.
+    pub adr_duplicates: std::collections::BTreeMap<u32, Vec<String>>,
     /// Detected supersedes cycles, each a path `[n0, n1, ..., n0]` with
     /// `n0` the lexicographically smallest *file-backed* node of the
     /// cycle — the file that reports it.
@@ -2481,7 +2535,9 @@ fn link_entities(vault: &Vault, issues: &[issue::Issue]) -> Result<Vec<LinkEntit
 /// archived issue ids; cycles are found by a per-entity DFS that reports
 /// each cycle once, on the lexicographically smallest file-backed node
 /// of the cycle (an all-archived cycle has no file to report on and is
-/// not reported — archived records are append-only history).
+/// not reported — archived records are append-only history). The ADR
+/// identity claims come from the allocator's own ledger, so lint and the
+/// allocation seams answer from one place.
 ///
 /// # Errors
 ///
@@ -2534,6 +2590,30 @@ pub fn link_lint_context(
     }
     let cycles = find_supersede_cycles(&entities, &live, &supersedes_of);
     let blocked_cycles = find_blocked_cycles(&entities, &live, &blocked_by_of, &blocks_of);
+    let adr_claim_ledger =
+        crate::doc::adr_claims(vault).map_err(|source| LintError::AdrClaims { source })?;
+    let adr_claims: Vec<AdrIdentityClaim> = adr_claim_ledger
+        .into_iter()
+        .map(|claim| AdrIdentityClaim {
+            path: display_path(vault, &claim.path),
+            name_number: claim.name_number,
+            field_number: claim.field_number,
+        })
+        .collect();
+    let mut holders_by_number: std::collections::BTreeMap<u32, Vec<String>> =
+        std::collections::BTreeMap::new();
+    for claim in &adr_claims {
+        for number in claim.numbers() {
+            holders_by_number
+                .entry(number)
+                .or_default()
+                .push(claim.path.clone());
+        }
+    }
+    let adr_duplicates = holders_by_number
+        .into_iter()
+        .filter(|(_, holders)| holders.len() > 1)
+        .collect();
     Ok(LinkLintContext {
         entities,
         live,
@@ -2542,6 +2622,8 @@ pub fn link_lint_context(
         blocked_by_of,
         blocks_of,
         adr,
+        adr_claims,
+        adr_duplicates,
         cycles,
         blocked_cycles,
         trash_archive: crate::graph::vault_relative_path(
@@ -2905,6 +2987,87 @@ pub fn link_findings(
     findings
 }
 
+/// The unnumbered-ADR sentence: the lint finding and the doctor row share
+/// one wording naming the file and the repair verb.
+pub(crate) fn adr_unnumbered_message(display: &str) -> String {
+    format!(
+        "{display} is an adr document whose file name carries no ADR number — rename it \
+         with nask doc rename to an ADR-NNNN-<slug>.md name"
+    )
+}
+
+/// The ADR-IDENTITY findings for one docs-tree document: an `adr`-typed
+/// document whose file name carries no ADR number, whose file-name number
+/// and `adr` field disagree, and a number claimed by more than one
+/// document (reported on every holder, naming every holder). Severity
+/// comes from `conformance.adr_identity` (warn by default); silent
+/// produces no finding.
+#[must_use]
+pub fn adr_identity_findings(
+    links: &LinkLintContext,
+    conformance: &ConformanceConfig,
+    display: &str,
+    doc_type: &str,
+) -> Vec<Finding> {
+    let Some(severity) = conformance.adr_identity.as_lint_severity() else {
+        return Vec::new();
+    };
+    let Some(claim) = links.adr_claims.iter().find(|claim| claim.path == display) else {
+        return Vec::new();
+    };
+    let mut findings = Vec::new();
+    if doc_type == "adr" {
+        if claim.name_number.is_none() {
+            findings.push(Finding {
+                rule: "ADR-IDENTITY".to_string(),
+                severity,
+                line: 0,
+                column: 0,
+                message: adr_unnumbered_message(display),
+            });
+        }
+        if let (Some(from_name), Some(from_field)) = (claim.name_number, claim.field_number)
+            && from_name != from_field
+        {
+            findings.push(Finding {
+                rule: "ADR-IDENTITY".to_string(),
+                severity,
+                line: 0,
+                column: 0,
+                message: format!(
+                    "{display} names ADR number {} in its file name and ADR number {} in \
+                     its adr field: one document carries one number — make the two agree, \
+                     or remove the adr field",
+                    crate::doc::adr_number_label(from_name),
+                    crate::doc::adr_number_label(from_field),
+                ),
+            });
+        }
+    }
+    for number in claim.numbers() {
+        let Some(holders) = links
+            .adr_duplicates
+            .get(&number)
+            .filter(|holders| holders.len() > 1)
+        else {
+            continue;
+        };
+        findings.push(Finding {
+            rule: "ADR-IDENTITY".to_string(),
+            severity,
+            line: 0,
+            column: 0,
+            message: format!(
+                "ADR number {} is claimed by more than one document: {} — one document \
+                 keeps the number; the others get a number no other document claims",
+                crate::doc::adr_number_label(number),
+                holders.join(", "),
+            ),
+        });
+    }
+    findings
+}
+
 /// Errors from lint orchestration: vault scans, layout collection,
 /// markdown-file walks, archive scans, and per-file I/O. Lint *findings*
 /// are never errors — they are reported in the `FileReport`; this type
@@ -2956,6 +3119,13 @@ pub enum LintError {
     /// Loading the doc/issue schema failed.
     #[error("schema: {0}")]
     Schema(#[from] crate::doc::DocError),
+    /// The docs-tree ADR claim ledger could not be collected.
+    #[error("adr claims: {source}")]
+    AdrClaims {
+        /// The underlying doc error.
+        #[source]
+        source: crate::doc::DocError,
+    },
     /// Loading a vault configuration block failed (`doc_sections:`,
     /// `lint.blocks:`).
     #[error("config: {0}")]

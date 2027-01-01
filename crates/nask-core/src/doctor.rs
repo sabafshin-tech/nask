@@ -2194,6 +2194,33 @@ fn sections_check(
         }
     }
 
+    // ADR identity (report-only): an `adr`-typed document whose file name
+    // carries no ADR number. The repair is the rename verb, never a doctor
+    // fix, so the row stays residual.
+    if conformance.adr_identity != RuleSeverity::Silent {
+        let claims = doc::adr_claims(vault)?;
+        let by_display: std::collections::HashMap<String, doc::AdrClaim> = claims
+            .into_iter()
+            .map(|claim| (lint::display_path(vault, &claim.path), claim))
+            .collect();
+        for path in &targets {
+            if !path.starts_with(vault.docs_dir()) || foreign_doc_paths.contains(path) {
+                continue;
+            }
+            let display = lint::display_path(vault, overlay.origin(path));
+            let Some(claim) = by_display.get(&display) else {
+                continue;
+            };
+            if claim.declared_type.as_deref() == Some("adr") && claim.name_number.is_none() {
+                findings.push((
+                    path.clone(),
+                    "ADR-IDENTITY".to_string(),
+                    lint::adr_unnumbered_message(&display),
+                ));
+            }
+        }
+    }
+
     // The projection the dry run and the `fixable` face share: the same
     // pure backfill the fix runs, so a required section the type's template
     // skeleton cannot supply is never promised as a repair — or as the

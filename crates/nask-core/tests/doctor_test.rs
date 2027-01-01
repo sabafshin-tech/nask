@@ -6937,6 +6937,116 @@ fn doctor_layout_refuses_adr_identity_problems_and_continues_with_other_candidat
     fs::remove_dir_all(&vault.root).ok();
 }
 
+/// The ADR body carries every required `adr` section, so a doctor
+/// conformance run sees only the identity row.
+const ADR_IDENTITY_BODY: &str = "\n# Plain decision\n\n\
+### Context\n\nContext text.\n\n\
+### Decision Drivers\n\nDriver text.\n\n\
+### Considered Options\n\nOptions text.\n\n\
+#### Option 1: Keep\n\nOption text.\n\n\
+### Decision Outcome\n\nOutcome text.\n\n\
+### Metadata notes\n\nNotes text.\n\n\
+## Related\n\nRelated text.\n";
+
+fn unnumbered_adr_text(id: &str, number: &str, title: &str) -> String {
+    format!(
+        "---\nid: {id}\ntype: adr\ntitle: {title}\nstatus: accepted\nadr: \"{number}\"\n\
+         created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n{ADR_IDENTITY_BODY}"
+    )
+}
+
+#[test]
+fn doctor_reports_an_unnumbered_adr_as_a_report_only_conformance_row() {
+    let vault = init_vault("doctor-adr-unnumbered");
+    let path = vault.docs_dir().join("adr/plain-decision.md");
+    write_text_file(
+        &path,
+        &unnumbered_adr_text("NASK-plain01", "ADR-0001", "Plain decision"),
+    );
+    let bytes_before = fs::read(&path).unwrap();
+
+    let diagnose =
+        doctor_run(&vault, &area_options(&[DoctorArea::Sections], false, false)).unwrap();
+    assert!(!diagnose.healthy);
+    let conformance = check_event(&diagnose, "conformance");
+    assert_eq!(
+        conformance.kind,
+        DoctorEventKind::Check {
+            healthy: false,
+            fixable: false
+        },
+        "{conformance:?}"
+    );
+    assert_eq!(conformance.lines.len(), 1, "{:?}", conformance.lines);
+    let row = &conformance.lines[0];
+    assert!(row.starts_with("[ADR-IDENTITY] "), "{row}");
+    assert!(
+        row.contains("docs/adr/plain-decision.md"),
+        "the row names the file: {row}"
+    );
+    assert!(
+        row.contains("nask doc rename"),
+        "the row names the repair verb: {row}"
+    );
+
+    let fixed = doctor_run(&vault, &area_options(&[DoctorArea::Sections], true, false)).unwrap();
+    assert!(
+        !fixed.healthy,
+        "the unnumbered row is report-only: {:?}",
+        fixed.events
+    );
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        bytes_before,
+        "doctor fix leaves the file unchanged"
+    );
+    let residual = check_event(&fixed, "conformance");
+    assert_eq!(
+        residual.kind,
+        DoctorEventKind::Check {
+            healthy: false,
+            fixable: false
+        },
+        "{residual:?}"
+    );
+    assert!(
+        residual
+            .lines
+            .iter()
+            .any(|row| row.contains("[ADR-IDENTITY]") && row.contains("plain-decision.md")),
+        "{:?}",
+        residual.lines
+    );
+    fs::remove_dir_all(&vault.root).ok();
+
+    // A silent `conformance.adr_identity` suppresses the row.
+    let silent = init_vault("doctor-adr-unnumbered-silent");
+    let path = silent.docs_dir().join("adr/plain-decision.md");
+    write_text_file(
+        &path,
+        &unnumbered_adr_text("NASK-plain02", "ADR-0001", "Plain decision"),
+    );
+    let config = silent.root.join(".nask/nask.yaml");
+    let mut text = fs::read_to_string(&config).unwrap();
+    text.push_str("conformance:\n  adr_identity: silent\n");
+    fs::write(&config, text).unwrap();
+    let diagnose = doctor_run(
+        &silent,
+        &area_options(&[DoctorArea::Sections], false, false),
+    )
+    .unwrap();
+    assert!(diagnose.healthy, "{:?}", diagnose.events);
+    assert!(
+        check_event(&diagnose, "conformance")
+            .lines
+            .iter()
+            .all(|row| !row.contains("[ADR-IDENTITY]")),
+        "{:?}",
+        check_event(&diagnose, "conformance").lines
+    );
+    fs::remove_dir_all(&silent.root).ok();
+}
+
 #[test]
 fn doctor_layout_refuses_an_occupied_doc_destination_with_the_existing_wording() {
     let vault = init_vault("layout-doc-occupied");

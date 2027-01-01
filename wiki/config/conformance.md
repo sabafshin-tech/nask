@@ -27,6 +27,7 @@ default; a malformed value falls back to the default at runtime, while
 | `conformance.supersede_self` | `error` | Self-links in supersedes. |
 | `conformance.supersede_symmetry` | `warn` | Asymmetric supersedes pairs. |
 | `conformance.supersede_adr` | `error` | Non-monotonic ADR chains. |
+| `conformance.adr_identity` | `warn` | ADR identity: an unnumbered file name, a file-name/`adr`-field disagreement, or a duplicate number. |
 | `conformance.blocked_cycle` | `error` | Dependency cycles. |
 | `conformance.blocked_orphan` | `error` | Dependency targets that resolve to nothing. |
 | `conformance.blocked_self` | `error` | Self-edges in dependencies. |

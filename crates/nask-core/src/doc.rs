@@ -1968,16 +1968,21 @@ fn refuse_occupied_create_path(
 
 /// One ADR the docs tree already carries: the numbers its file name and
 /// its frontmatter claim, and the title it records.
-struct AdrClaim {
+pub(crate) struct AdrClaim {
     /// The file that carries the claim.
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     /// Every number the file claims — the name's and the frontmatter's,
     /// which a hand-written mismatch can split.
-    numbers: Vec<u32>,
+    pub(crate) numbers: Vec<u32>,
+    /// The number the file name carries, when it carries one.
+    pub(crate) name_number: Option<u32>,
+    /// The number the frontmatter `adr` field carries, when it carries a
+    /// parseable one.
+    pub(crate) field_number: Option<u32>,
     /// The title the frontmatter records, when it records one.
-    title: Option<String>,
+    pub(crate) title: Option<String>,
     /// The type the frontmatter declares, when it declares one.
-    declared_type: Option<String>,
+    pub(crate) declared_type: Option<String>,
 }
 
 impl AdrClaim {
@@ -2003,18 +2008,18 @@ impl AdrClaim {
 /// may place an ADR anywhere the docs tree reaches, and a number claimed
 /// anywhere must advance the sequence, or the next derived create reuses
 /// it.
-fn adr_claims(vault: &Vault) -> Result<Vec<AdrClaim>, DocError> {
+pub(crate) fn adr_claims(vault: &Vault) -> Result<Vec<AdrClaim>, DocError> {
     let mut claims: Vec<AdrClaim> = Vec::new();
     for path in crate::walk::collect_markdown(vault, &vault.docs_dir())
         .map_err(|error| DocError::Io(error.into_io()))?
     {
-        let mut numbers: Vec<u32> = path
+        let name_number = path
             .file_name()
             .and_then(OsStr::to_str)
             .and_then(adr_number_from_file_name)
-            .and_then(|number| adr_number_value(&number))
-            .into_iter()
-            .collect();
+            .and_then(|number| adr_number_value(&number));
+        let mut numbers: Vec<u32> = name_number.into_iter().collect();
+        let mut field_number = None;
         let mut title = None;
         let mut declared_type = None;
         if let Ok(text) = fs::read_to_string(&path)
@@ -2025,9 +2030,11 @@ fn adr_claims(vault: &Vault) -> Result<Vec<AdrClaim>, DocError> {
                 .get(Value::String("adr".to_string()))
                 .and_then(Value::as_str)
                 .and_then(adr_number_value)
-                && !numbers.contains(&number)
             {
-                numbers.push(number);
+                field_number = Some(number);
+                if !numbers.contains(&number) {
+                    numbers.push(number);
+                }
             }
             title = frontmatter
                 .get(Value::String("title".to_string()))
@@ -2042,6 +2049,8 @@ fn adr_claims(vault: &Vault) -> Result<Vec<AdrClaim>, DocError> {
         claims.push(AdrClaim {
             path,
             numbers,
+            name_number,
+            field_number,
             title,
             declared_type,
         });
@@ -2079,7 +2088,7 @@ fn adr_number_collision(vault: &Vault, number: &str) -> Result<Option<PathBuf>, 
 
 /// The numeric value an `ADR-NNNN` number spells; the marker's case is not
 /// semantic, so `adr-0003` and `ADR-0003` are one number.
-fn adr_number_value(number: &str) -> Option<u32> {
+pub(crate) fn adr_number_value(number: &str) -> Option<u32> {
     let (marker, digits) = number.split_at_checked(4)?;
     if !marker.eq_ignore_ascii_case("adr-") {
         return None;
@@ -2090,7 +2099,7 @@ fn adr_number_value(number: &str) -> Option<u32> {
 /// The ADR number a file name spells: `ADR-NNNN` — the marker read
 /// case-insensitively — with an optional `-<slug>` suffix and the `.md`
 /// extension. A name that spells none is `None`.
-fn adr_number_from_file_name(name: &str) -> Option<String> {
+pub(crate) fn adr_number_from_file_name(name: &str) -> Option<String> {
     let stem = name.strip_suffix(".md")?;
     let (marker, rest) = stem.split_at_checked(4)?;
     if !marker.eq_ignore_ascii_case("adr-") {
@@ -4702,7 +4711,7 @@ fn adr_import_identity(
 }
 
 /// The canonical label one number is written and named with.
-fn adr_number_label(number: u32) -> String {
+pub(crate) fn adr_number_label(number: u32) -> String {
     format!("ADR-{number:04}")
 }
 
