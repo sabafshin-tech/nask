@@ -2369,14 +2369,14 @@ pub struct LinkEntity {
 /// reads them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdrIdentityClaim {
-    /// Vault-relative display path (`docs/...`).
-    pub path: String,
     /// The number the file name carries (`ADR-NNNN` marker, matched
     /// case-insensitively), when it carries one.
     pub name_number: Option<u32>,
     /// The number the frontmatter `adr` field carries, when it carries a
     /// parseable one.
     pub field_number: Option<u32>,
+    /// The frontmatter type the document declares, when it declares one.
+    pub declared_type: Option<String>,
 }
 
 impl AdrIdentityClaim {
@@ -2424,8 +2424,8 @@ pub struct LinkLintContext {
     /// ADR numbers of ADR docs (docs only — issues carry no number).
     pub adr: std::collections::BTreeMap<String, u32>,
     /// ADR identity claims across the docs tree (file-name marker and
-    /// `adr` field, the allocator's own ledger), in path order.
-    pub adr_claims: Vec<AdrIdentityClaim>,
+    /// `adr` field, the allocator's own ledger), keyed by display path.
+    pub adr_claims: std::collections::BTreeMap<String, AdrIdentityClaim>,
     /// Numbers claimed by more than one document: number → every holder's
     /// display path, in path order.
     pub adr_duplicates: std::collections::BTreeMap<u32, Vec<String>>,
@@ -2466,23 +2466,46 @@ fn frontmatter_adr(frontmatter: &serde_yaml::Mapping) -> Option<u32> {
     digits.parse::<u32>().ok()
 }
 
-/// Collect the file-backed entities of the link context: the docs
-/// (frontmatter scan, best-effort — unreadable/unparseable files are
-/// skipped, they surface as PARSE findings) and the given parsed issues.
+/// The lint-side view of one ledger claim.
+fn adr_identity_claim(claim: &crate::doc::AdrClaim) -> AdrIdentityClaim {
+    AdrIdentityClaim {
+        name_number: claim.name_number,
+        field_number: claim.field_number,
+        declared_type: claim.declared_type.clone(),
+    }
+}
+
+/// Collect the file-backed entities and the ADR identity claims of the
+/// link context in ONE docs walk: the docs (frontmatter scan, best-effort
+/// — unreadable/unparseable files still claim a file-name number, they
+/// surface as PARSE findings) and the given parsed issues. The claims use
+/// the allocator's own claim parser, so lint and the allocation seams
+/// answer from one place.
 ///
 /// # Errors
 ///
 /// [`LintError::Index`] when the docs walk fails.
-fn link_entities(vault: &Vault, issues: &[issue::Issue]) -> Result<Vec<LinkEntity>, LintError> {
+fn link_entities(
+    vault: &Vault,
+    issues: &[issue::Issue],
+) -> Result<
+    (
+        Vec<LinkEntity>,
+        std::collections::BTreeMap<String, AdrIdentityClaim>,
+    ),
+    LintError,
+> {
     let mut entities = Vec::new();
+    let mut adr_claims = std::collections::BTreeMap::new();
     for path in crate::index::markdown_files(vault, &vault.docs_dir())? {
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let Ok(doc) = crate::parse::Document::parse(&text) else {
-            continue;
-        };
-        let Some(frontmatter) = doc.frontmatter else {
+        let parsed = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| Document::parse(&text).ok());
+        let frontmatter = parsed.as_ref().and_then(|doc| doc.frontmatter.as_ref());
+        let display = display_path(vault, &path);
+        let claim = crate::doc::AdrClaim::from_frontmatter(path, frontmatter);
+        adr_claims.insert(display.clone(), adr_identity_claim(&claim));
+        let Some(frontmatter) = frontmatter else {
             continue;
         };
         let Some(id) = frontmatter
@@ -2494,13 +2517,13 @@ fn link_entities(vault: &Vault, issues: &[issue::Issue]) -> Result<Vec<LinkEntit
         };
         entities.push(LinkEntity {
             id,
-            path: display_path(vault, &path),
-            supersedes: frontmatter_list(&frontmatter, "supersedes"),
-            superseded_by: frontmatter_list(&frontmatter, "superseded_by"),
-            related_issues: frontmatter_list(&frontmatter, "related_issues"),
-            blocked_by: frontmatter_list(&frontmatter, "blocked_by"),
-            blocks: frontmatter_list(&frontmatter, "blocks"),
-            adr: frontmatter_adr(&frontmatter),
+            path: display,
+            supersedes: frontmatter_list(frontmatter, "supersedes"),
+            superseded_by: frontmatter_list(frontmatter, "superseded_by"),
+            related_issues: frontmatter_list(frontmatter, "related_issues"),
+            blocked_by: frontmatter_list(frontmatter, "blocked_by"),
+            blocks: frontmatter_list(frontmatter, "blocks"),
+            adr: frontmatter_adr(frontmatter),
         });
     }
     let issues_root = crate::graph::vault_relative_path(vault, &vault.issues_dir());
@@ -2526,7 +2549,7 @@ fn link_entities(vault: &Vault, issues: &[issue::Issue]) -> Result<Vec<LinkEntit
             adr: None,
         });
     }
-    Ok(entities)
+    Ok((entities, adr_claims))
 }
 
 /// Collect the vault-wide supersedes/related-issues and dependency-edge
@@ -2536,8 +2559,8 @@ fn link_entities(vault: &Vault, issues: &[issue::Issue]) -> Result<Vec<LinkEntit
 /// each cycle once, on the lexicographically smallest file-backed node
 /// of the cycle (an all-archived cycle has no file to report on and is
 /// not reported — archived records are append-only history). The ADR
-/// identity claims come from the allocator's own ledger, so lint and the
-/// allocation seams answer from one place.
+/// identity claims ride the same docs walk through the allocator's own
+/// claim parser, so lint and the allocation seams answer from one place.
 ///
 /// # Errors
 ///
@@ -2547,7 +2570,7 @@ pub fn link_lint_context(
     vault: &Vault,
     issues: &[issue::Issue],
 ) -> Result<LinkLintContext, LintError> {
-    let entities = link_entities(vault, issues)?;
+    let (entities, adr_claims) = link_entities(vault, issues)?;
     let archived = crate::archive::closed_effective_records(vault)?;
     let mut live = std::collections::BTreeSet::new();
     let mut supersedes_of = std::collections::BTreeMap::new();
@@ -2590,24 +2613,14 @@ pub fn link_lint_context(
     }
     let cycles = find_supersede_cycles(&entities, &live, &supersedes_of);
     let blocked_cycles = find_blocked_cycles(&entities, &live, &blocked_by_of, &blocks_of);
-    let adr_claim_ledger =
-        crate::doc::adr_claims(vault).map_err(|source| LintError::AdrClaims { source })?;
-    let adr_claims: Vec<AdrIdentityClaim> = adr_claim_ledger
-        .into_iter()
-        .map(|claim| AdrIdentityClaim {
-            path: display_path(vault, &claim.path),
-            name_number: claim.name_number,
-            field_number: claim.field_number,
-        })
-        .collect();
     let mut holders_by_number: std::collections::BTreeMap<u32, Vec<String>> =
         std::collections::BTreeMap::new();
-    for claim in &adr_claims {
+    for (path, claim) in &adr_claims {
         for number in claim.numbers() {
             holders_by_number
                 .entry(number)
                 .or_default()
-                .push(claim.path.clone());
+                .push(path.clone());
         }
     }
     let adr_duplicates = holders_by_number
@@ -3012,7 +3025,7 @@ pub fn adr_identity_findings(
     let Some(severity) = conformance.adr_identity.as_lint_severity() else {
         return Vec::new();
     };
-    let Some(claim) = links.adr_claims.iter().find(|claim| claim.path == display) else {
+    let Some(claim) = links.adr_claims.get(display) else {
         return Vec::new();
     };
     let mut findings = Vec::new();
@@ -3035,11 +3048,8 @@ pub fn adr_identity_findings(
                 line: 0,
                 column: 0,
                 message: format!(
-                    "{display} names ADR number {} in its file name and ADR number {} in \
-                     its adr field: one document carries one number — make the two agree, \
-                     or remove the adr field",
-                    crate::doc::adr_number_label(from_name),
-                    crate::doc::adr_number_label(from_field),
+                    "{display} {}",
+                    crate::doc::adr_disagreement_message(from_name, from_field)
                 ),
             });
         }
@@ -3119,13 +3129,6 @@ pub enum LintError {
     /// Loading the doc/issue schema failed.
     #[error("schema: {0}")]
     Schema(#[from] crate::doc::DocError),
-    /// The docs-tree ADR claim ledger could not be collected.
-    #[error("adr claims: {source}")]
-    AdrClaims {
-        /// The underlying doc error.
-        #[source]
-        source: crate::doc::DocError,
-    },
     /// Loading a vault configuration block failed (`doc_sections:`,
     /// `lint.blocks:`).
     #[error("config: {0}")]
@@ -3280,16 +3283,7 @@ pub fn lint_context(vault: &Vault) -> Result<LintContextData, LintError> {
     let graph = cached.graph;
     let machine = vault.type_machine().ok();
     let layout = issue::layout_findings(vault)?;
-    // Best-effort issue collection by design: unreadable files and
-    // unparseable issues are skipped (they surface as PARSE findings in
-    // `lint_file`), never aborting the vault-wide run.
-    let issues: Vec<issue::Issue> = crate::index::markdown_files(vault, &vault.issues_dir())?
-        .into_iter()
-        .filter_map(|path| {
-            let text = std::fs::read_to_string(&path).ok()?;
-            issue::parse_issue(&crate::graph::vault_relative_path(vault, &path), &text).ok()
-        })
-        .collect();
+    let issues = live_issues(vault)?;
     let trashed = crate::archive::trash_effective_records(vault)
         .map_err(|source| LintError::Trash { source })?
         .into_iter()
@@ -3297,6 +3291,24 @@ pub fn lint_context(vault: &Vault) -> Result<LintContextData, LintError> {
         .collect();
     let links = link_lint_context(vault, &issues)?;
     Ok((graph, machine, layout, issues, trashed, links))
+}
+
+/// Collect the live parsed issues of the vault — the input
+/// [`link_lint_context`] takes. Best-effort by design: unreadable files
+/// and unparseable issues are skipped (they surface as PARSE findings in
+/// [`lint_file`]), never aborting the vault-wide run.
+///
+/// # Errors
+///
+/// [`LintError::Index`] when the issues walk fails.
+pub fn live_issues(vault: &Vault) -> Result<Vec<issue::Issue>, LintError> {
+    Ok(crate::index::markdown_files(vault, &vault.issues_dir())?
+        .into_iter()
+        .filter_map(|path| {
+            let text = std::fs::read_to_string(&path).ok()?;
+            issue::parse_issue(&crate::graph::vault_relative_path(vault, &path), &text).ok()
+        })
+        .collect())
 }
 
 /// Lint the JSONL archive (`issues/.archive/*.jsonl`): one

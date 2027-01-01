@@ -634,7 +634,18 @@ fn doctor_run_with_hooks(
     }
 
     // ── Sections (conformance) ──────────────────────────────────────────
-    if selected(DoctorArea::Sections) {
+    // The link and ADR-identity context is collected once for both the
+    // document-level conformance pass and the cross-cutting link checks:
+    // the ADR claim ledger rides it, so one run never walks the docs tree
+    // for claims twice.
+    let links = if selected(DoctorArea::Sections) || full {
+        Some(lint::link_lint_context(vault, &lint::live_issues(vault)?)?)
+    } else {
+        None
+    };
+    if selected(DoctorArea::Sections)
+        && let Some(links) = links.as_ref()
+    {
         sections_check(
             vault,
             &mut b,
@@ -642,6 +653,7 @@ fn doctor_run_with_hooks(
             &all_docs,
             &foreign_doc_paths,
             &projected,
+            links,
         )?;
     }
 
@@ -651,8 +663,8 @@ fn doctor_run_with_hooks(
     }
 
     // ── Supersedes + dependency cycles (cross-cutting) ──────────────────
-    if full {
-        link_checks(vault, &mut b, &all_docs, &projected)?;
+    if full && let Some(links) = links.as_ref() {
+        link_checks(vault, &mut b, &all_docs, &projected, links)?;
     }
 
     // ── Archive ─────────────────────────────────────────────────────────
@@ -2079,6 +2091,7 @@ fn sections_check(
     all_docs: &[PathBuf],
     foreign_doc_paths: &HashSet<PathBuf>,
     overlay: &issue::TreeOverlay,
+    links: &lint::LinkLintContext,
 ) -> Result<(), DoctorError> {
     let conformance = vault.conformance_config();
     // (path, rule, message) — structured so the dry-run projection can
@@ -2194,33 +2207,6 @@ fn sections_check(
         }
     }
 
-    // ADR identity (report-only): an `adr`-typed document whose file name
-    // carries no ADR number. The repair is the rename verb, never a doctor
-    // fix, so the row stays residual.
-    if conformance.adr_identity != RuleSeverity::Silent {
-        let claims = doc::adr_claims(vault)?;
-        let by_display: std::collections::HashMap<String, doc::AdrClaim> = claims
-            .into_iter()
-            .map(|claim| (lint::display_path(vault, &claim.path), claim))
-            .collect();
-        for path in &targets {
-            if !path.starts_with(vault.docs_dir()) || foreign_doc_paths.contains(path) {
-                continue;
-            }
-            let display = lint::display_path(vault, overlay.origin(path));
-            let Some(claim) = by_display.get(&display) else {
-                continue;
-            };
-            if claim.declared_type.as_deref() == Some("adr") && claim.name_number.is_none() {
-                findings.push((
-                    path.clone(),
-                    "ADR-IDENTITY".to_string(),
-                    lint::adr_unnumbered_message(&display),
-                ));
-            }
-        }
-    }
-
     // The projection the dry run and the `fixable` face share: the same
     // pure backfill the fix runs, so a required section the type's template
     // skeleton cannot supply is never promised as a repair — or as the
@@ -2332,6 +2318,31 @@ fn sections_check(
                 for finding in fresh {
                     findings.push((path.clone(), finding.rule.to_string(), finding.message));
                 }
+            }
+        }
+    }
+
+    // ADR identity (report-only): an `adr`-typed document whose file name
+    // carries no ADR number. The repair is the rename verb, never a doctor
+    // fix, so the row stays residual. Computed after the backfill
+    // re-check: that pass replaces each rewritten doc's conformance
+    // findings and must not drop an identity row the re-check cannot
+    // repair.
+    if conformance.adr_identity != RuleSeverity::Silent {
+        for path in &targets {
+            if !path.starts_with(vault.docs_dir()) || foreign_doc_paths.contains(path) {
+                continue;
+            }
+            let display = lint::display_path(vault, overlay.origin(path));
+            let Some(claim) = links.adr_claims.get(&display) else {
+                continue;
+            };
+            if claim.declared_type.as_deref() == Some("adr") && claim.name_number.is_none() {
+                findings.push((
+                    path.clone(),
+                    "ADR-IDENTITY".to_string(),
+                    lint::adr_unnumbered_message(&display),
+                ));
             }
         }
     }
@@ -2737,8 +2748,12 @@ fn link_checks(
     b: &mut ReportBuilder<'_>,
     all_docs: &[PathBuf],
     overlay: &issue::TreeOverlay,
+    links: &lint::LinkLintContext,
 ) -> Result<(), DoctorError> {
-    let (_, _, _, _, trashed, links) = lint::lint_context(vault)?;
+    let trashed: Vec<String> = crate::archive::trash_effective_records(vault)?
+        .into_iter()
+        .map(|record| record.id)
+        .collect();
     let conformance = vault.conformance_config();
     let mut findings: Vec<String> = Vec::new();
     for path in all_docs {
@@ -2761,7 +2776,7 @@ fn link_checks(
         let Some(entity) = entity else {
             continue;
         };
-        for finding in lint::link_findings(&links, &conformance, entity, &trashed) {
+        for finding in lint::link_findings(links, &conformance, entity, &trashed) {
             if finding.rule.starts_with("SUPERSEDE") {
                 findings.push(format!(
                     "[{}] {}: {}",
@@ -2787,7 +2802,7 @@ fn link_checks(
     // data is caught the same way the lint catches it).
     let mut cycles: Vec<String> = Vec::new();
     for entity in &links.entities {
-        for finding in lint::link_findings(&links, &conformance, entity, &trashed) {
+        for finding in lint::link_findings(links, &conformance, entity, &trashed) {
             if finding.rule == "BLOCKED-CYCLE" {
                 cycles.push(format!(
                     "[{}] {}: {}",

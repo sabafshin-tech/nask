@@ -6961,7 +6961,7 @@ fn doctor_reports_an_unnumbered_adr_as_a_report_only_conformance_row() {
     let path = vault.docs_dir().join("adr/plain-decision.md");
     write_text_file(
         &path,
-        &unnumbered_adr_text("NASK-plain01", "ADR-0001", "Plain decision"),
+        &unnumbered_adr_text("NASK-pln001", "ADR-0001", "Plain decision"),
     );
     let bytes_before = fs::read(&path).unwrap();
 
@@ -7024,7 +7024,7 @@ fn doctor_reports_an_unnumbered_adr_as_a_report_only_conformance_row() {
     let path = silent.docs_dir().join("adr/plain-decision.md");
     write_text_file(
         &path,
-        &unnumbered_adr_text("NASK-plain02", "ADR-0001", "Plain decision"),
+        &unnumbered_adr_text("NASK-pln002", "ADR-0001", "Plain decision"),
     );
     let config = silent.root.join(".nask/nask.yaml");
     let mut text = fs::read_to_string(&config).unwrap();
@@ -7045,6 +7045,71 @@ fn doctor_reports_an_unnumbered_adr_as_a_report_only_conformance_row() {
         check_event(&diagnose, "conformance").lines
     );
     fs::remove_dir_all(&silent.root).ok();
+}
+
+#[test]
+fn doctor_fix_keeps_the_unnumbered_adr_row_while_backfilling_missing_sections() {
+    let vault = init_vault("doctor-adr-unnumbered-backfill");
+    let path = vault.docs_dir().join("adr/plain-decision.md");
+    write_text_file(
+        &path,
+        "---\nid: NASK-bkf001\ntype: adr\ntitle: Plain decision\nstatus: accepted\n\
+         adr: \"ADR-0001\"\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n\
+         ---\n\n# Plain decision\n\nNeeds its required sections backfilled.\n",
+    );
+    let before = fs::read_to_string(&path).unwrap();
+    let assert_identity_row = |run: &nask_core::doctor::DoctorRun, label: &str| {
+        assert!(
+            !run.healthy,
+            "{label}: the identity row stays residual: {:?}",
+            run.events
+        );
+        let conformance = check_event(run, "conformance");
+        assert_eq!(
+            conformance.kind,
+            DoctorEventKind::Check {
+                healthy: false,
+                fixable: false
+            },
+            "{label}: {conformance:?}"
+        );
+        assert!(
+            conformance.lines.iter().any(|row| {
+                row.starts_with("[ADR-IDENTITY] ")
+                    && row.contains("docs/adr/plain-decision.md")
+                    && row.contains("nask doc rename")
+            }),
+            "{label}: the identity row survives: {:?}",
+            conformance.lines
+        );
+    };
+
+    let dry = doctor_run(&vault, &area_options(&[DoctorArea::Sections], true, true)).unwrap();
+    assert_identity_row(&dry, "dry-run");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "the dry run writes nothing"
+    );
+    assert!(
+        repair_rows(&dry, DoctorArea::Sections)
+            .iter()
+            .any(|row| row.starts_with("conformance: would backfill")),
+        "{:?}",
+        repair_rows(&dry, DoctorArea::Sections)
+    );
+
+    let fixed = doctor_run(&vault, &area_options(&[DoctorArea::Sections], true, false)).unwrap();
+    assert_identity_row(&fixed, "fix");
+    let after = fs::read_to_string(&path).unwrap();
+    assert_ne!(after, before, "the missing sections were backfilled");
+    assert!(after.contains("### Context"), "{after}");
+    assert_eq!(
+        path.file_name().and_then(|name| name.to_str()),
+        Some("plain-decision.md"),
+        "the fix never renames the file"
+    );
+    fs::remove_dir_all(&vault.root).ok();
 }
 
 #[test]
