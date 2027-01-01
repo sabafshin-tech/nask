@@ -420,6 +420,7 @@ pub const REGISTRY: &[ConfigEntry] = &[
     entry("conformance.supersede_self", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("error"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Supersedes self-link severity"),
     entry("conformance.supersede_symmetry", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("warn"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Asymmetric supersedes pair severity"),
     entry("conformance.supersede_adr", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("error"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Non-monotonic ADR chain severity"),
+    entry("conformance.adr_identity", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("warn"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "ADR identity: unnumbered file name, file-name/field disagreement, or duplicate number severity"),
     entry("conformance.blocked_cycle", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("error"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Dependency cycle severity"),
     entry("conformance.blocked_orphan", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("error"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Dependency orphan target severity"),
     entry("conformance.blocked_self", ConfigDomain::Conformance, ConfigKind::Enum(SEVERITY_VALUES), Some("error"), ConfigStrictness::Lenient, ConfigSetAbility::Set, "Dependency self-edge severity"),

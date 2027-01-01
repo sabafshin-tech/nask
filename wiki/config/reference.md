@@ -51,6 +51,7 @@ change.
 | `conformance.supersede_self` | enum: error / warn / silent | error | set | lenient | Supersedes self-link severity |
 | `conformance.supersede_symmetry` | enum: error / warn / silent | warn | set | lenient | Asymmetric supersedes pair severity |
 | `conformance.supersede_adr` | enum: error / warn / silent | error | set | lenient | Non-monotonic ADR chain severity |
+| `conformance.adr_identity` | enum: error / warn / silent | warn | set | lenient | ADR identity: unnumbered file name, file-name/field disagreement, or duplicate number severity |
 | `conformance.blocked_cycle` | enum: error / warn / silent | error | set | lenient | Dependency cycle severity |
 | `conformance.blocked_orphan` | enum: error / warn / silent | error | set | lenient | Dependency orphan target severity |
 | `conformance.blocked_self` | enum: error / warn / silent | error | set | lenient | Dependency self-edge severity |

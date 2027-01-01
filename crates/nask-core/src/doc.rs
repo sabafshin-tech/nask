@@ -1968,19 +1968,62 @@ fn refuse_occupied_create_path(
 
 /// One ADR the docs tree already carries: the numbers its file name and
 /// its frontmatter claim, and the title it records.
-struct AdrClaim {
+pub(crate) struct AdrClaim {
     /// The file that carries the claim.
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     /// Every number the file claims — the name's and the frontmatter's,
     /// which a hand-written mismatch can split.
-    numbers: Vec<u32>,
+    pub(crate) numbers: Vec<u32>,
+    /// The number the file name carries, when it carries one.
+    pub(crate) name_number: Option<u32>,
+    /// The number the frontmatter `adr` field carries, when it carries a
+    /// parseable one.
+    pub(crate) field_number: Option<u32>,
     /// The title the frontmatter records, when it records one.
-    title: Option<String>,
+    pub(crate) title: Option<String>,
     /// The type the frontmatter declares, when it declares one.
-    declared_type: Option<String>,
+    pub(crate) declared_type: Option<String>,
 }
 
 impl AdrClaim {
+    /// Build one file's claim from its path and parsed frontmatter (the
+    /// file-name marker and the `adr` field both claim; the marker is
+    /// case-insensitive).
+    pub(crate) fn from_frontmatter(path: PathBuf, frontmatter: Option<&Mapping>) -> Self {
+        let name_number = path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .and_then(adr_number_from_file_name)
+            .and_then(|number| adr_number_value(&number));
+        let field_number = frontmatter
+            .and_then(|frontmatter| frontmatter.get(Value::String("adr".to_string())))
+            .and_then(Value::as_str)
+            .and_then(adr_number_value);
+        let mut numbers: Vec<u32> = name_number.into_iter().collect();
+        if let Some(number) = field_number
+            && !numbers.contains(&number)
+        {
+            numbers.push(number);
+        }
+        numbers.sort_unstable();
+        let title = frontmatter
+            .and_then(|frontmatter| frontmatter.get(Value::String("title".to_string())))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let declared_type = frontmatter
+            .and_then(|frontmatter| frontmatter.get(Value::String("type".to_string())))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        Self {
+            path,
+            numbers,
+            name_number,
+            field_number,
+            title,
+            declared_type,
+        }
+    }
+
     /// Whether the claim belongs to an ADR rather than to another type's
     /// document.
     ///
@@ -2004,48 +2047,17 @@ impl AdrClaim {
 /// anywhere must advance the sequence, or the next derived create reuses
 /// it.
 fn adr_claims(vault: &Vault) -> Result<Vec<AdrClaim>, DocError> {
-    let mut claims: Vec<AdrClaim> = Vec::new();
-    for path in crate::walk::collect_markdown(vault, &vault.docs_dir())
+    let mut claims: Vec<AdrClaim> = crate::walk::collect_markdown(vault, &vault.docs_dir())
         .map_err(|error| DocError::Io(error.into_io()))?
-    {
-        let mut numbers: Vec<u32> = path
-            .file_name()
-            .and_then(OsStr::to_str)
-            .and_then(adr_number_from_file_name)
-            .and_then(|number| adr_number_value(&number))
-            .into_iter()
-            .collect();
-        let mut title = None;
-        let mut declared_type = None;
-        if let Ok(text) = fs::read_to_string(&path)
-            && let Ok(document) = Document::parse(&text)
-            && let Some(frontmatter) = document.frontmatter.as_ref()
-        {
-            if let Some(number) = frontmatter
-                .get(Value::String("adr".to_string()))
-                .and_then(Value::as_str)
-                .and_then(adr_number_value)
-                && !numbers.contains(&number)
-            {
-                numbers.push(number);
-            }
-            title = frontmatter
-                .get(Value::String("title".to_string()))
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            declared_type = frontmatter
-                .get(Value::String("type".to_string()))
-                .and_then(Value::as_str)
-                .map(str::to_string);
-        }
-        numbers.sort_unstable();
-        claims.push(AdrClaim {
-            path,
-            numbers,
-            title,
-            declared_type,
-        });
-    }
+        .into_iter()
+        .map(|path| {
+            let frontmatter = fs::read_to_string(&path)
+                .ok()
+                .and_then(|text| Document::parse(&text).ok())
+                .and_then(|document| document.frontmatter);
+            AdrClaim::from_frontmatter(path, frontmatter.as_ref())
+        })
+        .collect();
     claims.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(claims)
 }
@@ -4702,8 +4714,19 @@ fn adr_import_identity(
 }
 
 /// The canonical label one number is written and named with.
-fn adr_number_label(number: u32) -> String {
+pub(crate) fn adr_number_label(number: u32) -> String {
     format!("ADR-{number:04}")
+}
+
+/// The sentence stating a file-name / `adr`-field number disagreement and
+/// its repair; the rename refusal and the lint finding share it.
+pub(crate) fn adr_disagreement_message(from_name: u32, from_field: u32) -> String {
+    format!(
+        "names ADR number {} in its file name and ADR number {} in its adr field: \
+         one document carries one number — make the two agree, or remove the adr field",
+        adr_number_label(from_name),
+        adr_number_label(from_field)
+    )
 }
 
 /// A relocation planned and locked, held across the caller's conversion
@@ -7429,12 +7452,7 @@ pub(crate) fn adr_explicit_path_identity(
         return Err(create_refusal(
             vault,
             source,
-            format!(
-                "names ADR number {} in its file name and ADR number {} in its adr field: \
-                 one document carries one number — make the two agree, or remove the adr field",
-                adr_number_label(from_name),
-                adr_number_label(from_field)
-            ),
+            adr_disagreement_message(from_name, from_field),
         ));
     }
     let claims: Vec<AdrClaim> = adr_claims(vault)?

@@ -101,6 +101,7 @@ rules follows in the generated section.
 | `SUPERSEDE-ORPHAN` | a supersede edge whose id does not resolve |
 | `SUPERSEDE-SYMMETRY` | a missing or inverted `superseded_by` entry |
 | `SUPERSEDE-ADR` | an ADR superseding a lower-numbered ADR |
+| `ADR-IDENTITY` | an `adr` document whose file name carries no `ADR-NNNN` marker, whose file-name number and `adr` field disagree, or a number claimed by more than one document |
 | `BLOCKED-CYCLE` | a dependency cycle across `blocked_by`/`blocks` |
 | `BLOCKED-SELF` | a self-referencing dependency edge |
 | `BLOCKED-ORPHAN` | a dependency edge whose id does not resolve |

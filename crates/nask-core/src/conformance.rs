@@ -41,6 +41,10 @@
 //!   not corruption); severities are `supersede_cycle` /
 //!   `supersede_orphan` / `supersede_self` / `supersede_symmetry` /
 //!   `supersede_adr`.
+//! - The ADR identity rule (`ADR-IDENTITY`: an `adr`-typed document
+//!   whose file name carries no `ADR-NNNN` marker, whose file-name
+//!   number and `adr` field disagree, or a number claimed by more than
+//!   one document) warns by default; severity is `adr_identity`.
 //! - The dependency-edge frontmatter rules (`BLOCKED-CYCLE` /
 //!   `BLOCKED-ORPHAN` / `BLOCKED-SELF`) error by default; severities are
 //!   `blocked_cycle` / `blocked_orphan` / `blocked_self`. Closed and
@@ -195,6 +199,11 @@ pub struct ConformanceConfig {
     /// Severity of SUPERSEDE-ADR findings — a lower-numbered ADR
     /// superseding a higher-numbered one. Default `Error`.
     pub supersede_adr: RuleSeverity,
+    /// Severity of ADR-IDENTITY findings — an `adr`-typed document whose
+    /// file name carries no `ADR-NNNN` marker, whose file-name number and
+    /// `adr` field disagree, or a number claimed by more than one
+    /// document. Default `Warn`.
+    pub adr_identity: RuleSeverity,
     /// Severity of BLOCKED-CYCLE findings — a non-self `blocked_by` /
     /// `blocks` cycle (the finding carries the path). Default `Error`.
     pub blocked_cycle: RuleSeverity,
@@ -260,6 +269,7 @@ impl Default for ConformanceConfig {
             supersede_self: RuleSeverity::Error,
             supersede_symmetry: RuleSeverity::Warn,
             supersede_adr: RuleSeverity::Error,
+            adr_identity: RuleSeverity::Warn,
             blocked_cycle: RuleSeverity::Error,
             blocked_orphan: RuleSeverity::Error,
             blocked_self: RuleSeverity::Error,
@@ -308,6 +318,7 @@ impl ConformanceConfig {
             supersede_self: severity("supersede_self").unwrap_or(RuleSeverity::Error),
             supersede_symmetry: severity("supersede_symmetry").unwrap_or(RuleSeverity::Warn),
             supersede_adr: severity("supersede_adr").unwrap_or(RuleSeverity::Error),
+            adr_identity: severity("adr_identity").unwrap_or(RuleSeverity::Warn),
             blocked_cycle: severity("blocked_cycle").unwrap_or(RuleSeverity::Error),
             blocked_orphan: severity("blocked_orphan").unwrap_or(RuleSeverity::Error),
             blocked_self: severity("blocked_self").unwrap_or(RuleSeverity::Error),

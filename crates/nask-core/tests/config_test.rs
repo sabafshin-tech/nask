@@ -932,6 +932,34 @@ fn conformance_writes_defaults_report_and_opts_into_block() {
     );
 }
 
+/// `conformance.adr_identity` is a registered conformance severity: default
+/// `warn`, settable, and loud on an invalid value.
+#[test]
+fn conformance_adr_identity_defaults_to_warn_and_is_settable() {
+    let root = temp_vault("conformance-adr-identity");
+    let vault = Vault::discover(&root).unwrap();
+
+    let entry = config::get(&vault, "conformance.adr_identity").unwrap();
+    assert_eq!(entry.entry.default.as_deref(), Some("warn"));
+    assert_eq!(entry.entry.source, ConfigValueSource::Default);
+
+    append_config(&root, "conformance:\n  adr_identity: error\n");
+    let entry = config::get(&vault, "conformance.adr_identity").unwrap();
+    assert_eq!(entry.entry.value.as_deref(), Some("error"));
+
+    let findings = config::validate_text(
+        &vault,
+        "conformance:\n  adr_identity: loud\n",
+        &annotations(),
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.contains("conformance.adr_identity")),
+        "an invalid severity is loud: {findings:?}"
+    );
+}
+
 /// The `conformance:` values the editor schema constrains are loud on the
 /// checker too: an unparseable severity, an unknown `writes` policy, and
 /// a non-boolean `strict` all fail `config check` instead of falling back

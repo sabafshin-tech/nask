@@ -138,6 +138,9 @@
         "supersede_adr": {
           "$ref": "#/definitions/severity"
         },
+        "adr_identity": {
+          "$ref": "#/definitions/severity"
+        },
         "blocked_cycle": {
           "$ref": "#/definitions/severity"
         },
